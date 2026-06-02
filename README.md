@@ -6,6 +6,7 @@ FastAPI backend for Saleque — a modular monolith with strict module boundaries
 
 - Python 3.14+
 - [uv](https://docs.astral.sh/uv/) for package management
+- Docker & Docker Compose (for local infrastructure)
 
 ## Setup
 
@@ -17,7 +18,34 @@ uv sync
 cp .env.example .env
 ```
 
-## Run locally
+## Run with Docker Compose (recommended)
+
+Brings up Postgres, Redis, Mailhog, LocalStack S3, the API (hot-reload), and a Celery worker:
+
+```bash
+docker compose up
+```
+
+Individual services:
+
+```bash
+# Infrastructure only (run API outside Docker for faster iteration)
+docker compose up -d postgres redis mailhog localstack
+
+# Then run the API natively
+uv run uvicorn app.main:app --reload --port 8000
+```
+
+| Service | Port | Purpose |
+|---|---|---|
+| Postgres | 5432 | Primary database |
+| Redis | 6379 | Cache, rate-limit, event bus, Celery broker |
+| Mailhog Web | 8025 | Email testing UI |
+| Mailhog SMTP | 1025 | SMTP capture |
+| LocalStack | 4566 | S3-compatible object store |
+| API | 8000 | FastAPI application |
+
+## Run locally (without Docker)
 
 ```bash
 uv run uvicorn app.main:app --reload --port 8000
@@ -73,5 +101,3 @@ See the **Backend Module Map** in the dev-docs repository (`product-notes/backen
 - Route handlers stay thin — business logic lives in `service.py`.
 - Cross-module communication goes through service interfaces, not ORM models.
 - Settings are loaded from environment via `app/core/config.py`.
-# api
-# api
