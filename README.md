@@ -74,3 +74,4 @@ See the **Backend Module Map** in the dev-docs repository (`product-notes/backen
 - Cross-module communication goes through service interfaces, not ORM models.
 - Settings are loaded from environment via `app/core/config.py`.
 # api
+# api
