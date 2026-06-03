@@ -8,8 +8,19 @@ from fastapi import Depends
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.dependencies import get_db, get_redis_dep
+from app.core.dependencies import (
+    get_access_claims,
+    get_current_user,
+    get_db,
+    get_redis_dep,
+)
 from app.modules.auth.service import AuthService
+
+__all__ = [
+    "get_access_claims",
+    "get_auth_service",
+    "get_current_user",
+]
 
 
 async def get_auth_service(

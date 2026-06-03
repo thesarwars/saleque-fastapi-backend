@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import uuid
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.organization.models import Membership, Organization, Workspace
+from app.modules.role.models import Role
 
 
 class OrganizationRepository:
@@ -58,3 +60,39 @@ class OrganizationRepository:
         self._session.add(membership)
         await self._session.flush()
         return membership
+
+    async def get_workspace(self, workspace_id: uuid.UUID) -> Workspace | None:
+        result = await self._session.execute(
+            select(Workspace).where(Workspace.id == workspace_id)
+        )
+        return result.scalar_one_or_none()
+
+    async def get_organization(self, organization_id: uuid.UUID) -> Organization | None:
+        result = await self._session.execute(
+            select(Organization).where(Organization.id == organization_id)
+        )
+        return result.scalar_one_or_none()
+
+    async def get_first_membership(self, user_id: uuid.UUID) -> Membership | None:
+        result = await self._session.execute(
+            select(Membership)
+            .where(Membership.user_id == user_id)
+            .order_by(Membership.created_at)
+            .limit(1)
+        )
+        return result.scalar_one_or_none()
+
+    async def get_membership_for_workspace(
+        self, user_id: uuid.UUID, workspace_id: uuid.UUID
+    ) -> Membership | None:
+        result = await self._session.execute(
+            select(Membership).where(
+                Membership.user_id == user_id,
+                Membership.workspace_id == workspace_id,
+            )
+        )
+        return result.scalar_one_or_none()
+
+    async def get_role(self, role_id: uuid.UUID) -> Role | None:
+        result = await self._session.execute(select(Role).where(Role.id == role_id))
+        return result.scalar_one_or_none()

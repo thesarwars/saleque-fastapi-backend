@@ -5,12 +5,16 @@ from __future__ import annotations
 import logging
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.dependencies import get_client_ip, get_db
+from app.core.config import get_settings
+from app.core.cookies import build_refresh_cookie_value, refresh_cookie_kwargs
+from app.core.dependencies import get_client_ip, get_db, get_user_agent
 from app.modules.auth.dependencies import get_auth_service
 from app.modules.auth.schemas import (
+    LoginIn,
+    LoginOut,
     ResendVerificationIn,
     ResendVerificationOut,
     SignupIn,
@@ -62,3 +66,28 @@ async def resend_verification_email(
     await auth.resend_verification(body.email)
     await session.commit()
     return ResendVerificationOut()
+
+
+@router.post("/login", response_model=LoginOut)
+async def login(
+    body: LoginIn,
+    response: Response,
+    session: Annotated[AsyncSession, Depends(get_db)],
+    auth: Annotated[AuthService, Depends(get_auth_service)],
+    ip: Annotated[str | None, Depends(get_client_ip)],
+    user_agent: Annotated[str | None, Depends(get_user_agent)],
+) -> LoginOut:
+    settings = get_settings()
+    result = await auth.login_from_body(body, ip_address=ip, user_agent=user_agent)
+    await session.commit()
+
+    max_age = settings.refresh_token_ttl_days * 24 * 60 * 60
+    cookie_kwargs = refresh_cookie_kwargs(
+        max_age_seconds=max_age,
+        secure=settings.cookie_secure,
+    )
+    response.set_cookie(
+        value=build_refresh_cookie_value(str(result.session_id), result.raw_refresh_token),
+        **cookie_kwargs,
+    )
+    return result.response

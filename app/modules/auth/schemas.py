@@ -30,6 +30,36 @@ class ResendVerificationOut(BaseModel):
     message: str = "If an account exists, a verification email has been sent."
 
 
+class LoginIn(BaseModel):
+    email: EmailStr
+    password: str = Field(min_length=1, max_length=128)
+
+
+class OrganizationOut(BaseModel):
+    id: uuid.UUID
+    name: str
+    slug: str
+
+    model_config = {"from_attributes": True}
+
+
+class WorkspaceOut(BaseModel):
+    id: uuid.UUID
+    name: str
+    slug: str
+    organization_id: uuid.UUID
+
+    model_config = {"from_attributes": True}
+
+
+class LoginOut(BaseModel):
+    access_token: str
+    user: UserOut
+    organization: OrganizationOut
+    workspace: WorkspaceOut
+    verification_required: bool
+
+
 class TokenPairOut(BaseModel):
     access_token: str
 

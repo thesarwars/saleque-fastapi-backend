@@ -17,6 +17,9 @@ from jwt.exceptions import InvalidTokenError
 
 _password_hasher = PasswordHasher()
 
+# Used for constant-time login failure when the email is unknown (STORY-007).
+DUMMY_PASSWORD_HASH: str = _password_hasher.hash("__saleque_timing_sentinel__")
+
 
 @dataclass(frozen=True)
 class AccessClaims:

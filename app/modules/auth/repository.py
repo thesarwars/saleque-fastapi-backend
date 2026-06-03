@@ -36,6 +36,11 @@ class SessionRepository:
         )
         return result.scalar_one_or_none()
 
+    async def create(self, session_row: UserSession) -> UserSession:
+        self._session.add(session_row)
+        await self._session.flush()
+        return session_row
+
 
 class OAuthAccountRepository:
     def __init__(self, session: AsyncSession) -> None:

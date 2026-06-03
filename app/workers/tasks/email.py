@@ -36,3 +36,27 @@ def send_verification_email(
         html_body=html_body,
         text_body=text_body,
     )
+
+
+@celery_app.task(name="email.send_login_lockout")
+def send_login_lockout_email(user_id: str, email: str, full_name: str) -> None:
+    settings = get_settings()
+    subject = "Saleque account temporarily locked"
+    html_body = (
+        f"<p>Hi {full_name},</p>"
+        "<p>Your account was temporarily locked due to multiple failed login attempts.</p>"
+        f"<p>If this wasn't you, reset your password: "
+        f'{settings.frontend_url.rstrip("/")}/forgot-password</p>'
+    )
+    text_body = (
+        f"Hi {full_name},\n\n"
+        "Your account was temporarily locked due to multiple failed login attempts.\n"
+        f"If this wasn't you, visit {settings.frontend_url.rstrip('/')}/forgot-password"
+    )
+    send_email(
+        settings,
+        to=email,
+        subject=subject,
+        html_body=html_body,
+        text_body=text_body,
+    )
