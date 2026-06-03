@@ -1,0 +1,33 @@
+from __future__ import annotations
+
+import uuid
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.modules.audit_log.repository import AuditLogRepository
+
+
+class AuditLogService:
+    def __init__(self, session: AsyncSession) -> None:
+        self._repo = AuditLogRepository(session)
+
+    async def record(
+        self,
+        *,
+        action: str,
+        organization_id: uuid.UUID | None = None,
+        user_id: uuid.UUID | None = None,
+        resource_type: str | None = None,
+        resource_id: str | None = None,
+        metadata: dict | None = None,
+        ip_address: str | None = None,
+    ) -> None:
+        await self._repo.create(
+            action=action,
+            organization_id=organization_id,
+            user_id=user_id,
+            resource_type=resource_type,
+            resource_id=resource_id,
+            metadata=metadata,
+            ip_address=ip_address,
+        )

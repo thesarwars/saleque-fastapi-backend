@@ -1,0 +1,35 @@
+"""Pydantic request/response schemas for auth endpoints (EPIC-01)."""
+
+from __future__ import annotations
+
+import uuid
+
+from pydantic import BaseModel, EmailStr, Field
+
+
+class SignupIn(BaseModel):
+    email: EmailStr
+    password: str = Field(min_length=8, max_length=128)
+    full_name: str = Field(min_length=1, max_length=255)
+    phone: str | None = None
+
+
+class SignupOut(BaseModel):
+    user_id: uuid.UUID
+    org_id: uuid.UUID
+    workspace_id: uuid.UUID
+    access_token: str
+    email_sent: bool
+
+
+class TokenPairOut(BaseModel):
+    access_token: str
+
+
+class UserOut(BaseModel):
+    id: uuid.UUID
+    email: str
+    full_name: str
+    status: str
+
+    model_config = {"from_attributes": True}
