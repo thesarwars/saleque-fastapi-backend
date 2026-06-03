@@ -1,6 +1,7 @@
 """Auth domain event name constants."""
 
 AUTH_SIGNUP = "auth.signup"
+AUTH_EMAIL_VERIFIED = "auth.email_verified"
 AUTH_LOGIN = "auth.login"
 AUTH_LOGOUT = "auth.logout"
 AUTH_LOGIN_LOCKED = "auth.login_locked"

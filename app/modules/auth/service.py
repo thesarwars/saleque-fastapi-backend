@@ -26,6 +26,7 @@ from app.core.security import (
 )
 from app.modules.audit_log.service import AuditLogService
 from app.modules.auth.events import (
+    AUTH_EMAIL_VERIFIED,
     AUTH_LOGIN,
     AUTH_LOGIN_LOCKED,
     AUTH_LOGOUT,
@@ -59,6 +60,7 @@ from app.modules.auth.schemas import (
     SignupIn,
     SignupOut,
     UserOut,
+    VerifyEmailOut,
     WorkspaceOut,
 )
 from app.modules.auth.validation import normalize_email, validate_phone_e164
@@ -297,6 +299,63 @@ class AuthService:
             normalized,
             user.full_name,
         )
+
+    async def verify_email(
+        self, token: str, *, ip_address: str | None = None
+    ) -> VerifyEmailOut:
+        raw = token.strip()
+        if not raw:
+            raise AppError("E_VALIDATION", "Verification token is required", status_code=422)
+
+        redis_key = verify_token_key(hash_token(raw))
+        user_id_raw = await self._redis.get(redis_key)
+
+        if user_id_raw is None:
+            raise AppError(
+                "E_TOKEN_EXPIRED",
+                "Verification link has expired or is invalid",
+                status_code=410,
+            )
+
+        try:
+            user_id = uuid.UUID(user_id_raw)
+        except ValueError as exc:
+            await self._redis.delete(redis_key)
+            raise AppError(
+                "E_TOKEN_EXPIRED",
+                "Verification link has expired or is invalid",
+                status_code=410,
+            ) from exc
+
+        user = await self.users.get_by_id(user_id)
+        if user is None:
+            await self._redis.delete(redis_key)
+            raise AppError(
+                "E_TOKEN_EXPIRED",
+                "Verification link has expired or is invalid",
+                status_code=410,
+            )
+
+        if user.email_verified_at is not None:
+            await self._redis.delete(redis_key)
+            return VerifyEmailOut(verified=True, already_verified=True)
+
+        now = datetime.now(UTC)
+        user.email_verified_at = now
+        if user.status == "pending_verification":
+            user.status = "active"
+        await self._redis.delete(redis_key)
+        await self._session.flush()
+
+        await self.audit.record(
+            action=AUTH_EMAIL_VERIFIED,
+            user_id=user.id,
+            resource_type="user",
+            resource_id=str(user.id),
+            ip_address=ip_address,
+        )
+
+        return VerifyEmailOut(verified=True, already_verified=False)
 
     async def refresh(
         self,

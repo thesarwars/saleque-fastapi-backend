@@ -34,6 +34,8 @@ from app.modules.auth.schemas import (
     SignOutOthersOut,
     SignupIn,
     SignupOut,
+    VerifyEmailIn,
+    VerifyEmailOut,
 )
 from app.modules.auth.service import AuthService
 from app.workers.tasks.email import send_verification_email
@@ -97,6 +99,18 @@ async def resend_verification_email(
     await auth.resend_verification(body.email)
     await session.commit()
     return ResendVerificationOut()
+
+
+@router.post("/verify-email", response_model=VerifyEmailOut)
+async def verify_email(
+    body: VerifyEmailIn,
+    session: Annotated[AsyncSession, Depends(get_db)],
+    auth: Annotated[AuthService, Depends(get_auth_service)],
+    ip: Annotated[str | None, Depends(get_client_ip)],
+) -> VerifyEmailOut:
+    result = await auth.verify_email(body.token, ip_address=ip)
+    await session.commit()
+    return result
 
 
 @router.post("/login", response_model=LoginOut)

@@ -31,6 +31,15 @@ class ResendVerificationOut(BaseModel):
     message: str = "If an account exists, a verification email has been sent."
 
 
+class VerifyEmailIn(BaseModel):
+    token: str = Field(min_length=1, max_length=512)
+
+
+class VerifyEmailOut(BaseModel):
+    verified: bool = True
+    already_verified: bool = False
+
+
 class LoginIn(BaseModel):
     email: EmailStr
     password: str = Field(min_length=1, max_length=128)
