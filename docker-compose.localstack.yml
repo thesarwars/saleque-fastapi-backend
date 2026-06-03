@@ -1,0 +1,19 @@
+# Optional LocalStack S3 (requires LOCALSTACK_AUTH_TOKEN on recent images).
+# Use with the local stack:
+#
+#   docker compose -f docker-compose.local.yml -f docker-compose.localstack.yml up -d localstack
+
+services:
+  localstack:
+    image: localstack/localstack:latest
+    environment:
+      SERVICES: s3
+      DEFAULT_REGION: us-east-1
+      # LOCALSTACK_AUTH_TOKEN: ${LOCALSTACK_AUTH_TOKEN}
+    ports:
+      - "4566:4566"
+    volumes:
+      - localstack_data:/var/lib/localstack
+
+volumes:
+  localstack_data:

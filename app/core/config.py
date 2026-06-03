@@ -1,7 +1,8 @@
 from functools import lru_cache
-from typing import Literal
+from typing import Any, Literal
+from urllib.parse import quote_plus
 
-from pydantic import Field
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -15,10 +16,42 @@ class Settings(BaseSettings):
     app_env: Literal["local", "dev", "staging", "prod"] = "local"
     log_level: str = "INFO"
 
-    database_url: str = Field(
-        default="postgresql+asyncpg://saleque:saleque@localhost:5432/saleque",
-        alias="DATABASE_URL",
-    )
+    postgres_user: str = Field(default="saleque", alias="POSTGRES_USER")
+    postgres_password: str = Field(default="saleque", alias="POSTGRES_PASSWORD")
+    postgres_host: str = Field(default="localhost", alias="POSTGRES_HOST")
+    postgres_port: int = Field(default=5432, alias="POSTGRES_PORT")
+    postgres_db: str = Field(default="saleque", alias="POSTGRES_DB")
+    database_driver: str = Field(default="postgresql+asyncpg", alias="DATABASE_DRIVER")
+    database_url: str = Field(default="", alias="DATABASE_URL")
+
+    @model_validator(mode="before")
+    @classmethod
+    def assemble_database_url(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+
+        # Only DATABASE_URL env overrides assembly (not the field default).
+        explicit = data.get("DATABASE_URL")
+        if explicit and str(explicit).strip():
+            data["database_url"] = explicit
+            data["DATABASE_URL"] = explicit
+            return data
+
+        user = data.get("POSTGRES_USER") or data.get("postgres_user") or "saleque"
+        password = data.get("POSTGRES_PASSWORD") or data.get("postgres_password") or "saleque"
+        host = data.get("POSTGRES_HOST") or data.get("postgres_host") or "localhost"
+        port = data.get("POSTGRES_PORT") or data.get("postgres_port") or 5432
+        db = data.get("POSTGRES_DB") or data.get("postgres_db") or "saleque"
+        driver = data.get("DATABASE_DRIVER") or data.get("database_driver") or "postgresql+asyncpg"
+
+        url = (
+            f"{driver}://{quote_plus(str(user))}:{quote_plus(str(password))}@"
+            f"{host}:{port}/{db}"
+        )
+        data["database_url"] = url
+        data["DATABASE_URL"] = url
+        return data
+
     redis_url: str = Field(default="redis://localhost:6379/0", alias="REDIS_URL")
 
     cors_origins: list[str] = Field(default=["http://localhost:3000"], alias="CORS_ORIGINS")

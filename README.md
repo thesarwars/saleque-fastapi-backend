@@ -20,20 +20,35 @@ cp .env.example .env
 
 ## Run with Docker Compose (recommended)
 
-Brings up Postgres, Redis, Mailhog, LocalStack S3, the API (hot-reload), and a Celery worker:
+Local development (Postgres, Redis, Mailhog, API hot-reload, Celery worker — **no LocalStack**):
 
 ```bash
 docker compose up
+# equivalent:
+docker compose -f docker-compose.local.yml up
 ```
 
-Individual services:
+On first start (and when `APP_ENV=local`), the API runs `alembic upgrade head` automatically before seeding roles.
+
+If Postgres fails after upgrading the image, remove the old volume and start fresh (local data only):
 
 ```bash
-# Infrastructure only (run API outside Docker for faster iteration)
-docker compose up -d postgres redis mailhog localstack
+docker compose down -v
+docker compose up
+```
 
-# Then run the API natively
+Infrastructure only (run the API on the host):
+
+```bash
+docker compose up -d postgres redis mailhog
 uv run uvicorn app.main:app --reload --port 8000
+```
+
+Optional LocalStack S3 (requires a [LocalStack auth token](https://app.localstack.cloud) on current images):
+
+```bash
+export LOCALSTACK_AUTH_TOKEN=your-token
+docker compose -f docker-compose.local.yml -f docker-compose.localstack.yml up -d localstack
 ```
 
 | Service | Port | Purpose |
@@ -42,8 +57,8 @@ uv run uvicorn app.main:app --reload --port 8000
 | Redis | 6379 | Cache, rate-limit, event bus, Celery broker |
 | Mailhog Web | 8025 | Email testing UI |
 | Mailhog SMTP | 1025 | SMTP capture |
-| LocalStack | 4566 | S3-compatible object store |
 | API | 8000 | FastAPI application |
+| LocalStack (optional) | 4566 | S3-compatible object store |
 
 ## Run locally (without Docker)
 
