@@ -5,8 +5,10 @@ from __future__ import annotations
 import logging
 import uuid
 from typing import Annotated
+from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, Response, status
+from fastapi import APIRouter, Depends, Query, Response, status
+from fastapi.responses import RedirectResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
@@ -29,6 +31,7 @@ from app.modules.auth.schemas import (
     ForgotPasswordOut,
     LoginIn,
     LoginOut,
+    OAuthStartOut,
     RefreshOut,
     ResendVerificationIn,
     ResendVerificationOut,
@@ -63,6 +66,61 @@ def _set_refresh_cookie(
 def _clear_refresh_cookie(response: Response) -> None:
     settings = get_settings()
     response.delete_cookie(**clear_refresh_cookie_kwargs(secure=settings.cookie_secure))
+
+
+def _oauth_callback_redirect_url(
+    *, access_token: str | None = None, error: str | None = None
+) -> str:
+    settings = get_settings()
+    base = f"{settings.frontend_url.rstrip('/')}/oauth/google/callback"
+    if error:
+        return f"{base}?error={quote(error)}"
+    return f"{base}?access_token={quote(access_token or '')}"
+
+
+@router.post("/oauth/google/start", response_model=OAuthStartOut)
+async def oauth_google_start(
+    auth: Annotated[AuthService, Depends(get_auth_service)],
+) -> OAuthStartOut:
+    return await auth.oauth_start("google")
+
+
+@router.get("/oauth/google/callback")
+async def oauth_google_callback(
+    session: Annotated[AsyncSession, Depends(get_db)],
+    auth: Annotated[AuthService, Depends(get_auth_service)],
+    ip: Annotated[str | None, Depends(get_client_ip)],
+    user_agent: Annotated[str | None, Depends(get_user_agent)],
+    code: Annotated[str | None, Query()] = None,
+    state: Annotated[str | None, Query()] = None,
+    error: Annotated[str | None, Query()] = None,
+) -> RedirectResponse:
+    try:
+        result = await auth.oauth_callback(
+            "google",
+            code=code,
+            state=state,
+            error=error,
+            ip_address=ip,
+            user_agent=user_agent,
+        )
+        await session.commit()
+    except AppError as exc:
+        return RedirectResponse(
+            _oauth_callback_redirect_url(error=exc.code),
+            status_code=status.HTTP_302_FOUND,
+        )
+
+    redirect = RedirectResponse(
+        _oauth_callback_redirect_url(access_token=result.access_token),
+        status_code=status.HTTP_302_FOUND,
+    )
+    _set_refresh_cookie(
+        redirect,
+        session_id=result.session_id,
+        raw_refresh_token=result.raw_refresh_token,
+    )
+    return redirect
 
 
 @router.post("/signup", response_model=SignupOut, status_code=status.HTTP_201_CREATED)

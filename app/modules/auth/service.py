@@ -22,19 +22,24 @@ from app.core.security import (
     hash_password,
     hash_token,
     new_jti,
+    sign_oauth_state,
+    verify_oauth_state,
     verify_password,
 )
+from app.integrations.google_oauth import GoogleTokenResponse, get_google_oauth_client
+from app.integrations.token_crypto import TokenCrypto, get_token_crypto
 from app.modules.audit_log.service import AuditLogService
 from app.modules.auth.events import (
     AUTH_EMAIL_VERIFIED,
     AUTH_LOGIN,
     AUTH_LOGIN_LOCKED,
     AUTH_LOGOUT,
+    AUTH_OAUTH_LINK,
     AUTH_PASSWORD_RESET,
     AUTH_SIGNUP,
     AUTH_TOKEN_REUSE,
 )
-from app.modules.auth.models import User, UserSession
+from app.modules.auth.models import OAuthAccount, User, UserSession
 from app.modules.auth.redis_keys import (
     FORGOT_EMAIL_MAX_PER_HOUR,
     FORGOT_IP_MAX_PER_HOUR,
@@ -43,6 +48,7 @@ from app.modules.auth.redis_keys import (
     LOGIN_FAIL_IP_TTL_SECONDS,
     LOGIN_FAIL_MAX_ATTEMPTS,
     LOGIN_LOCK_TTL_SECONDS,
+    OAUTH_STATE_TTL_SECONDS,
     RESEND_VERIFY_MAX_PER_HOUR,
     RESEND_VERIFY_RATE_TTL_SECONDS,
     RESET_TOKEN_TTL_SECONDS,
@@ -52,6 +58,7 @@ from app.modules.auth.redis_keys import (
     login_fail_email_key,
     login_fail_ip_key,
     login_lock_email_key,
+    oauth_state_key,
     resend_verify_rate_key,
     reset_token_key,
     verify_token_key,
@@ -61,6 +68,7 @@ from app.modules.auth.schemas import (
     ForgotPasswordIn,
     LoginIn,
     LoginOut,
+    OAuthStartOut,
     OrganizationOut,
     RefreshOut,
     ResetPasswordIn,
@@ -77,6 +85,8 @@ from app.modules.auth.schemas import (
 from app.modules.auth.validation import normalize_email, validate_phone_e164
 from app.modules.organization.context import ActiveContext, resolve_active_context
 from app.modules.organization.service import OrganizationService
+
+GOOGLE_PROVIDER = "google"
 
 
 @dataclass(frozen=True)
@@ -104,6 +114,13 @@ class TokenPair:
 @dataclass(frozen=True)
 class RefreshInternalResult:
     response: RefreshOut
+    session_id: uuid.UUID
+    raw_refresh_token: str
+
+
+@dataclass(frozen=True)
+class OAuthCallbackInternalResult:
+    access_token: str
     session_id: uuid.UUID
     raw_refresh_token: str
 
@@ -468,6 +485,123 @@ class AuthService:
             ip_address=ip_address,
         )
 
+    async def oauth_start(self, provider: str) -> OAuthStartOut:
+        if provider != GOOGLE_PROVIDER:
+            raise AppError("E_VALIDATION", "Unsupported OAuth provider", status_code=422)
+
+        state = sign_oauth_state(
+            {"nonce": str(uuid.uuid4()), "provider": GOOGLE_PROVIDER},
+            secret=self._settings.jwt_secret,
+        )
+        await self._redis.set(
+            oauth_state_key(hash_token(state)),
+            "1",
+            ex=OAUTH_STATE_TTL_SECONDS,
+        )
+        client = self._google_client()
+        return OAuthStartOut(auth_url=client.build_authorization_url(state), state=state)
+
+    async def oauth_callback(
+        self,
+        provider: str,
+        *,
+        code: str | None,
+        state: str | None,
+        error: str | None = None,
+        ip_address: str | None = None,
+        user_agent: str | None = None,
+    ) -> OAuthCallbackInternalResult:
+        if provider != GOOGLE_PROVIDER:
+            raise AppError("E_VALIDATION", "Unsupported OAuth provider", status_code=422)
+
+        if error:
+            raise AppError("E_OAUTH_DENIED", "OAuth authorization was denied", status_code=403)
+
+        if not code or not state:
+            raise AppError("E_OAUTH_STATE_INVALID", "Invalid OAuth state", status_code=400)
+
+        await self._consume_oauth_state(state, GOOGLE_PROVIDER)
+
+        client = self._google_client()
+        try:
+            token_response = await client.exchange_code(code)
+            profile = await client.fetch_userinfo(token_response.access_token)
+        except ValueError as exc:
+            raise AppError(
+                "E_OAUTH_DENIED",
+                "OAuth authentication failed",
+                status_code=403,
+            ) from exc
+
+        if not profile.email_verified:
+            raise AppError(
+                "E_OAUTH_EMAIL_UNVERIFIED",
+                "Google account email is not verified",
+                status_code=403,
+            )
+
+        email = normalize_email(profile.email)
+        user, is_new_user, is_email_link = await self._resolve_oauth_user(
+            provider=GOOGLE_PROVIDER,
+            provider_user_id=profile.sub,
+            email=email,
+            full_name=profile.name,
+        )
+
+        if user.status == "suspended":
+            raise AppError("E_USER_SUSPENDED", "Account suspended", status_code=403)
+
+        await self._upsert_oauth_account(
+            user_id=user.id,
+            provider=GOOGLE_PROVIDER,
+            provider_user_id=profile.sub,
+            token_response=token_response,
+        )
+
+        context = await resolve_active_context(self._session, user)
+        token_pair = await self._issue_token_pair(
+            user,
+            context,
+            ip_address=ip_address,
+            user_agent=user_agent,
+        )
+
+        if is_email_link:
+            await self.audit.record(
+                action=AUTH_OAUTH_LINK,
+                organization_id=context.organization_id,
+                user_id=user.id,
+                resource_type="oauth_account",
+                resource_id=profile.sub,
+                metadata={"provider": GOOGLE_PROVIDER},
+                ip_address=ip_address,
+            )
+        elif is_new_user:
+            await self.audit.record(
+                action=AUTH_SIGNUP,
+                organization_id=context.organization_id,
+                user_id=user.id,
+                resource_type="user",
+                resource_id=str(user.id),
+                metadata={"provider": GOOGLE_PROVIDER},
+                ip_address=ip_address,
+            )
+
+        await self.audit.record(
+            action=AUTH_LOGIN,
+            organization_id=context.organization_id,
+            user_id=user.id,
+            resource_type="session",
+            resource_id=str(token_pair.session_id),
+            ip_address=ip_address,
+        )
+
+        return OAuthCallbackInternalResult(
+            access_token=token_pair.access_token,
+            session_id=token_pair.session_id,
+            raw_refresh_token=token_pair.raw_refresh_token,
+        )
+
     async def refresh(
         self,
         refresh_cookie: str,
@@ -688,6 +822,110 @@ class AuthService:
         await self._redis.delete(login_fail_email_key(hash_token(email)))
         if ip_address:
             await self._redis.delete(login_fail_ip_key(ip_address))
+
+    def _google_client(self):
+        return get_google_oauth_client(
+            client_id=self._settings.google_oauth_client_id,
+            client_secret=self._settings.google_oauth_client_secret,
+            redirect_uri=self._settings.google_oauth_redirect_uri,
+        )
+
+    def _token_crypto(self) -> TokenCrypto:
+        return get_token_crypto(self._settings.token_encryption_key)
+
+    async def _consume_oauth_state(self, state: str, provider: str) -> None:
+        try:
+            payload = verify_oauth_state(state, secret=self._settings.jwt_secret)
+        except ValueError as exc:
+            raise AppError("E_OAUTH_STATE_INVALID", "Invalid OAuth state", status_code=400) from exc
+
+        if payload.get("provider") != provider:
+            raise AppError("E_OAUTH_STATE_INVALID", "Invalid OAuth state", status_code=400)
+
+        key = oauth_state_key(hash_token(state))
+        if not await self._redis.exists(key):
+            raise AppError("E_OAUTH_STATE_INVALID", "Invalid OAuth state", status_code=400)
+        await self._redis.delete(key)
+
+    async def _resolve_oauth_user(
+        self,
+        *,
+        provider: str,
+        provider_user_id: str,
+        email: str,
+        full_name: str,
+    ) -> tuple[User, bool, bool]:
+        """Return (user, is_new_user, is_email_link)."""
+        oauth_account = await self.oauth_accounts.get_by_provider_user(provider, provider_user_id)
+        if oauth_account is not None:
+            user = await self.users.get_by_id(oauth_account.user_id)
+            if user is None:
+                raise AppError("E_OAUTH_DENIED", "OAuth account is invalid", status_code=403)
+            return user, False, False
+
+        existing_by_email = await self.users.get_by_email(email)
+        if existing_by_email is not None:
+            other = await self.oauth_accounts.get_for_user_provider(existing_by_email.id, provider)
+            if other is not None:
+                raise AppError(
+                    "E_EMAIL_TAKEN",
+                    "This email is already linked to another sign-in method",
+                    status_code=409,
+                )
+            return existing_by_email, False, True
+
+        user = User(
+            email=email,
+            password_hash=None,
+            full_name=full_name,
+            status="active",
+            email_verified_at=datetime.now(UTC),
+        )
+        await self.users.create(user)
+        bootstrap = await self.organizations.bootstrap_for_user(
+            user.id,
+            display_name=full_name,
+            email=email,
+        )
+        user.last_active_workspace_id = bootstrap.workspace_id
+        return user, True, False
+
+    async def _upsert_oauth_account(
+        self,
+        *,
+        user_id: uuid.UUID,
+        provider: str,
+        provider_user_id: str,
+        token_response: GoogleTokenResponse,
+    ) -> None:
+        crypto = self._token_crypto()
+        expires_at = None
+        if token_response.expires_in:
+            expires_at = datetime.now(UTC) + timedelta(seconds=int(token_response.expires_in))
+
+        access_enc = crypto.encrypt(token_response.access_token)
+        refresh_enc = (
+            crypto.encrypt(token_response.refresh_token) if token_response.refresh_token else None
+        )
+
+        account = await self.oauth_accounts.get_by_provider_user(provider, provider_user_id)
+        if account is None:
+            await self.oauth_accounts.create(
+                OAuthAccount(
+                    user_id=user_id,
+                    provider=provider,
+                    provider_user_id=provider_user_id,
+                    access_token_encrypted=access_enc,
+                    refresh_token_encrypted=refresh_enc,
+                    token_expires_at=expires_at,
+                )
+            )
+            return
+
+        account.access_token_encrypted = access_enc
+        account.refresh_token_encrypted = refresh_enc
+        account.token_expires_at = expires_at
+        await self._session.flush()
 
     async def _store_verification_token(self, raw_token: str, user_id: uuid.UUID) -> None:
         token_hash = hash_token(raw_token)

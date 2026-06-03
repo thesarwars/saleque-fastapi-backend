@@ -57,6 +57,11 @@ class ResetPasswordOut(BaseModel):
     message: str = "Password has been reset successfully."
 
 
+class OAuthStartOut(BaseModel):
+    auth_url: str
+    state: str
+
+
 class LoginIn(BaseModel):
     email: EmailStr
     password: str = Field(min_length=1, max_length=128)

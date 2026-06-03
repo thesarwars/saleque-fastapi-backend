@@ -113,3 +113,17 @@ class OAuthAccountRepository:
             )
         )
         return result.scalar_one_or_none()
+
+    async def get_for_user_provider(self, user_id: uuid.UUID, provider: str) -> OAuthAccount | None:
+        result = await self._session.execute(
+            select(OAuthAccount).where(
+                OAuthAccount.user_id == user_id,
+                OAuthAccount.provider == provider,
+            )
+        )
+        return result.scalar_one_or_none()
+
+    async def create(self, account: OAuthAccount) -> OAuthAccount:
+        self._session.add(account)
+        await self._session.flush()
+        return account

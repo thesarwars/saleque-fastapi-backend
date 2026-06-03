@@ -16,6 +16,8 @@ FORGOT_RATE_TTL_SECONDS = 60 * 60
 FORGOT_EMAIL_MAX_PER_HOUR = 3
 FORGOT_IP_MAX_PER_HOUR = 10
 
+OAUTH_STATE_TTL_SECONDS = 5 * 60
+
 
 def verify_token_key(token_hash: str) -> str:
     return f"verify:{token_hash}"
@@ -47,3 +49,7 @@ def forgot_email_rate_key(email_hash: str) -> str:
 
 def forgot_ip_rate_key(ip: str) -> str:
     return f"auth:forgot:ip:{ip}"
+
+
+def oauth_state_key(state_hash: str) -> str:
+    return f"oauth:state:{state_hash}"

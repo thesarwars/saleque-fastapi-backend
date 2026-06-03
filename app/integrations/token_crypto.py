@@ -6,8 +6,8 @@ from cryptography.fernet import Fernet, InvalidToken
 
 
 class TokenCrypto:
-    def __init__(self, key: str) -> None:
-        self._fernet = Fernet(key.encode() if isinstance(key, str) else key)
+    def __init__(self, key: str | bytes) -> None:
+        self._fernet = Fernet(key)
 
     def encrypt(self, plaintext: str) -> str:
         return self._fernet.encrypt(plaintext.encode()).decode()
