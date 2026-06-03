@@ -11,6 +11,7 @@ from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings, get_settings
+from app.core.cookies import parse_refresh_cookie_value
 from app.core.exceptions import AppError
 from app.core.redis import get_redis
 from app.core.security import (
@@ -24,7 +25,13 @@ from app.core.security import (
     verify_password,
 )
 from app.modules.audit_log.service import AuditLogService
-from app.modules.auth.events import AUTH_LOGIN, AUTH_LOGIN_LOCKED, AUTH_SIGNUP
+from app.modules.auth.events import (
+    AUTH_LOGIN,
+    AUTH_LOGIN_LOCKED,
+    AUTH_LOGOUT,
+    AUTH_SIGNUP,
+    AUTH_TOKEN_REUSE,
+)
 from app.modules.auth.models import User, UserSession
 from app.modules.auth.redis_keys import (
     LOGIN_FAIL_EMAIL_TTL_SECONDS,
@@ -45,6 +52,10 @@ from app.modules.auth.schemas import (
     LoginIn,
     LoginOut,
     OrganizationOut,
+    RefreshOut,
+    SessionOut,
+    SessionsOut,
+    SignOutOthersOut,
     SignupIn,
     SignupOut,
     UserOut,
@@ -73,6 +84,13 @@ class LoginInternalResult:
 @dataclass(frozen=True)
 class TokenPair:
     access_token: str
+    session_id: uuid.UUID
+    raw_refresh_token: str
+
+
+@dataclass(frozen=True)
+class RefreshInternalResult:
+    response: RefreshOut
     session_id: uuid.UUID
     raw_refresh_token: str
 
@@ -279,6 +297,115 @@ class AuthService:
             normalized,
             user.full_name,
         )
+
+    async def refresh(
+        self,
+        refresh_cookie: str,
+        *,
+        ip_address: str | None = None,
+        user_agent: str | None = None,
+    ) -> RefreshInternalResult:
+        try:
+            session_id_str, raw_token = parse_refresh_cookie_value(refresh_cookie)
+            session_id = uuid.UUID(session_id_str)
+        except ValueError as exc:
+            raise AppError("E_UNAUTHORIZED", "Invalid refresh token", status_code=401) from exc
+
+        session_row = await self.sessions.get_by_id(session_id)
+        now = datetime.now(UTC)
+
+        if session_row is None:
+            raise AppError("E_UNAUTHORIZED", "Invalid refresh token", status_code=401)
+
+        if session_row.expires_at < now or session_row.revoked_at is not None:
+            await self._revoke_family(session_row.family_id)
+            raise AppError("E_UNAUTHORIZED", "Invalid refresh token", status_code=401)
+
+        if session_row.refresh_token_hash != hash_token(raw_token):
+            await self._revoke_family(session_row.family_id)
+            await self.audit.record(
+                action=AUTH_TOKEN_REUSE,
+                user_id=session_row.user_id,
+                resource_type="session_family",
+                resource_id=str(session_row.family_id),
+                ip_address=ip_address,
+            )
+            raise AppError("E_UNAUTHORIZED", "Invalid refresh token", status_code=401)
+
+        user = await self.users.get_by_id(session_row.user_id)
+        if user is None or user.status == "suspended":
+            raise AppError("E_UNAUTHORIZED", "Invalid refresh token", status_code=401)
+
+        await self.sessions.revoke(session_row.id, revoked_at=now)
+        context = await resolve_active_context(self._session, user)
+        token_pair = await self._issue_token_pair(
+            user,
+            context,
+            family_id=session_row.family_id,
+            ip_address=ip_address,
+            user_agent=user_agent,
+        )
+
+        return RefreshInternalResult(
+            response=RefreshOut(access_token=token_pair.access_token),
+            session_id=token_pair.session_id,
+            raw_refresh_token=token_pair.raw_refresh_token,
+        )
+
+    async def logout(
+        self,
+        user_id: uuid.UUID,
+        session_id: uuid.UUID,
+        *,
+        ip_address: str | None = None,
+    ) -> None:
+        session_row = await self.sessions.get_by_id(session_id)
+        now = datetime.now(UTC)
+        if session_row is not None and session_row.user_id == user_id:
+            await self.sessions.revoke(session_id, revoked_at=now)
+            await self.audit.record(
+                action=AUTH_LOGOUT,
+                user_id=user_id,
+                resource_type="session",
+                resource_id=str(session_id),
+                ip_address=ip_address,
+            )
+
+    async def list_sessions(
+        self, user_id: uuid.UUID, current_session_id: uuid.UUID
+    ) -> SessionsOut:
+        now = datetime.now(UTC)
+        rows = await self.sessions.list_active_for_user(user_id, now=now)
+        return SessionsOut(
+            sessions=[
+                SessionOut(
+                    id=row.id,
+                    ip_address=row.ip_address,
+                    user_agent=row.user_agent,
+                    created_at=row.created_at,
+                    expires_at=row.expires_at,
+                    is_current=row.id == current_session_id,
+                )
+                for row in rows
+            ]
+        )
+
+    async def sign_out_others(
+        self, user_id: uuid.UUID, current_session_id: uuid.UUID
+    ) -> SignOutOthersOut:
+        now = datetime.now(UTC)
+        active = await self.sessions.list_active_for_user(user_id, now=now)
+        revoke_count = sum(1 for row in active if row.id != current_session_id)
+        if revoke_count:
+            await self.sessions.revoke_all_for_user_except(
+                user_id,
+                current_session_id,
+                revoked_at=now,
+            )
+        return SignOutOthersOut(revoked_count=revoke_count)
+
+    async def _revoke_family(self, family_id: uuid.UUID) -> None:
+        await self.sessions.revoke_family(family_id, revoked_at=datetime.now(UTC))
 
     async def _issue_token_pair(
         self,

@@ -26,3 +26,13 @@ def refresh_cookie_kwargs(*, max_age_seconds: int, secure: bool = True) -> dict[
         "path": REFRESH_COOKIE_PATH,
         "max_age": max_age_seconds,
     }
+
+
+def clear_refresh_cookie_kwargs(*, secure: bool = True) -> dict[str, object]:
+    return {
+        "key": REFRESH_COOKIE_NAME,
+        "path": REFRESH_COOKIE_PATH,
+        "httponly": True,
+        "secure": secure,
+        "samesite": "strict",
+    }

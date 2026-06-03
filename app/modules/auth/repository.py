@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import uuid
+from datetime import datetime
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.auth.models import OAuthAccount, User, UserSession
@@ -40,6 +41,54 @@ class SessionRepository:
         self._session.add(session_row)
         await self._session.flush()
         return session_row
+
+    async def revoke(self, session_id: uuid.UUID, *, revoked_at: datetime) -> None:
+        await self._session.execute(
+            update(UserSession)
+            .where(UserSession.id == session_id, UserSession.revoked_at.is_(None))
+            .values(revoked_at=revoked_at)
+        )
+
+    async def revoke_family(self, family_id: uuid.UUID, *, revoked_at: datetime) -> None:
+        await self._session.execute(
+            update(UserSession)
+            .where(
+                UserSession.family_id == family_id,
+                UserSession.revoked_at.is_(None),
+            )
+            .values(revoked_at=revoked_at)
+        )
+
+    async def revoke_all_for_user_except(
+        self,
+        user_id: uuid.UUID,
+        except_session_id: uuid.UUID,
+        *,
+        revoked_at: datetime,
+    ) -> None:
+        await self._session.execute(
+            update(UserSession)
+            .where(
+                UserSession.user_id == user_id,
+                UserSession.id != except_session_id,
+                UserSession.revoked_at.is_(None),
+            )
+            .values(revoked_at=revoked_at)
+        )
+
+    async def list_active_for_user(
+        self, user_id: uuid.UUID, *, now: datetime
+    ) -> list[UserSession]:
+        result = await self._session.execute(
+            select(UserSession)
+            .where(
+                UserSession.user_id == user_id,
+                UserSession.revoked_at.is_(None),
+                UserSession.expires_at > now,
+            )
+            .order_by(UserSession.created_at.desc())
+        )
+        return list(result.scalars().all())
 
 
 class OAuthAccountRepository:

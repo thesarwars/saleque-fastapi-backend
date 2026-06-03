@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime
 import uuid
 
 from pydantic import BaseModel, EmailStr, Field
@@ -62,6 +63,29 @@ class LoginOut(BaseModel):
 
 class TokenPairOut(BaseModel):
     access_token: str
+
+
+class RefreshOut(BaseModel):
+    access_token: str
+
+
+class SessionOut(BaseModel):
+    id: uuid.UUID
+    ip_address: str | None
+    user_agent: str | None
+    created_at: datetime.datetime
+    expires_at: datetime.datetime
+    is_current: bool
+
+    model_config = {"from_attributes": True}
+
+
+class SessionsOut(BaseModel):
+    sessions: list[SessionOut]
+
+
+class SignOutOthersOut(BaseModel):
+    revoked_count: int
 
 
 class UserOut(BaseModel):

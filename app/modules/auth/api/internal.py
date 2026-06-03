@@ -3,20 +3,35 @@
 from __future__ import annotations
 
 import logging
+import uuid
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
-from app.core.cookies import build_refresh_cookie_value, refresh_cookie_kwargs
+from app.core.cookies import (
+    build_refresh_cookie_value,
+    clear_refresh_cookie_kwargs,
+    refresh_cookie_kwargs,
+)
 from app.core.dependencies import get_client_ip, get_db, get_user_agent
-from app.modules.auth.dependencies import get_auth_service
+from app.core.exceptions import AppError
+from app.modules.auth.dependencies import (
+    get_auth_service,
+    get_current_session_id,
+    get_current_user,
+    get_refresh_cookie,
+)
+from app.modules.auth.models import User
 from app.modules.auth.schemas import (
     LoginIn,
     LoginOut,
+    RefreshOut,
     ResendVerificationIn,
     ResendVerificationOut,
+    SessionsOut,
+    SignOutOthersOut,
     SignupIn,
     SignupOut,
 )
@@ -26,6 +41,22 @@ from app.workers.tasks.email import send_verification_email
 logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["auth"])
+
+
+def _set_refresh_cookie(
+    response: Response, *, session_id: uuid.UUID, raw_refresh_token: str
+) -> None:
+    settings = get_settings()
+    max_age = settings.refresh_token_ttl_days * 24 * 60 * 60
+    response.set_cookie(
+        value=build_refresh_cookie_value(str(session_id), raw_refresh_token),
+        **refresh_cookie_kwargs(max_age_seconds=max_age, secure=settings.cookie_secure),
+    )
+
+
+def _clear_refresh_cookie(response: Response) -> None:
+    settings = get_settings()
+    response.delete_cookie(**clear_refresh_cookie_kwargs(secure=settings.cookie_secure))
 
 
 @router.post("/signup", response_model=SignupOut, status_code=status.HTTP_201_CREATED)
@@ -77,17 +108,68 @@ async def login(
     ip: Annotated[str | None, Depends(get_client_ip)],
     user_agent: Annotated[str | None, Depends(get_user_agent)],
 ) -> LoginOut:
-    settings = get_settings()
     result = await auth.login_from_body(body, ip_address=ip, user_agent=user_agent)
     await session.commit()
-
-    max_age = settings.refresh_token_ttl_days * 24 * 60 * 60
-    cookie_kwargs = refresh_cookie_kwargs(
-        max_age_seconds=max_age,
-        secure=settings.cookie_secure,
-    )
-    response.set_cookie(
-        value=build_refresh_cookie_value(str(result.session_id), result.raw_refresh_token),
-        **cookie_kwargs,
+    _set_refresh_cookie(
+        response,
+        session_id=result.session_id,
+        raw_refresh_token=result.raw_refresh_token,
     )
     return result.response
+
+
+@router.post("/refresh", response_model=RefreshOut)
+async def refresh_tokens(
+    response: Response,
+    session: Annotated[AsyncSession, Depends(get_db)],
+    auth: Annotated[AuthService, Depends(get_auth_service)],
+    refresh_cookie: Annotated[str | None, Depends(get_refresh_cookie)],
+    ip: Annotated[str | None, Depends(get_client_ip)],
+    user_agent: Annotated[str | None, Depends(get_user_agent)],
+) -> RefreshOut:
+    if not refresh_cookie:
+        raise AppError("E_UNAUTHORIZED", "Refresh token required", status_code=401)
+
+    result = await auth.refresh(refresh_cookie, ip_address=ip, user_agent=user_agent)
+    await session.commit()
+    _set_refresh_cookie(
+        response,
+        session_id=result.session_id,
+        raw_refresh_token=result.raw_refresh_token,
+    )
+    return result.response
+
+
+@router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
+async def logout(
+    response: Response,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    auth: Annotated[AuthService, Depends(get_auth_service)],
+    user: Annotated[User, Depends(get_current_user)],
+    current_session_id: Annotated[uuid.UUID, Depends(get_current_session_id)],
+    ip: Annotated[str | None, Depends(get_client_ip)],
+) -> None:
+    await auth.logout(user.id, current_session_id, ip_address=ip)
+    await db.commit()
+    _clear_refresh_cookie(response)
+
+
+@router.get("/sessions", response_model=SessionsOut)
+async def list_sessions(
+    auth: Annotated[AuthService, Depends(get_auth_service)],
+    user: Annotated[User, Depends(get_current_user)],
+    current_session_id: Annotated[uuid.UUID, Depends(get_current_session_id)],
+) -> SessionsOut:
+    return await auth.list_sessions(user.id, current_session_id)
+
+
+@router.post("/sessions/sign-out-others", response_model=SignOutOthersOut)
+async def sign_out_other_sessions(
+    session: Annotated[AsyncSession, Depends(get_db)],
+    auth: Annotated[AuthService, Depends(get_auth_service)],
+    user: Annotated[User, Depends(get_current_user)],
+    current_session_id: Annotated[uuid.UUID, Depends(get_current_session_id)],
+) -> SignOutOthersOut:
+    result = await auth.sign_out_others(user.id, current_session_id)
+    await session.commit()
+    return result
