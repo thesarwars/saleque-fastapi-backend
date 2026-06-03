@@ -75,10 +75,7 @@ async def test_logout_clears_cookie(session_app) -> None:
     assert response.status_code == 204
     mock_service.logout.assert_awaited_once()
     cookie_header = response.headers.get("set-cookie", "").lower()
-    assert (
-        "max-age=0" in cookie_header
-        or "__host-refresh=" in cookie_header
-    )
+    assert "max-age=0" in cookie_header or "__host-refresh=" in cookie_header
 
 
 @pytest.mark.asyncio

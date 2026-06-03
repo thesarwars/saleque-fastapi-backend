@@ -62,9 +62,7 @@ class OrganizationRepository:
         return membership
 
     async def get_workspace(self, workspace_id: uuid.UUID) -> Workspace | None:
-        result = await self._session.execute(
-            select(Workspace).where(Workspace.id == workspace_id)
-        )
+        result = await self._session.execute(select(Workspace).where(Workspace.id == workspace_id))
         return result.scalar_one_or_none()
 
     async def get_organization(self, organization_id: uuid.UUID) -> Organization | None:

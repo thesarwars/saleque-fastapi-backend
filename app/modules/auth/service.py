@@ -30,30 +30,41 @@ from app.modules.auth.events import (
     AUTH_LOGIN,
     AUTH_LOGIN_LOCKED,
     AUTH_LOGOUT,
+    AUTH_PASSWORD_RESET,
     AUTH_SIGNUP,
     AUTH_TOKEN_REUSE,
 )
 from app.modules.auth.models import User, UserSession
 from app.modules.auth.redis_keys import (
+    FORGOT_EMAIL_MAX_PER_HOUR,
+    FORGOT_IP_MAX_PER_HOUR,
+    FORGOT_RATE_TTL_SECONDS,
     LOGIN_FAIL_EMAIL_TTL_SECONDS,
     LOGIN_FAIL_IP_TTL_SECONDS,
     LOGIN_FAIL_MAX_ATTEMPTS,
     LOGIN_LOCK_TTL_SECONDS,
     RESEND_VERIFY_MAX_PER_HOUR,
     RESEND_VERIFY_RATE_TTL_SECONDS,
+    RESET_TOKEN_TTL_SECONDS,
     VERIFY_TOKEN_TTL_SECONDS,
+    forgot_email_rate_key,
+    forgot_ip_rate_key,
     login_fail_email_key,
     login_fail_ip_key,
     login_lock_email_key,
     resend_verify_rate_key,
+    reset_token_key,
     verify_token_key,
 )
 from app.modules.auth.repository import OAuthAccountRepository, SessionRepository, UserRepository
 from app.modules.auth.schemas import (
+    ForgotPasswordIn,
     LoginIn,
     LoginOut,
     OrganizationOut,
     RefreshOut,
+    ResetPasswordIn,
+    ResetPasswordOut,
     SessionOut,
     SessionsOut,
     SignOutOthersOut,
@@ -300,9 +311,7 @@ class AuthService:
             user.full_name,
         )
 
-    async def verify_email(
-        self, token: str, *, ip_address: str | None = None
-    ) -> VerifyEmailOut:
+    async def verify_email(self, token: str, *, ip_address: str | None = None) -> VerifyEmailOut:
         raw = token.strip()
         if not raw:
             raise AppError("E_VALIDATION", "Verification token is required", status_code=422)
@@ -356,6 +365,108 @@ class AuthService:
         )
 
         return VerifyEmailOut(verified=True, already_verified=False)
+
+    async def forgot_password(
+        self,
+        email: EmailStr | str,
+        *,
+        ip_address: str | None = None,
+    ) -> None:
+        normalized = normalize_email(email)
+        await self._check_forgot_rate_limit(normalized, ip_address)
+
+        user = await self.users.get_by_email(normalized)
+        if user is None or user.password_hash is None:
+            return
+
+        raw_token = generate_opaque_token()
+        await self._store_reset_token(raw_token, user.id)
+
+        from app.workers.tasks.email import send_password_reset_email
+
+        send_password_reset_email.delay(
+            str(user.id),
+            raw_token,
+            normalized,
+            user.full_name,
+        )
+
+    async def forgot_password_from_body(
+        self,
+        payload: ForgotPasswordIn,
+        *,
+        ip_address: str | None = None,
+    ) -> None:
+        await self.forgot_password(payload.email, ip_address=ip_address)
+
+    async def reset_password(
+        self,
+        token: str,
+        new_password: str,
+        *,
+        ip_address: str | None = None,
+    ) -> ResetPasswordOut:
+        raw = token.strip()
+        if not raw:
+            raise AppError("E_VALIDATION", "Reset token is required", status_code=422)
+
+        redis_key = reset_token_key(hash_token(raw))
+        user_id_raw = await self._redis.get(redis_key)
+        if user_id_raw is None:
+            raise AppError(
+                "E_TOKEN_EXPIRED",
+                "Password reset link has expired or is invalid",
+                status_code=410,
+            )
+
+        try:
+            user_id = uuid.UUID(user_id_raw)
+        except ValueError as exc:
+            await self._redis.delete(redis_key)
+            raise AppError(
+                "E_TOKEN_EXPIRED",
+                "Password reset link has expired or is invalid",
+                status_code=410,
+            ) from exc
+
+        user = await self.users.get_by_id(user_id)
+        if user is None:
+            await self._redis.delete(redis_key)
+            raise AppError(
+                "E_TOKEN_EXPIRED",
+                "Password reset link has expired or is invalid",
+                status_code=410,
+            )
+
+        await self._redis.delete(redis_key)
+
+        user.password_hash = hash_password(new_password)
+        now = datetime.now(UTC)
+        await self.sessions.revoke_all_for_user(user.id, revoked_at=now)
+        await self._clear_login_failures(normalize_email(user.email), ip_address)
+        await self._session.flush()
+
+        await self.audit.record(
+            action=AUTH_PASSWORD_RESET,
+            user_id=user.id,
+            resource_type="user",
+            resource_id=str(user.id),
+            ip_address=ip_address,
+        )
+
+        return ResetPasswordOut()
+
+    async def reset_password_from_body(
+        self,
+        payload: ResetPasswordIn,
+        *,
+        ip_address: str | None = None,
+    ) -> ResetPasswordOut:
+        return await self.reset_password(
+            payload.token,
+            payload.new_password,
+            ip_address=ip_address,
+        )
 
     async def refresh(
         self,
@@ -430,9 +541,7 @@ class AuthService:
                 ip_address=ip_address,
             )
 
-    async def list_sessions(
-        self, user_id: uuid.UUID, current_session_id: uuid.UUID
-    ) -> SessionsOut:
+    async def list_sessions(self, user_id: uuid.UUID, current_session_id: uuid.UUID) -> SessionsOut:
         now = datetime.now(UTC)
         rows = await self.sessions.list_active_for_user(user_id, now=now)
         return SessionsOut(
@@ -587,6 +696,44 @@ class AuthService:
             str(user_id),
             ex=VERIFY_TOKEN_TTL_SECONDS,
         )
+
+    async def _store_reset_token(self, raw_token: str, user_id: uuid.UUID) -> None:
+        token_hash = hash_token(raw_token)
+        await self._redis.set(
+            reset_token_key(token_hash),
+            str(user_id),
+            ex=RESET_TOKEN_TTL_SECONDS,
+        )
+
+    async def _check_forgot_rate_limit(self, email: str, ip_address: str | None) -> None:
+        if ip_address:
+            ip_key = forgot_ip_rate_key(ip_address)
+            ip_count = await self._redis.incr(ip_key)
+            if ip_count == 1:
+                await self._redis.expire(ip_key, FORGOT_RATE_TTL_SECONDS)
+            if ip_count > FORGOT_IP_MAX_PER_HOUR:
+                ttl = await self._redis.ttl(ip_key)
+                retry_after = ttl if ttl and ttl > 0 else FORGOT_RATE_TTL_SECONDS
+                raise AppError(
+                    "E_RATE_LIMITED",
+                    "Too many password reset requests. Try again later.",
+                    status_code=429,
+                    retry_after=retry_after,
+                )
+
+        email_key = forgot_email_rate_key(hash_token(email))
+        email_count = await self._redis.incr(email_key)
+        if email_count == 1:
+            await self._redis.expire(email_key, FORGOT_RATE_TTL_SECONDS)
+        if email_count > FORGOT_EMAIL_MAX_PER_HOUR:
+            ttl = await self._redis.ttl(email_key)
+            retry_after = ttl if ttl and ttl > 0 else FORGOT_RATE_TTL_SECONDS
+            raise AppError(
+                "E_RATE_LIMITED",
+                "Too many password reset requests. Try again later.",
+                status_code=429,
+                retry_after=retry_after,
+            )
 
     async def _check_resend_rate_limit(self, email: str) -> None:
         key = resend_verify_rate_key(hash_token(email))

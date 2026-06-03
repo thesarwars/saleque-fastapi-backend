@@ -25,11 +25,15 @@ from app.modules.auth.dependencies import (
 )
 from app.modules.auth.models import User
 from app.modules.auth.schemas import (
+    ForgotPasswordIn,
+    ForgotPasswordOut,
     LoginIn,
     LoginOut,
     RefreshOut,
     ResendVerificationIn,
     ResendVerificationOut,
+    ResetPasswordIn,
+    ResetPasswordOut,
     SessionsOut,
     SignOutOthersOut,
     SignupIn,
@@ -109,6 +113,34 @@ async def verify_email(
     ip: Annotated[str | None, Depends(get_client_ip)],
 ) -> VerifyEmailOut:
     result = await auth.verify_email(body.token, ip_address=ip)
+    await session.commit()
+    return result
+
+
+@router.post(
+    "/password/forgot",
+    response_model=ForgotPasswordOut,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def forgot_password(
+    body: ForgotPasswordIn,
+    session: Annotated[AsyncSession, Depends(get_db)],
+    auth: Annotated[AuthService, Depends(get_auth_service)],
+    ip: Annotated[str | None, Depends(get_client_ip)],
+) -> ForgotPasswordOut:
+    await auth.forgot_password_from_body(body, ip_address=ip)
+    await session.commit()
+    return ForgotPasswordOut()
+
+
+@router.post("/password/reset", response_model=ResetPasswordOut)
+async def reset_password(
+    body: ResetPasswordIn,
+    session: Annotated[AsyncSession, Depends(get_db)],
+    auth: Annotated[AuthService, Depends(get_auth_service)],
+    ip: Annotated[str | None, Depends(get_client_ip)],
+) -> ResetPasswordOut:
+    result = await auth.reset_password_from_body(body, ip_address=ip)
     await session.commit()
     return result
 

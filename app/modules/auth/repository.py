@@ -59,6 +59,16 @@ class SessionRepository:
             .values(revoked_at=revoked_at)
         )
 
+    async def revoke_all_for_user(self, user_id: uuid.UUID, *, revoked_at: datetime) -> None:
+        await self._session.execute(
+            update(UserSession)
+            .where(
+                UserSession.user_id == user_id,
+                UserSession.revoked_at.is_(None),
+            )
+            .values(revoked_at=revoked_at)
+        )
+
     async def revoke_all_for_user_except(
         self,
         user_id: uuid.UUID,
@@ -76,9 +86,7 @@ class SessionRepository:
             .values(revoked_at=revoked_at)
         )
 
-    async def list_active_for_user(
-        self, user_id: uuid.UUID, *, now: datetime
-    ) -> list[UserSession]:
+    async def list_active_for_user(self, user_id: uuid.UUID, *, now: datetime) -> list[UserSession]:
         result = await self._session.execute(
             select(UserSession)
             .where(

@@ -134,6 +134,7 @@ async def test_login_success(
     mock_redis: AsyncMock,
 ) -> None:
     auth_service.users.get_by_email = AsyncMock(return_value=active_user)
+
     async def _create_session(row: object) -> object:
         row.id = uuid.uuid4()  # type: ignore[attr-defined]
         return row
