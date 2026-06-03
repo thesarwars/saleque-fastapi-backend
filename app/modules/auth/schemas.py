@@ -22,6 +22,14 @@ class SignupOut(BaseModel):
     email_sent: bool
 
 
+class ResendVerificationIn(BaseModel):
+    email: EmailStr
+
+
+class ResendVerificationOut(BaseModel):
+    message: str = "If an account exists, a verification email has been sent."
+
+
 class TokenPairOut(BaseModel):
     access_token: str
 
