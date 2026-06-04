@@ -7,7 +7,9 @@ from app.core.dependencies import get_db
 from app.core.exceptions import AppError
 from app.main import create_app
 from app.modules.auth.dependencies import get_auth_service
-from app.modules.auth.schemas import VerifyEmailOut
+import uuid
+
+from app.modules.auth.schemas import UserOut, VerifyEmailOut
 from app.modules.auth.service import AuthService
 from httpx import ASGITransport, AsyncClient
 
@@ -23,7 +25,24 @@ def verify_app():
     app = create_app()
     app.dependency_overrides[get_db] = _mock_get_db
     mock_service = AsyncMock(spec=AuthService)
-    mock_service.verify_email.return_value = VerifyEmailOut(verified=True, already_verified=False)
+    from app.modules.auth.service import VerifyEmailInternalResult
+
+    user_id = uuid.uuid4()
+    mock_service.verify_email.return_value = VerifyEmailInternalResult(
+        response=VerifyEmailOut(
+            verified=True,
+            already_verified=False,
+            access_token="access.jwt",
+            user=UserOut(
+                id=user_id,
+                email="u@example.com",
+                full_name="User",
+                status="active",
+            ),
+        ),
+        session_id=uuid.uuid4(),
+        raw_refresh_token="refresh.raw",
+    )
     app.dependency_overrides[get_auth_service] = lambda: mock_service
     yield app, mock_service
     app.dependency_overrides.clear()
@@ -40,7 +59,11 @@ async def test_verify_email_endpoint(verify_app) -> None:
         )
 
     assert response.status_code == 200
-    assert response.json() == {"verified": True, "already_verified": False}
+    body = response.json()
+    assert body["verified"] is True
+    assert body["already_verified"] is False
+    assert body["access_token"] == "access.jwt"
+    assert body["user"]["email"] == "u@example.com"
     mock_service.verify_email.assert_awaited_once()
     call_kwargs = mock_service.verify_email.await_args
     assert call_kwargs is not None

@@ -64,6 +64,7 @@ from app.modules.auth.redis_keys import (
     verify_token_key,
 )
 from app.modules.auth.repository import OAuthAccountRepository, SessionRepository, UserRepository
+from app.modules.auth.profile import build_user_profile
 from app.modules.auth.schemas import (
     ForgotPasswordIn,
     LoginIn,
@@ -114,6 +115,13 @@ class TokenPair:
 @dataclass(frozen=True)
 class RefreshInternalResult:
     response: RefreshOut
+    session_id: uuid.UUID
+    raw_refresh_token: str
+
+
+@dataclass(frozen=True)
+class VerifyEmailInternalResult:
+    response: VerifyEmailOut
     session_id: uuid.UUID
     raw_refresh_token: str
 
@@ -276,7 +284,7 @@ class AuthService:
         return LoginInternalResult(
             response=LoginOut(
                 access_token=token_pair.access_token,
-                user=UserOut.model_validate(user),
+                user=build_user_profile(user),
                 organization=OrganizationOut(
                     id=context.organization_id,
                     name=context.organization_name,
@@ -328,7 +336,13 @@ class AuthService:
             user.full_name,
         )
 
-    async def verify_email(self, token: str, *, ip_address: str | None = None) -> VerifyEmailOut:
+    async def verify_email(
+        self,
+        token: str,
+        *,
+        ip_address: str | None = None,
+        user_agent: str | None = None,
+    ) -> VerifyEmailInternalResult:
         raw = token.strip()
         if not raw:
             raise AppError("E_VALIDATION", "Verification token is required", status_code=422)
@@ -362,26 +376,42 @@ class AuthService:
                 status_code=410,
             )
 
-        if user.email_verified_at is not None:
-            await self._redis.delete(redis_key)
-            return VerifyEmailOut(verified=True, already_verified=True)
+        already_verified = user.email_verified_at is not None
 
-        now = datetime.now(UTC)
-        user.email_verified_at = now
-        if user.status == "pending_verification":
-            user.status = "active"
+        if not already_verified:
+            now = datetime.now(UTC)
+            user.email_verified_at = now
+            if user.status == "pending_verification":
+                user.status = "active"
+            await self.audit.record(
+                action=AUTH_EMAIL_VERIFIED,
+                user_id=user.id,
+                resource_type="user",
+                resource_id=str(user.id),
+                ip_address=ip_address,
+            )
+
         await self._redis.delete(redis_key)
         await self._session.flush()
 
-        await self.audit.record(
-            action=AUTH_EMAIL_VERIFIED,
-            user_id=user.id,
-            resource_type="user",
-            resource_id=str(user.id),
+        context = await resolve_active_context(self._session, user)
+        token_pair = await self._issue_token_pair(
+            user,
+            context,
             ip_address=ip_address,
+            user_agent=user_agent,
         )
 
-        return VerifyEmailOut(verified=True, already_verified=False)
+        return VerifyEmailInternalResult(
+            response=VerifyEmailOut(
+                verified=True,
+                already_verified=already_verified,
+                access_token=token_pair.access_token,
+                user=build_user_profile(user),
+            ),
+            session_id=token_pair.session_id,
+            raw_refresh_token=token_pair.raw_refresh_token,
+        )
 
     async def forgot_password(
         self,

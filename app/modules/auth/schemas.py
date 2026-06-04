@@ -38,6 +38,8 @@ class VerifyEmailIn(BaseModel):
 class VerifyEmailOut(BaseModel):
     verified: bool = True
     already_verified: bool = False
+    access_token: str
+    user: UserOut
 
 
 class ForgotPasswordIn(BaseModel):
