@@ -2,7 +2,7 @@ from functools import lru_cache
 from typing import Any, Literal
 from urllib.parse import quote_plus
 
-from pydantic import Field, model_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -77,7 +77,15 @@ class Settings(BaseSettings):
     )
 
     email_from_address: str = Field(default="noreply@saleque.local", alias="EMAIL_FROM")
+    resend_api_key: str | None = Field(default=None, alias="RESEND_API_KEY")
     smtp_host: str = Field(default="localhost", alias="SMTP_HOST")
+
+    @field_validator("resend_api_key", mode="before")
+    @classmethod
+    def empty_resend_key_is_none(cls, value: object) -> object:
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return None
+        return value
     smtp_port: int = Field(default=1025, alias="SMTP_PORT")
     frontend_url: str = Field(default="http://localhost:3000", alias="FRONTEND_URL")
 

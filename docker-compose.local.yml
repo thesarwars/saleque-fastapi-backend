@@ -1,4 +1,5 @@
 # Local development — Postgres, Redis, Mailhog, API, Celery worker (no LocalStack).
+# Email: set RESEND_API_KEY + EMAIL_FROM in .env (see .env.example). Mailhog kept for later.
 #
 #   docker compose -f docker-compose.local.yml up
 #   docker compose -f docker-compose.local.yml up -d postgres redis mailhog
@@ -48,10 +49,14 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+    env_file:
+      - .env
     ports:
       - "8000:8000"
     environment:
       <<: *postgres-env
+      # Override .env DATABASE_URL (localhost) — API must reach the postgres service name.
+      DATABASE_URL: postgresql+asyncpg://saleque:saleque@postgres:5432/saleque
       APP_ENV: local
       REDIS_URL: redis://redis:6379/0
       CORS_ORIGINS: '["http://localhost:3000"]'
@@ -69,8 +74,11 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+    env_file:
+      - .env
     environment:
       <<: *postgres-env
+      DATABASE_URL: postgresql+asyncpg://saleque:saleque@postgres:5432/saleque
       APP_ENV: local
       REDIS_URL: redis://redis:6379/0
     depends_on:
@@ -78,6 +86,8 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+    volumes:
+      - ./app:/app/app
     command: ["celery", "-A", "app.workers.celery_app:celery_app", "worker", "--loglevel=info"]
 
 volumes:
