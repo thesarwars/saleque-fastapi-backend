@@ -8,6 +8,7 @@ from fastapi import FastAPI
 
 from app.core.config import get_settings
 from app.db.migrate import run_migrations
+from app.db.rls import apply_session_rls, set_rls_bypass
 from app.db.session import async_session_factory, engine
 from app.modules.role.seed import seed_builtin_roles
 
@@ -26,6 +27,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     try:
         async with async_session_factory() as session:
+            set_rls_bypass(True)
+            await apply_session_rls(session)
             await seed_builtin_roles(session)
     except Exception:
         logger.warning("Built-in role seed skipped (database unavailable)", exc_info=True)

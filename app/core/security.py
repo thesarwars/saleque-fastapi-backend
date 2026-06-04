@@ -8,6 +8,8 @@ import json
 import secrets
 import uuid
 from dataclasses import dataclass
+
+from app.db.uuid import generate_uuid7
 from datetime import UTC, datetime, timedelta
 
 import jwt
@@ -85,7 +87,7 @@ def hash_token(token: str) -> str:
 
 
 def new_jti() -> str:
-    return str(uuid.uuid4())
+    return str(generate_uuid7())
 
 
 def sign_oauth_state(payload: dict[str, object], *, secret: str) -> str:

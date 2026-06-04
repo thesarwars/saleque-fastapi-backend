@@ -84,6 +84,8 @@ from app.modules.auth.schemas import (
     WorkspaceOut,
 )
 from app.modules.auth.validation import normalize_email, validate_phone_e164
+from app.db.rls import apply_session_rls, set_rls_bypass, set_tenant_context
+from app.db.uuid import generate_uuid7
 from app.modules.organization.context import ActiveContext, resolve_active_context
 from app.modules.organization.service import OrganizationService
 
@@ -150,12 +152,32 @@ class AuthService:
         self.organizations = OrganizationService(session)
         self.audit = AuditLogService(session)
 
+    async def _apply_auth_bootstrap_rls(self) -> None:
+        """Allow auth flows (signup/login) before tenant JWT context exists."""
+        set_rls_bypass(True)
+        await apply_session_rls(self._session)
+
+    async def _apply_tenant_rls(
+        self,
+        *,
+        user_id: uuid.UUID,
+        organization_id: uuid.UUID,
+        workspace_id: uuid.UUID,
+    ) -> None:
+        set_tenant_context(
+            user_id=user_id,
+            organization_id=organization_id,
+            workspace_id=workspace_id,
+        )
+        await apply_session_rls(self._session)
+
     async def signup(
         self,
         payload: SignupIn,
         *,
         ip_address: str | None = None,
     ) -> SignupInternalResult:
+        await self._apply_auth_bootstrap_rls()
         email = normalize_email(payload.email)
         existing = await self.users.get_by_email(email)
         if existing is not None:
@@ -234,6 +256,7 @@ class AuthService:
         ip_address: str | None = None,
         user_agent: str | None = None,
     ) -> LoginInternalResult:
+        await self._apply_auth_bootstrap_rls()
         normalized = normalize_email(email)
         await self._ensure_login_not_locked(normalized, ip_address)
 
@@ -261,6 +284,11 @@ class AuthService:
         await self._clear_login_failures(normalized, ip_address)
 
         context = await resolve_active_context(self._session, user)
+        await self._apply_tenant_rls(
+            user_id=user.id,
+            organization_id=context.organization_id,
+            workspace_id=context.workspace_id,
+        )
         token_pair = await self._issue_token_pair(
             user,
             context,
@@ -317,6 +345,7 @@ class AuthService:
         )
 
     async def resend_verification(self, email: EmailStr | str) -> None:
+        await self._apply_auth_bootstrap_rls()
         normalized = normalize_email(email)
         await self._check_resend_rate_limit(normalized)
 
@@ -343,6 +372,7 @@ class AuthService:
         ip_address: str | None = None,
         user_agent: str | None = None,
     ) -> VerifyEmailInternalResult:
+        await self._apply_auth_bootstrap_rls()
         raw = token.strip()
         if not raw:
             raise AppError("E_VALIDATION", "Verification token is required", status_code=422)
@@ -395,6 +425,11 @@ class AuthService:
         await self._session.flush()
 
         context = await resolve_active_context(self._session, user)
+        await self._apply_tenant_rls(
+            user_id=user.id,
+            organization_id=context.organization_id,
+            workspace_id=context.workspace_id,
+        )
         token_pair = await self._issue_token_pair(
             user,
             context,
@@ -419,6 +454,7 @@ class AuthService:
         *,
         ip_address: str | None = None,
     ) -> None:
+        await self._apply_auth_bootstrap_rls()
         normalized = normalize_email(email)
         await self._check_forgot_rate_limit(normalized, ip_address)
 
@@ -453,6 +489,7 @@ class AuthService:
         *,
         ip_address: str | None = None,
     ) -> ResetPasswordOut:
+        await self._apply_auth_bootstrap_rls()
         raw = token.strip()
         if not raw:
             raise AppError("E_VALIDATION", "Reset token is required", status_code=422)
@@ -520,7 +557,7 @@ class AuthService:
             raise AppError("E_VALIDATION", "Unsupported OAuth provider", status_code=422)
 
         state = sign_oauth_state(
-            {"nonce": str(uuid.uuid4()), "provider": GOOGLE_PROVIDER},
+            {"nonce": str(generate_uuid7()), "provider": GOOGLE_PROVIDER},
             secret=self._settings.jwt_secret,
         )
         await self._redis.set(
@@ -551,6 +588,7 @@ class AuthService:
             raise AppError("E_OAUTH_STATE_INVALID", "Invalid OAuth state", status_code=400)
 
         await self._consume_oauth_state(state, GOOGLE_PROVIDER)
+        await self._apply_auth_bootstrap_rls()
 
         client = self._google_client()
         try:
@@ -589,6 +627,11 @@ class AuthService:
         )
 
         context = await resolve_active_context(self._session, user)
+        await self._apply_tenant_rls(
+            user_id=user.id,
+            organization_id=context.organization_id,
+            workspace_id=context.workspace_id,
+        )
         token_pair = await self._issue_token_pair(
             user,
             context,
@@ -639,6 +682,7 @@ class AuthService:
         ip_address: str | None = None,
         user_agent: str | None = None,
     ) -> RefreshInternalResult:
+        await self._apply_auth_bootstrap_rls()
         try:
             session_id_str, raw_token = parse_refresh_cookie_value(refresh_cookie)
             session_id = uuid.UUID(session_id_str)
@@ -672,6 +716,11 @@ class AuthService:
 
         await self.sessions.revoke(session_row.id, revoked_at=now)
         context = await resolve_active_context(self._session, user)
+        await self._apply_tenant_rls(
+            user_id=user.id,
+            organization_id=context.organization_id,
+            workspace_id=context.workspace_id,
+        )
         token_pair = await self._issue_token_pair(
             user,
             context,
@@ -750,7 +799,7 @@ class AuthService:
     ) -> TokenPair:
         session_row, raw_refresh = await self._create_session(
             user.id,
-            family_id=family_id or uuid.uuid4(),
+            family_id=family_id or generate_uuid7(),
             ip_address=ip_address,
             user_agent=user_agent,
         )
