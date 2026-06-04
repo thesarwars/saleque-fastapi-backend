@@ -55,8 +55,8 @@ services:
       - "8000:8000"
     environment:
       <<: *postgres-env
-      # Override .env DATABASE_URL (localhost) — API must reach the postgres service name.
-      DATABASE_URL: postgresql+asyncpg://saleque:saleque@postgres:5432/saleque
+      # Clear DATABASE_URL from .env so Settings assembles the URL from POSTGRES_* above.
+      DATABASE_URL: ""
       APP_ENV: local
       REDIS_URL: redis://redis:6379/0
       CORS_ORIGINS: '["http://localhost:3000"]'
@@ -78,7 +78,7 @@ services:
       - .env
     environment:
       <<: *postgres-env
-      DATABASE_URL: postgresql+asyncpg://saleque:saleque@postgres:5432/saleque
+      DATABASE_URL: ""
       APP_ENV: local
       REDIS_URL: redis://redis:6379/0
     depends_on:

@@ -28,7 +28,7 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 | Variable | Notes |
 |---|---|
 | `POSTGRES_*` | Used to build `DATABASE_URL` when the override is unset (host-native API). |
-| `DATABASE_URL` | Optional. **Do not** set to `localhost` for containers — Compose overrides with `@postgres:5432` for `api` and `worker`. |
+| `DATABASE_URL` | Optional override on the host. Compose sets `POSTGRES_HOST=postgres` and clears `DATABASE_URL` so the app builds the URL from `POSTGRES_*`. |
 | `REDIS_URL` | `redis://redis:6379/0` in Compose; `redis://localhost:6379/0` on the host. |
 | `RESEND_API_KEY` | When set, transactional email uses [Resend](https://resend.com). Unset to use SMTP (Mailhog). |
 | `EMAIL_FROM` | Verified sender domain in Resend (e.g. `support@yourdomain.com`). |
@@ -84,7 +84,7 @@ docker compose -f docker-compose.local.yml -f docker-compose.localstack.yml up -
 
 ### Troubleshooting
 
-- **API hangs on startup** — Usually `DATABASE_URL` in `.env` points at `localhost` while the API runs in Docker. Remove that override or let Compose set `@postgres:5432` (already configured in `docker-compose.local.yml`).
+- **API hangs on startup** — `.env` has `DATABASE_URL=...@localhost` while the API runs in Docker. Unset `DATABASE_URL` in `.env` (use `POSTGRES_*` only); Compose sets `POSTGRES_HOST=postgres` and blanks `DATABASE_URL`.
 - **Port 5432 in use** — Another Postgres on the host may own `5432`. Stop it, or change the Compose port mapping (e.g. `5433:5432`) and connect on `5433`.
 - **Resend** — Domain and `EMAIL_FROM` must be verified in the Resend dashboard.
 
