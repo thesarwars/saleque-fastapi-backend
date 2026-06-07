@@ -12,6 +12,7 @@ from fastapi.responses import RedirectResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
+from app.core.security import AccessClaims
 from app.core.cookies import (
     build_refresh_cookie_value,
     clear_refresh_cookie_kwargs,
@@ -19,6 +20,7 @@ from app.core.cookies import (
 )
 from app.core.dependencies import get_client_ip, get_db, get_user_agent
 from app.core.exceptions import AppError
+from app.core.dependencies import get_access_claims
 from app.modules.auth.dependencies import (
     get_auth_service,
     get_current_session_id,
@@ -27,6 +29,7 @@ from app.modules.auth.dependencies import (
 )
 from app.modules.auth.models import User
 from app.modules.auth.profile import build_user_profile
+from app.core.permissions import get_permissions_for_roles
 from app.modules.auth.schemas import (
     ForgotPasswordIn,
     ForgotPasswordOut,
@@ -193,6 +196,14 @@ async def get_current_user_profile(
     user: Annotated[User, Depends(get_current_user)],
 ) -> UserOut:
     return build_user_profile(user)
+
+
+@router.get("/me/permissions", response_model=dict)
+async def get_my_permissions(
+    user: Annotated[User, Depends(get_current_user)],
+    claims: Annotated[AccessClaims, Depends(get_access_claims)],
+) -> dict:
+    return {"permissions": get_permissions_for_roles(claims.roles)}
 
 
 @router.post(

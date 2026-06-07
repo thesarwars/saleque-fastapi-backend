@@ -188,9 +188,12 @@ class AuthService:
             )
 
         phone: str | None = None
-        if payload.phone:
+        raw_phone = (payload.phone or "").strip()
+        # Treat bare country-code prefixes (e.g. "+880") as no phone provided
+        digits_only = raw_phone.lstrip("+").replace(" ", "")
+        if raw_phone and len(digits_only) >= 7:
             try:
-                phone = validate_phone_e164(payload.phone)
+                phone = validate_phone_e164(raw_phone)
             except ValueError as exc:
                 raise AppError("E_VALIDATION", str(exc), status_code=422) from exc
 
@@ -526,6 +529,11 @@ class AuthService:
 
         user.password_hash = hash_password(new_password)
         now = datetime.now(UTC)
+        # Password reset proves email ownership — mark as verified if not already
+        if user.email_verified_at is None:
+            user.email_verified_at = now
+        if user.status == "pending_verification":
+            user.status = "active"
         await self.sessions.revoke_all_for_user(user.id, revoked_at=now)
         await self._clear_login_failures(normalize_email(user.email), ip_address)
         await self._session.flush()

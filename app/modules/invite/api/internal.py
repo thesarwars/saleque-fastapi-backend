@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.dependencies import get_access_claims, get_current_user, get_db, get_optional_user
-from app.core.exceptions import AppError
+from app.core.permissions import require
 from app.core.security import AccessClaims
 from app.modules.auth.models import User
 from app.modules.invite.schemas import AcceptInviteOut, InviteCreateIn, InviteOut, InvitePreviewOut
@@ -19,15 +19,11 @@ from app.workers.tasks.email import send_invite_email
 router = APIRouter(tags=["invites"])
 
 
-def _require_admin(claims: AccessClaims) -> None:
-    if not any(r in claims.roles for r in ("owner", "admin")):
-        raise AppError("E_FORBIDDEN", "Admin or owner role required", status_code=403)
-
-
 @router.post(
     "/workspaces/{workspace_id}/members/invite",
     response_model=InviteOut,
     status_code=status.HTTP_201_CREATED,
+    dependencies=[require("manage:invite:org")],
 )
 async def invite_member(
     workspace_id: uuid.UUID,
@@ -36,7 +32,6 @@ async def invite_member(
     claims: Annotated[AccessClaims, Depends(get_access_claims)],
     session: Annotated[AsyncSession, Depends(get_db)],
 ) -> InviteOut:
-    _require_admin(claims)
     svc = InviteService(session)
     result = await svc.create(
         organization_id=uuid.UUID(claims.org_id),
@@ -63,6 +58,7 @@ async def invite_member(
 @router.post(
     "/workspaces/{workspace_id}/members/invites/{invite_id}/resend",
     response_model=InviteOut,
+    dependencies=[require("manage:invite:org")],
 )
 async def resend_invite(
     workspace_id: uuid.UUID,
@@ -71,7 +67,6 @@ async def resend_invite(
     claims: Annotated[AccessClaims, Depends(get_access_claims)],
     session: Annotated[AsyncSession, Depends(get_db)],
 ) -> InviteOut:
-    _require_admin(claims)
     svc = InviteService(session)
     result = await svc.resend(invite_id)
     await session.commit()
@@ -92,15 +87,14 @@ async def resend_invite(
 @router.delete(
     "/workspaces/{workspace_id}/members/invites/{invite_id}",
     status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[require("manage:invite:org")],
 )
 async def revoke_invite(
     workspace_id: uuid.UUID,
     invite_id: uuid.UUID,
     user: Annotated[User, Depends(get_current_user)],
-    claims: Annotated[AccessClaims, Depends(get_access_claims)],
     session: Annotated[AsyncSession, Depends(get_db)],
 ) -> None:
-    _require_admin(claims)
     svc = InviteService(session)
     await svc.revoke(invite_id)
     await session.commit()
