@@ -61,10 +61,12 @@ class OrganizationService:
             slug=org_slug,
             owner_user_id=user_id,
         )
+        ws_name = display_name or email.split("@")[0]
+        ws_slug = _slugify(ws_name)
         workspace = await self._repo.create_workspace(
             organization_id=org.id,
-            name="Default",
-            slug="default",
+            name=ws_name,
+            slug=ws_slug,
             is_default=True,
         )
         membership = await self._repo.create_membership(
