@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import uuid
 from datetime import UTC, datetime
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from app.core.exceptions import AppError
 from app.modules.auth.models import User
 from app.modules.auth.service import AuthService
+from app.modules.organization.context import ActiveContext
 
 
 @pytest.fixture
@@ -25,6 +26,21 @@ def auth_service(mock_session: AsyncMock, mock_redis: AsyncMock) -> AuthService:
     return AuthService(mock_session, redis=mock_redis)
 
 
+@pytest.fixture
+def active_context() -> ActiveContext:
+    org_id = uuid.uuid4()
+    workspace_id = uuid.uuid4()
+    return ActiveContext(
+        organization_id=org_id,
+        organization_name="Org",
+        organization_slug="org",
+        workspace_id=workspace_id,
+        workspace_name="Default",
+        workspace_slug="default",
+        roles=["owner"],
+    )
+
+
 @pytest.mark.asyncio
 async def test_verify_email_expired_token(auth_service: AuthService, mock_redis: AsyncMock) -> None:
     mock_redis.get.return_value = None
@@ -37,7 +53,11 @@ async def test_verify_email_expired_token(auth_service: AuthService, mock_redis:
 
 
 @pytest.mark.asyncio
-async def test_verify_email_success(auth_service: AuthService, mock_redis: AsyncMock) -> None:
+async def test_verify_email_success(
+    auth_service: AuthService,
+    mock_redis: AsyncMock,
+    active_context: ActiveContext,
+) -> None:
     user_id = uuid.uuid4()
     user = User(
         id=user_id,
@@ -50,10 +70,24 @@ async def test_verify_email_success(auth_service: AuthService, mock_redis: Async
     auth_service.users.get_by_id = AsyncMock(return_value=user)
     auth_service.audit.record = AsyncMock()
 
-    result = await auth_service.verify_email("valid-token")
+    async def _create_session(row: object) -> object:
+        row.id = uuid.uuid4()  # type: ignore[attr-defined]
+        return row
 
-    assert result.verified is True
-    assert result.already_verified is False
+    auth_service.sessions.create = AsyncMock(side_effect=_create_session)
+
+    with patch(
+        "app.modules.auth.service.resolve_active_context",
+        new_callable=AsyncMock,
+        return_value=active_context,
+    ):
+        result = await auth_service.verify_email("valid-token")
+
+    assert result.response.verified is True
+    assert result.response.already_verified is False
+    assert result.response.access_token
+    assert result.response.user.email == "u@example.com"
+    assert result.response.user.full_name == "User"
     assert user.email_verified_at is not None
     assert user.status == "active"
     mock_redis.delete.assert_awaited_once()
@@ -71,7 +105,9 @@ async def test_verify_email_empty_token(auth_service: AuthService) -> None:
 
 @pytest.mark.asyncio
 async def test_verify_email_idempotent_already_verified(
-    auth_service: AuthService, mock_redis: AsyncMock
+    auth_service: AuthService,
+    mock_redis: AsyncMock,
+    active_context: ActiveContext,
 ) -> None:
     user_id = uuid.uuid4()
     user = User(
@@ -84,9 +120,23 @@ async def test_verify_email_idempotent_already_verified(
     )
     mock_redis.get.return_value = str(user_id)
     auth_service.users.get_by_id = AsyncMock(return_value=user)
+    auth_service.audit.record = AsyncMock()
 
-    result = await auth_service.verify_email("valid-token")
+    async def _create_session(row: object) -> object:
+        row.id = uuid.uuid4()  # type: ignore[attr-defined]
+        return row
 
-    assert result.verified is True
-    assert result.already_verified is True
+    auth_service.sessions.create = AsyncMock(side_effect=_create_session)
+
+    with patch(
+        "app.modules.auth.service.resolve_active_context",
+        new_callable=AsyncMock,
+        return_value=active_context,
+    ):
+        result = await auth_service.verify_email("valid-token")
+
+    assert result.response.verified is True
+    assert result.response.already_verified is True
+    assert result.response.access_token
     mock_redis.delete.assert_awaited_once()
+    auth_service.audit.record.assert_not_awaited()

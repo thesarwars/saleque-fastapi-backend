@@ -26,6 +26,7 @@ from app.modules.auth.dependencies import (
     get_refresh_cookie,
 )
 from app.modules.auth.models import User
+from app.modules.auth.profile import build_user_profile
 from app.modules.auth.schemas import (
     ForgotPasswordIn,
     ForgotPasswordOut,
@@ -41,6 +42,7 @@ from app.modules.auth.schemas import (
     SignOutOthersOut,
     SignupIn,
     SignupOut,
+    UserOut,
     VerifyEmailIn,
     VerifyEmailOut,
 )
@@ -166,13 +168,31 @@ async def resend_verification_email(
 @router.post("/verify-email", response_model=VerifyEmailOut)
 async def verify_email(
     body: VerifyEmailIn,
+    response: Response,
     session: Annotated[AsyncSession, Depends(get_db)],
     auth: Annotated[AuthService, Depends(get_auth_service)],
     ip: Annotated[str | None, Depends(get_client_ip)],
+    user_agent: Annotated[str | None, Depends(get_user_agent)],
 ) -> VerifyEmailOut:
-    result = await auth.verify_email(body.token, ip_address=ip)
+    result = await auth.verify_email(
+        body.token,
+        ip_address=ip,
+        user_agent=user_agent,
+    )
     await session.commit()
-    return result
+    _set_refresh_cookie(
+        response,
+        session_id=result.session_id,
+        raw_refresh_token=result.raw_refresh_token,
+    )
+    return result.response
+
+
+@router.get("/me", response_model=UserOut)
+async def get_current_user_profile(
+    user: Annotated[User, Depends(get_current_user)],
+) -> UserOut:
+    return build_user_profile(user)
 
 
 @router.post(

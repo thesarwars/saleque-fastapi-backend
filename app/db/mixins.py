@@ -5,6 +5,18 @@ from sqlalchemy import DateTime, func
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
+from app.db.uuid import generate_uuid7
+
+
+class UUIDPrimaryKey:
+    """Primary key defaulting to UUID v7 (app-side; DB default via migration)."""
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        primary_key=True,
+        default=generate_uuid7,
+    )
+
 
 class Timestamped:
     """Adds created_at and updated_at columns."""

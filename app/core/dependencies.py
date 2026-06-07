@@ -12,6 +12,7 @@ from app.core.config import Settings, get_settings
 from app.core.exceptions import AppError
 from app.core.redis import get_redis
 from app.core.security import AccessClaims, decode_access_token
+from app.db.rls import apply_session_rls, set_tenant_context
 from app.db.session import get_db
 from app.modules.auth.models import User
 from app.modules.auth.repository import UserRepository
@@ -106,7 +107,13 @@ async def get_current_user(
     except ValueError as exc:
         raise AppError("E_UNAUTHORIZED", "Invalid or expired token", status_code=401) from exc
 
-    user = await UserRepository(session).get_by_id(uuid.UUID(claims.sub))
+    user_id = uuid.UUID(claims.sub)
+    org_id = uuid.UUID(claims.org_id)
+    workspace_id = uuid.UUID(claims.workspace_id)
+    set_tenant_context(user_id=user_id, organization_id=org_id, workspace_id=workspace_id)
+    await apply_session_rls(session)
+
+    user = await UserRepository(session).get_by_id(user_id)
     if user is None:
         raise AppError("E_UNAUTHORIZED", "User not found", status_code=401)
     if user.status == "suspended":

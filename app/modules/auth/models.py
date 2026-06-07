@@ -6,13 +6,11 @@ from sqlalchemy.dialects.postgresql import CITEXT, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
-from app.db.mixins import Timestamped
+from app.db.mixins import Timestamped, UUIDPrimaryKey
 
 
-class User(Base, Timestamped):
+class User(Base, UUIDPrimaryKey, Timestamped):
     __tablename__ = "users"
-
-    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     email: Mapped[str] = mapped_column(CITEXT, unique=True, nullable=False)
     password_hash: Mapped[str | None] = mapped_column(String(255), nullable=True)
     full_name: Mapped[str] = mapped_column(String(255), nullable=False)
@@ -29,13 +27,12 @@ class User(Base, Timestamped):
     sessions: Mapped[list[UserSession]] = relationship(back_populates="user")
 
 
-class OAuthAccount(Base, Timestamped):
+class OAuthAccount(Base, UUIDPrimaryKey, Timestamped):
     __tablename__ = "oauth_accounts"
     __table_args__ = (
         UniqueConstraint("provider", "provider_user_id", name="uq_oauth_provider_user"),
     )
 
-    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     user_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
     )
@@ -50,10 +47,8 @@ class OAuthAccount(Base, Timestamped):
     user: Mapped[User] = relationship(back_populates="oauth_accounts")
 
 
-class UserSession(Base, Timestamped):
+class UserSession(Base, UUIDPrimaryKey, Timestamped):
     __tablename__ = "user_sessions"
-
-    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     user_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
     )
