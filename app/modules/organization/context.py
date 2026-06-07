@@ -20,32 +20,44 @@ class ActiveContext:
     workspace_id: uuid.UUID
     workspace_name: str
     workspace_slug: str
+    membership_id: uuid.UUID
     roles: list[str]
 
 
 async def resolve_active_context(session: AsyncSession, user: User) -> ActiveContext:
     repo = OrganizationRepository(session)
 
-    membership = None
-    if user.last_active_workspace_id is not None:
-        membership = await repo.get_membership_for_workspace(user.id, user.last_active_workspace_id)
-
+    membership = await repo.get_first_membership(user.id)
     if membership is None:
-        membership = await repo.get_first_membership(user.id)
+        raise AppError("E_NO_MEMBERSHIP", "User has no workspace membership", status_code=500)
 
-    if membership is None:
-        raise AppError(
-            "E_NO_MEMBERSHIP",
-            "User has no workspace membership",
-            status_code=500,
-        )
-
-    workspace = await repo.get_workspace(membership.workspace_id)
     organization = await repo.get_organization(membership.organization_id)
-    role = await repo.get_role(membership.role_id)
+    if organization is None:
+        raise AppError("E_NO_MEMBERSHIP", "Organization not found", status_code=500)
 
-    if workspace is None or organization is None or role is None:
-        raise AppError("E_NO_MEMBERSHIP", "Workspace context is invalid", status_code=500)
+    role = await repo.get_role(membership.role_id)
+    if role is None:
+        raise AppError("E_NO_MEMBERSHIP", "Role not found", status_code=500)
+
+    # Resolve active workspace: prefer last_active_workspace_id if still accessible
+    workspace = None
+    if user.last_active_workspace_id is not None:
+        candidate = await repo.get_workspace(user.last_active_workspace_id)
+        if candidate is not None and candidate.organization_id == membership.organization_id:
+            restricted = await repo.has_workspace_restrictions(membership.id)
+            if not restricted:
+                workspace = candidate
+            else:
+                wm = await repo.get_workspace_member(membership.id, candidate.id)
+                if wm is not None:
+                    workspace = candidate
+
+    if workspace is None:
+        workspaces = await repo.list_workspaces_for_org(membership.organization_id)
+        workspace = workspaces[0] if workspaces else None
+
+    if workspace is None:
+        raise AppError("E_NO_MEMBERSHIP", "No workspace available", status_code=500)
 
     return ActiveContext(
         organization_id=organization.id,
@@ -54,5 +66,6 @@ async def resolve_active_context(session: AsyncSession, user: User) -> ActiveCon
         workspace_id=workspace.id,
         workspace_name=workspace.name,
         workspace_slug=workspace.slug,
+        membership_id=membership.id,
         roles=[role.name],
     )

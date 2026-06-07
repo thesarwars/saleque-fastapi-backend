@@ -1,0 +1,165 @@
+"""Workspace and organization API routes."""
+
+from __future__ import annotations
+
+import uuid
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, status
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.dependencies import get_access_claims, get_current_user, get_db
+from app.core.exceptions import AppError
+from app.core.security import AccessClaims, AccessClaims, create_access_token, new_jti
+from app.core.config import get_settings
+from app.db.rls import apply_session_rls, set_rls_bypass
+from app.modules.auth.models import User
+from app.modules.auth.repository import UserRepository
+from app.modules.organization.models import Organization
+from app.modules.workspace.schemas import (
+    OrgWithWorkspacesOut,
+    SwitchWorkspaceIn,
+    SwitchWorkspaceOut,
+    WorkspaceCreateIn,
+    WorkspaceOut,
+    WorkspaceUpdateIn,
+)
+from app.modules.workspace.service import WorkspaceService
+
+router = APIRouter(tags=["workspaces"])
+
+
+def _workspace_out(ws) -> WorkspaceOut:
+    return WorkspaceOut.model_validate(ws)
+
+
+def _require_admin(claims: AccessClaims) -> None:
+    if not any(r in claims.roles for r in ("owner", "admin")):
+        raise AppError("E_FORBIDDEN", "Admin or owner role required", status_code=403)
+
+
+@router.get("/organizations", response_model=list[OrgWithWorkspacesOut])
+async def list_organizations(
+    user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_db)],
+) -> list[OrgWithWorkspacesOut]:
+    svc = WorkspaceService(session)
+    pairs = await svc.list_accessible(user.id)
+
+    orgs: dict[uuid.UUID, OrgWithWorkspacesOut] = {}
+    for org, ws in pairs:
+        if org.id not in orgs:
+            orgs[org.id] = OrgWithWorkspacesOut(
+                id=org.id, name=org.name, slug=org.slug, workspaces=[]
+            )
+        orgs[org.id].workspaces.append(_workspace_out(ws))
+    return list(orgs.values())
+
+
+@router.get("/workspaces", response_model=list[WorkspaceOut])
+async def list_workspaces(
+    user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_db)],
+) -> list[WorkspaceOut]:
+    svc = WorkspaceService(session)
+    pairs = await svc.list_accessible(user.id)
+    return [_workspace_out(ws) for _, ws in pairs]
+
+
+@router.post(
+    "/workspaces", response_model=WorkspaceOut, status_code=status.HTTP_201_CREATED
+)
+async def create_workspace(
+    body: WorkspaceCreateIn,
+    user: Annotated[User, Depends(get_current_user)],
+    claims: Annotated[AccessClaims, Depends(get_access_claims)],
+    session: Annotated[AsyncSession, Depends(get_db)],
+) -> WorkspaceOut:
+    _require_admin(claims)
+    svc = WorkspaceService(session)
+    workspace = await svc.create(
+        organization_id=uuid.UUID(claims.org_id),
+        name=body.name,
+    )
+    await session.commit()
+    return _workspace_out(workspace)
+
+
+@router.patch("/workspaces/{workspace_id}", response_model=WorkspaceOut)
+async def update_workspace(
+    workspace_id: uuid.UUID,
+    body: WorkspaceUpdateIn,
+    user: Annotated[User, Depends(get_current_user)],
+    claims: Annotated[AccessClaims, Depends(get_access_claims)],
+    session: Annotated[AsyncSession, Depends(get_db)],
+) -> WorkspaceOut:
+    _require_admin(claims)
+    svc = WorkspaceService(session)
+    workspace = await svc.update(
+        workspace_id,
+        organization_id=uuid.UUID(claims.org_id),
+        name=body.name,
+        timezone=body.timezone,
+        currency=body.currency,
+        locale=body.locale,
+        date_format=body.date_format,
+    )
+    await session.commit()
+    return _workspace_out(workspace)
+
+
+@router.post("/workspaces/switch", response_model=SwitchWorkspaceOut)
+async def switch_workspace(
+    body: SwitchWorkspaceIn,
+    user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_db)],
+) -> SwitchWorkspaceOut:
+    from app.modules.organization.repository import OrganizationRepository
+
+    settings = get_settings()
+
+    # Bypass RLS temporarily to read across orgs for this user
+    set_rls_bypass(True)
+    await apply_session_rls(session)
+
+    repo = OrganizationRepository(session)
+    workspace = await repo.get_workspace(body.workspace_id)
+    if workspace is None:
+        raise AppError("E_NOT_FOUND", "Workspace not found", status_code=404)
+
+    # Verify the user is a member of the workspace's org
+    membership = await repo.get_membership_by_org(user.id, workspace.organization_id)
+    if membership is None or membership.status != "active":
+        raise AppError("E_FORBIDDEN", "No access to this workspace", status_code=403)
+
+    # Check workspace restrictions
+    restricted = await repo.has_workspace_restrictions(membership.id)
+    if restricted:
+        wm = await repo.get_workspace_member(membership.id, workspace.id)
+        if wm is None:
+            raise AppError("E_FORBIDDEN", "No access to this workspace", status_code=403)
+
+    # Update last_active_workspace_id
+    user.last_active_workspace_id = workspace.id
+
+    role = await repo.get_role(membership.role_id)
+    role_name = role.name if role else "member"
+
+    new_token = create_access_token(
+        AccessClaims(
+            sub=str(user.id),
+            org_id=str(workspace.organization_id),
+            workspace_id=str(workspace.id),
+            roles=[role_name],
+            jti=new_jti(),
+        ),
+        secret=settings.jwt_secret,
+        algorithm=settings.jwt_algorithm,
+        ttl_minutes=settings.access_token_ttl_minutes,
+    )
+    await session.commit()
+
+    return SwitchWorkspaceOut(
+        access_token=new_token,
+        workspace=_workspace_out(workspace),
+    )
