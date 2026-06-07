@@ -1,7 +1,8 @@
 from functools import lru_cache
-from typing import Literal
+from typing import Any, Literal
+from urllib.parse import quote_plus
 
-from pydantic import Field
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -15,16 +16,80 @@ class Settings(BaseSettings):
     app_env: Literal["local", "dev", "staging", "prod"] = "local"
     log_level: str = "INFO"
 
-    database_url: str = Field(
-        default="postgresql+asyncpg://saleque:saleque@localhost:5432/saleque",
-        alias="DATABASE_URL",
-    )
+    postgres_user: str = Field(default="saleque", alias="POSTGRES_USER")
+    postgres_password: str = Field(default="saleque", alias="POSTGRES_PASSWORD")
+    postgres_host: str = Field(default="localhost", alias="POSTGRES_HOST")
+    postgres_port: int = Field(default=5432, alias="POSTGRES_PORT")
+    postgres_db: str = Field(default="saleque", alias="POSTGRES_DB")
+    database_driver: str = Field(default="postgresql+asyncpg", alias="DATABASE_DRIVER")
+    database_url: str = Field(default="", alias="DATABASE_URL")
+
+    @model_validator(mode="before")
+    @classmethod
+    def assemble_database_url(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+
+        # Only DATABASE_URL env overrides assembly (not the field default).
+        explicit = data.get("DATABASE_URL")
+        if explicit and str(explicit).strip():
+            data["database_url"] = explicit
+            data["DATABASE_URL"] = explicit
+            return data
+
+        user = data.get("POSTGRES_USER") or data.get("postgres_user") or "saleque"
+        password = data.get("POSTGRES_PASSWORD") or data.get("postgres_password") or "saleque"
+        host = data.get("POSTGRES_HOST") or data.get("postgres_host") or "localhost"
+        port = data.get("POSTGRES_PORT") or data.get("postgres_port") or 5432
+        db = data.get("POSTGRES_DB") or data.get("postgres_db") or "saleque"
+        driver = data.get("DATABASE_DRIVER") or data.get("database_driver") or "postgresql+asyncpg"
+
+        url = (
+            f"{driver}://{quote_plus(str(user))}:{quote_plus(str(password))}@"
+            f"{host}:{port}/{db}"
+        )
+        data["database_url"] = url
+        data["DATABASE_URL"] = url
+        return data
+
     redis_url: str = Field(default="redis://localhost:6379/0", alias="REDIS_URL")
 
     cors_origins: list[str] = Field(default=["http://localhost:3000"], alias="CORS_ORIGINS")
 
     git_sha: str = Field(default="dev", alias="GIT_SHA")
     build_time: str | None = Field(default=None, alias="BUILD_TIME")
+
+    jwt_secret: str = Field(default="dev-jwt-secret-change-in-production", alias="JWT_SECRET")
+    jwt_algorithm: str = Field(default="HS256", alias="JWT_ALGORITHM")
+    access_token_ttl_minutes: int = Field(default=15, alias="ACCESS_TOKEN_TTL_MINUTES")
+    refresh_token_ttl_days: int = Field(default=30, alias="REFRESH_TOKEN_TTL_DAYS")
+
+    token_encryption_key: str = Field(
+        default="dev-fernet-key-replace-with-44-char-base64",
+        alias="TOKEN_ENCRYPTION_KEY",
+    )
+
+    google_oauth_client_id: str = Field(default="", alias="GOOGLE_OAUTH_CLIENT_ID")
+    google_oauth_client_secret: str = Field(default="", alias="GOOGLE_OAUTH_CLIENT_SECRET")
+    google_oauth_redirect_uri: str = Field(
+        default="http://localhost:8000/api/internal/auth/oauth/google/callback",
+        alias="GOOGLE_OAUTH_REDIRECT_URI",
+    )
+
+    email_from_address: str = Field(default="noreply@saleque.local", alias="EMAIL_FROM")
+    resend_api_key: str | None = Field(default=None, alias="RESEND_API_KEY")
+    smtp_host: str = Field(default="localhost", alias="SMTP_HOST")
+
+    @field_validator("resend_api_key", mode="before")
+    @classmethod
+    def empty_resend_key_is_none(cls, value: object) -> object:
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return None
+        return value
+    smtp_port: int = Field(default=1025, alias="SMTP_PORT")
+    frontend_url: str = Field(default="http://localhost:3000", alias="FRONTEND_URL")
+
+    cookie_secure: bool = Field(default=False, alias="COOKIE_SECURE")
 
 
 @lru_cache

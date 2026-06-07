@@ -3,6 +3,7 @@ from logging.config import fileConfig
 
 from alembic import context
 from app.core.config import get_settings
+import app.db.models  # noqa: F401 — register ORM metadata
 from app.db.base import Base
 from sqlalchemy import pool
 from sqlalchemy.engine import Connection

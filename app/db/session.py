@@ -3,6 +3,7 @@ from collections.abc import AsyncGenerator
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from app.core.config import get_settings
+from app.db.rls import apply_session_rls
 
 settings = get_settings()
 
@@ -20,6 +21,7 @@ async_session_factory = async_sessionmaker(
 
 async def get_db() -> AsyncGenerator[AsyncSession]:
     async with async_session_factory() as session:
+        await apply_session_rls(session)
         yield session
 
 

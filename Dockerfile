@@ -1,14 +1,13 @@
 # ---------- Build stage ----------
 FROM python:3.14-slim AS builder
 
-WORKDIR /build
+# Use the same WORKDIR as runtime so .venv script shebangs stay valid after COPY.
+WORKDIR /app
 
-# Install uv for fast dependency resolution
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
 
 COPY pyproject.toml uv.lock ./
 
-# Install production deps only (no dev group)
 RUN uv sync --frozen --no-dev --no-install-project
 
 COPY app/ app/
@@ -20,11 +19,10 @@ FROM python:3.14-slim AS runtime
 
 WORKDIR /app
 
-# Copy the virtual environment and source from builder
-COPY --from=builder /build/.venv /app/.venv
-COPY --from=builder /build/app ./app
-COPY --from=builder /build/alembic ./alembic
-COPY --from=builder /build/alembic.ini ./
+COPY --from=builder /app/.venv /app/.venv
+COPY --from=builder /app/app ./app
+COPY --from=builder /app/alembic ./alembic
+COPY --from=builder /app/alembic.ini ./
 
 ENV PATH="/app/.venv/bin:$PATH"
 ENV PYTHONUNBUFFERED=1
