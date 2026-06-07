@@ -11,7 +11,7 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision: str = "002_epic02_orgs_workspaces_invites"
+revision: str = "002_epic02_orgs_workspaces"
 down_revision: str | None = "001_initial_schema"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None

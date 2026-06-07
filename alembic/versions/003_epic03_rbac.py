@@ -1,7 +1,7 @@
 """EPIC-03: RBAC — role_permissions table and role schema update.
 
 Revision ID: 003_epic03_rbac
-Revises: 002_epic02_orgs_workspaces_invites
+Revises: 002_epic02_orgs_workspaces
 Create Date: 2026-06-07
 """
 
@@ -12,7 +12,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision: str = "003_epic03_rbac"
-down_revision: str | None = "002_epic02_orgs_workspaces_invites"
+down_revision: str | None = "002_epic02_orgs_workspaces"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
