@@ -526,6 +526,11 @@ class AuthService:
 
         user.password_hash = hash_password(new_password)
         now = datetime.now(UTC)
+        # Password reset proves email ownership — mark as verified if not already
+        if user.email_verified_at is None:
+            user.email_verified_at = now
+        if user.status == "pending_verification":
+            user.status = "active"
         await self.sessions.revoke_all_for_user(user.id, revoked_at=now)
         await self._clear_login_failures(normalize_email(user.email), ip_address)
         await self._session.flush()
