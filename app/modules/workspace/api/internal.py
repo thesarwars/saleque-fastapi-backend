@@ -8,10 +8,10 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.dependencies import get_access_claims, get_current_user, get_db
-from app.core.exceptions import AppError
-from app.core.security import AccessClaims, AccessClaims, create_access_token, new_jti
 from app.core.config import get_settings
+from app.core.dependencies import get_access_claims, get_current_user, get_db
+from app.core.permissions import require
+from app.core.security import AccessClaims, create_access_token, new_jti
 from app.db.rls import apply_session_rls, set_rls_bypass
 from app.modules.auth.models import User
 from app.modules.auth.repository import UserRepository
@@ -31,11 +31,6 @@ router = APIRouter(tags=["workspaces"])
 
 def _workspace_out(ws) -> WorkspaceOut:
     return WorkspaceOut.model_validate(ws)
-
-
-def _require_admin(claims: AccessClaims) -> None:
-    if not any(r in claims.roles for r in ("owner", "admin")):
-        raise AppError("E_FORBIDDEN", "Admin or owner role required", status_code=403)
 
 
 @router.get("/organizations", response_model=list[OrgWithWorkspacesOut])
@@ -67,7 +62,10 @@ async def list_workspaces(
 
 
 @router.post(
-    "/workspaces", response_model=WorkspaceOut, status_code=status.HTTP_201_CREATED
+    "/workspaces",
+    response_model=WorkspaceOut,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[require("manage:workspace:org")],
 )
 async def create_workspace(
     body: WorkspaceCreateIn,
@@ -75,7 +73,6 @@ async def create_workspace(
     claims: Annotated[AccessClaims, Depends(get_access_claims)],
     session: Annotated[AsyncSession, Depends(get_db)],
 ) -> WorkspaceOut:
-    _require_admin(claims)
     svc = WorkspaceService(session)
     workspace = await svc.create(
         organization_id=uuid.UUID(claims.org_id),
@@ -85,7 +82,11 @@ async def create_workspace(
     return _workspace_out(workspace)
 
 
-@router.patch("/workspaces/{workspace_id}", response_model=WorkspaceOut)
+@router.patch(
+    "/workspaces/{workspace_id}",
+    response_model=WorkspaceOut,
+    dependencies=[require("manage:workspace:org")],
+)
 async def update_workspace(
     workspace_id: uuid.UUID,
     body: WorkspaceUpdateIn,
@@ -93,7 +94,6 @@ async def update_workspace(
     claims: Annotated[AccessClaims, Depends(get_access_claims)],
     session: Annotated[AsyncSession, Depends(get_db)],
 ) -> WorkspaceOut:
-    _require_admin(claims)
     svc = WorkspaceService(session)
     workspace = await svc.update(
         workspace_id,
