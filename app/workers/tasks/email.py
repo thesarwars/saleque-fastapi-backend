@@ -60,6 +60,36 @@ def send_login_lockout_email(user_id: str, email: str, full_name: str) -> None:
     )
 
 
+@celery_app.task(name="email.send_invite")
+def send_invite_email(
+    invite_id: str,
+    raw_token: str,
+    email: str,
+    inviter_name: str,
+) -> None:
+    settings = get_settings()
+    accept_url = f"{settings.frontend_url.rstrip('/')}/accept-invite/{raw_token}"
+    subject = f"{inviter_name} invited you to join"
+    html_body = (
+        f"<p>Hi,</p>"
+        f"<p><strong>{inviter_name}</strong> has invited you to join their workspace.</p>"
+        f'<p><a href="{accept_url}">Accept invitation</a></p>'
+        f"<p>This invitation expires in 7 days.</p>"
+        f"<p>If you did not expect this invitation, you can ignore this email.</p>"
+    )
+    text_body = (
+        f"{inviter_name} has invited you to join their workspace.\n\n"
+        f"Accept invitation: {accept_url}\n\nThis invitation expires in 7 days."
+    )
+    send_email(
+        settings,
+        to=email,
+        subject=subject,
+        html_body=html_body,
+        text_body=text_body,
+    )
+
+
 @celery_app.task(name="email.send_password_reset")
 def send_password_reset_email(
     user_id: str,
