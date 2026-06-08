@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Annotated
+
 from fastapi import Depends
 
 from app.core.dependencies import get_access_claims
@@ -275,7 +277,9 @@ def require(perm: str) -> Depends:
             "Add it to PERMISSIONS in app/core/permissions.py first."
         )
 
-    async def _check(claims: AccessClaims = Depends(get_access_claims)) -> None:
+    async def _check(
+        claims: Annotated[AccessClaims, Depends(get_access_claims)],
+    ) -> None:
         if not has_permission(claims.roles, perm):
             raise AppError(
                 "E_PERM_DENIED",

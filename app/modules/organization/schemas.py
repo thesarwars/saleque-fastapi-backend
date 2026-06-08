@@ -39,3 +39,12 @@ class MemberListOut(BaseModel):
 
 class RoleChangeIn(BaseModel):
     role_id: uuid.UUID
+
+
+class RoleOut(BaseModel):
+    id: uuid.UUID
+    name: str
+    display_name: str
+    description: str | None = None
+
+    model_config = {"from_attributes": True}

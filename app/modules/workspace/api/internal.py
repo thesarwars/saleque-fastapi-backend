@@ -77,6 +77,10 @@ async def create_workspace(
     workspace = await svc.create(
         organization_id=uuid.UUID(claims.org_id),
         name=body.name,
+        timezone=body.timezone,
+        currency=body.currency,
+        locale=body.locale,
+        date_format=body.date_format,
     )
     await session.commit()
     return _workspace_out(workspace)

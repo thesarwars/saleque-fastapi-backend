@@ -26,6 +26,10 @@ class WorkspaceService:
         *,
         organization_id: uuid.UUID,
         name: str,
+        timezone: str | None = None,
+        currency: str | None = None,
+        locale: str | None = None,
+        date_format: str | None = None,
     ) -> Workspace:
         slug = _slugify(name)
         existing = await self._repo.get_workspace_by_slug(organization_id, slug)
@@ -39,6 +43,10 @@ class WorkspaceService:
             organization_id=organization_id,
             name=name,
             slug=slug,
+            timezone=timezone,
+            currency=currency,
+            locale=locale,
+            date_format=date_format,
         )
 
     async def update(

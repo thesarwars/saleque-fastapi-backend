@@ -188,9 +188,12 @@ class AuthService:
             )
 
         phone: str | None = None
-        if payload.phone:
+        raw_phone = (payload.phone or "").strip()
+        # Treat bare country-code prefixes (e.g. "+880") as no phone provided
+        digits_only = raw_phone.lstrip("+").replace(" ", "")
+        if raw_phone and len(digits_only) >= 7:
             try:
-                phone = validate_phone_e164(payload.phone)
+                phone = validate_phone_e164(raw_phone)
             except ValueError as exc:
                 raise AppError("E_VALIDATION", str(exc), status_code=422) from exc
 

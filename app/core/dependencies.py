@@ -123,7 +123,10 @@ async def get_current_user(
     return user
 
 
-def get_access_claims(request: Request) -> AccessClaims:
+async def get_access_claims(
+    _user: Annotated[User, Depends(get_current_user)],
+    request: Request,
+) -> AccessClaims:
     claims = getattr(request.state, "access_claims", None)
     if claims is None:
         raise AppError("E_UNAUTHORIZED", "Authentication required", status_code=401)
