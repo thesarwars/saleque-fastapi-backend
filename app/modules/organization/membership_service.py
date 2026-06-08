@@ -11,7 +11,8 @@ from app.modules.invite.models import Invite
 from app.modules.invite.repository import InviteRepository
 from app.modules.organization.models import Membership
 from app.modules.organization.repository import OrganizationRepository
-from app.modules.organization.schemas import MemberListOut, MemberOut, PendingInviteOut
+from app.modules.organization.schemas import MemberListOut, MemberOut, PendingInviteOut, RoleOut
+from app.modules.role.models import Role
 from app.modules.role.repository import RoleRepository
 
 
@@ -67,6 +68,10 @@ class MembershipService:
             )
 
         return MemberListOut(members=members, invites=invites)
+
+    async def list_assignable_roles(self, *, organization_id: uuid.UUID) -> list[RoleOut]:
+        roles = await self._roles.list_assignable(organization_id)
+        return [RoleOut.model_validate(r) for r in roles]
 
     async def change_role(
         self,

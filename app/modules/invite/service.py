@@ -113,6 +113,7 @@ class InviteService:
 
         return InvitePreviewOut(
             id=invite.id,
+            email=invite.email,
             org_name=org.name if org else "Unknown",
             workspace_name=workspace.name if workspace else None,
             inviter_name=inviter.full_name if inviter else "Unknown",
@@ -144,6 +145,12 @@ class InviteService:
                 "This invite was sent to a different email address",
                 status_code=409,
             )
+
+        # Accepting an invite proves email ownership — mark as verified
+        if user.email_verified_at is None:
+            user.email_verified_at = datetime.datetime.now(datetime.UTC)
+        if user.status == "pending_verification":
+            user.status = "active"
 
         # Create org-level membership if not already a member
         existing_membership = await self._org_repo.get_membership_by_org(
