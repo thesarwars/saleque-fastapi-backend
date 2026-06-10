@@ -1,0 +1,107 @@
+from __future__ import annotations
+
+import base64
+import datetime
+import uuid
+from typing import Optional
+
+from sqlalchemy import func, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.modules.activity.models import Activity
+
+
+def _encode_cursor(occurred_at: datetime.datetime, activity_id: uuid.UUID) -> str:
+    raw = f"{occurred_at.isoformat()}|{activity_id}"
+    return base64.urlsafe_b64encode(raw.encode()).decode()
+
+
+def _decode_cursor(cursor: str) -> tuple[datetime.datetime, uuid.UUID]:
+    raw = base64.urlsafe_b64decode(cursor.encode()).decode()
+    ts_str, id_str = raw.split("|", 1)
+    return datetime.datetime.fromisoformat(ts_str), uuid.UUID(id_str)
+
+
+class ActivityRepository:
+    def __init__(self, session: AsyncSession) -> None:
+        self._session = session
+
+    async def list(
+        self,
+        *,
+        workspace_id: uuid.UUID,
+        parent_kind: str,
+        parent_id: uuid.UUID,
+        cursor: str | None = None,
+        limit: int = 50,
+    ) -> tuple[list[Activity], Optional[str]]:
+        stmt = select(Activity).where(
+            Activity.workspace_id == workspace_id,
+            Activity.parent_kind == parent_kind,
+            Activity.parent_id == parent_id,
+            Activity.deleted_at.is_(None),
+        )
+        if cursor:
+            pivot_ts, pivot_id = _decode_cursor(cursor)
+            stmt = stmt.where(
+                or_(
+                    Activity.occurred_at < pivot_ts,
+                    (Activity.occurred_at == pivot_ts) & (Activity.id < pivot_id),
+                )
+            )
+        stmt = stmt.order_by(Activity.occurred_at.desc(), Activity.id.desc()).limit(limit + 1)
+
+        result = await self._session.execute(stmt)
+        rows = list(result.scalars().all())
+
+        next_cursor: Optional[str] = None
+        if len(rows) > limit:
+            rows = rows[:limit]
+            last = rows[-1]
+            next_cursor = _encode_cursor(last.occurred_at, last.id)
+
+        return rows, next_cursor
+
+    async def count(
+        self,
+        *,
+        workspace_id: uuid.UUID,
+        parent_kind: str,
+        parent_id: uuid.UUID,
+    ) -> int:
+        result = await self._session.execute(
+            select(func.count()).select_from(Activity).where(
+                Activity.workspace_id == workspace_id,
+                Activity.parent_kind == parent_kind,
+                Activity.parent_id == parent_id,
+                Activity.deleted_at.is_(None),
+            )
+        )
+        return result.scalar_one()
+
+    async def get(
+        self, activity_id: uuid.UUID, *, workspace_id: uuid.UUID
+    ) -> Activity | None:
+        result = await self._session.execute(
+            select(Activity).where(
+                Activity.id == activity_id,
+                Activity.workspace_id == workspace_id,
+                Activity.deleted_at.is_(None),
+            )
+        )
+        return result.scalar_one_or_none()
+
+    async def create(self, **fields) -> Activity:
+        activity = Activity(**fields)
+        self._session.add(activity)
+        await self._session.flush()
+        return activity
+
+    async def update_body(self, activity: Activity, body: str) -> Activity:
+        activity.body = body
+        await self._session.flush()
+        return activity
+
+    async def soft_delete(self, activity: Activity) -> None:
+        activity.deleted_at = datetime.datetime.now(datetime.timezone.utc)
+        await self._session.flush()

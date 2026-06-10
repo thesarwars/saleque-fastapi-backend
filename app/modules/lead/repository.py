@@ -1,0 +1,236 @@
+from __future__ import annotations
+
+import base64
+import datetime
+import uuid
+from typing import Optional
+
+from sqlalchemy import Select, func, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.modules.lead.models import Lead
+from app.modules.tag.models import RecordTag
+
+
+def _encode_cursor(updated_at: datetime.datetime, lead_id: uuid.UUID) -> str:
+    raw = f"{updated_at.isoformat()}|{lead_id}"
+    return base64.urlsafe_b64encode(raw.encode()).decode()
+
+
+def _decode_cursor(cursor: str) -> tuple[datetime.datetime, uuid.UUID]:
+    raw = base64.urlsafe_b64decode(cursor.encode()).decode()
+    ts_str, id_str = raw.split("|", 1)
+    return datetime.datetime.fromisoformat(ts_str), uuid.UUID(id_str)
+
+
+class LeadRepository:
+    def __init__(self, session: AsyncSession) -> None:
+        self._session = session
+
+    async def create(
+        self,
+        *,
+        organization_id: uuid.UUID,
+        workspace_id: uuid.UUID,
+        owner_user_id: uuid.UUID,
+        full_name: str,
+        company_name: str | None = None,
+        title: str | None = None,
+        email: str | None = None,
+        phone: str | None = None,
+        linkedin_url: str | None = None,
+        status: str = "Natural",
+        source: str | None = None,
+        deal_potential_cents: int | None = None,
+        currency: str = "USD",
+        next_action: str | None = None,
+        notes: str | None = None,
+        image_url: str | None = None,
+    ) -> Lead:
+        lead = Lead(
+            organization_id=organization_id,
+            workspace_id=workspace_id,
+            owner_user_id=owner_user_id,
+            full_name=full_name,
+            company_name=company_name,
+            title=title,
+            email=email.lower() if email else None,
+            phone=phone,
+            linkedin_url=linkedin_url,
+            status=status,
+            source=source,
+            deal_potential_cents=deal_potential_cents,
+            currency=currency,
+            next_action=next_action,
+            notes=notes,
+            image_url=image_url,
+        )
+        self._session.add(lead)
+        await self._session.flush()
+        return lead
+
+    async def get(
+        self, lead_id: uuid.UUID, *, workspace_id: uuid.UUID
+    ) -> Lead | None:
+        result = await self._session.execute(
+            select(Lead).where(
+                Lead.id == lead_id,
+                Lead.workspace_id == workspace_id,
+                Lead.deleted_at.is_(None),
+            )
+        )
+        return result.scalar_one_or_none()
+
+    async def list(
+        self,
+        *,
+        workspace_id: uuid.UUID,
+        status: str | None = None,
+        source: str | None = None,
+        owner_user_id: uuid.UUID | None = None,
+        account_id: uuid.UUID | None = None,
+        tag_id: uuid.UUID | None = None,
+        q: str | None = None,
+        cursor: str | None = None,
+        limit: int = 20,
+    ) -> tuple[list[Lead], Optional[str]]:
+        stmt: Select = select(Lead).where(
+            Lead.workspace_id == workspace_id,
+            Lead.deleted_at.is_(None),
+        )
+
+        if status:
+            stmt = stmt.where(Lead.status == status)
+        if source:
+            stmt = stmt.where(Lead.source == source)
+        if owner_user_id:
+            stmt = stmt.where(Lead.owner_user_id == owner_user_id)
+        if account_id:
+            stmt = stmt.where(Lead.account_id == account_id)
+        if tag_id:
+            stmt = stmt.where(
+                Lead.id.in_(
+                    select(RecordTag.record_id).where(
+                        RecordTag.tag_id == tag_id,
+                        RecordTag.record_kind == "lead",
+                        RecordTag.workspace_id == workspace_id,
+                    )
+                )
+            )
+        if q:
+            pattern = f"%{q.lower()}%"
+            stmt = stmt.where(
+                or_(
+                    func.lower(Lead.full_name).like(pattern),
+                    func.lower(Lead.email).like(pattern),
+                    func.lower(Lead.company_name).like(pattern),
+                )
+            )
+
+        if cursor:
+            pivot_ts, pivot_id = _decode_cursor(cursor)
+            stmt = stmt.where(
+                or_(
+                    Lead.updated_at < pivot_ts,
+                    (Lead.updated_at == pivot_ts) & (Lead.id < pivot_id),
+                )
+            )
+
+        stmt = stmt.order_by(Lead.updated_at.desc(), Lead.id.desc()).limit(limit + 1)
+
+        result = await self._session.execute(stmt)
+        rows = list(result.scalars().all())
+
+        next_cursor: Optional[str] = None
+        if len(rows) > limit:
+            rows = rows[:limit]
+            last = rows[-1]
+            next_cursor = _encode_cursor(last.updated_at, last.id)
+
+        return rows, next_cursor
+
+    async def count(
+        self,
+        *,
+        workspace_id: uuid.UUID,
+        status: str | None = None,
+        source: str | None = None,
+        owner_user_id: uuid.UUID | None = None,
+        account_id: uuid.UUID | None = None,
+        tag_id: uuid.UUID | None = None,
+        q: str | None = None,
+    ) -> int:
+        stmt = select(func.count()).select_from(Lead).where(
+            Lead.workspace_id == workspace_id,
+            Lead.deleted_at.is_(None),
+        )
+        if status:
+            stmt = stmt.where(Lead.status == status)
+        if source:
+            stmt = stmt.where(Lead.source == source)
+        if owner_user_id:
+            stmt = stmt.where(Lead.owner_user_id == owner_user_id)
+        if account_id:
+            stmt = stmt.where(Lead.account_id == account_id)
+        if tag_id:
+            stmt = stmt.where(
+                Lead.id.in_(
+                    select(RecordTag.record_id).where(
+                        RecordTag.tag_id == tag_id,
+                        RecordTag.record_kind == "lead",
+                        RecordTag.workspace_id == workspace_id,
+                    )
+                )
+            )
+        if q:
+            pattern = f"%{q.lower()}%"
+            stmt = stmt.where(
+                or_(
+                    func.lower(Lead.full_name).like(pattern),
+                    func.lower(Lead.email).like(pattern),
+                    func.lower(Lead.company_name).like(pattern),
+                )
+            )
+        result = await self._session.execute(stmt)
+        return result.scalar_one()
+
+    async def update(self, lead: Lead, **fields) -> Lead:
+        for key, value in fields.items():
+            if value is not None or key in {"next_action", "image_url", "company_name", "title"}:
+                setattr(lead, key, value)
+        await self._session.flush()
+        return lead
+
+    async def soft_delete(self, lead: Lead) -> None:
+        lead.deleted_at = datetime.datetime.now(datetime.timezone.utc)
+        await self._session.flush()
+
+    async def get_by_ids(
+        self,
+        ids: list[uuid.UUID],
+        *,
+        workspace_id: uuid.UUID,
+    ) -> list[Lead]:
+        result = await self._session.execute(
+            select(Lead).where(
+                Lead.id.in_(ids),
+                Lead.workspace_id == workspace_id,
+                Lead.deleted_at.is_(None),
+            )
+        )
+        return list(result.scalars().all())
+
+    async def bulk_soft_delete(self, leads: list[Lead]) -> None:
+        now = datetime.datetime.now(datetime.timezone.utc)
+        for lead in leads:
+            lead.deleted_at = now
+        await self._session.flush()
+
+    async def bulk_update_owner(
+        self,
+        leads: list[Lead],
+        owner_user_id: uuid.UUID,
+    ) -> None:
+        for lead in leads:
+            lead.owner_user_id = owner_user_id
+        await self._session.flush()
