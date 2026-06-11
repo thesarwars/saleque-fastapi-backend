@@ -36,6 +36,10 @@ class WorkspaceOut(BaseModel):
     model_config = {"from_attributes": True}
 
 
+class OrganizationCreateIn(BaseModel):
+    name: str = Field(..., min_length=1, max_length=255)
+
+
 class OrgWithWorkspacesOut(BaseModel):
     id: uuid.UUID
     name: str

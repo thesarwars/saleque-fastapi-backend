@@ -2,11 +2,11 @@ from __future__ import annotations
 
 import datetime
 import uuid
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, Field
 
-VALID_STATUSES = {"Seed", "Prospect", "Customer", "Churned"}
+VALID_STATUSES = {"Champion", "Strategic", "Growth", "Seed"}
 
 
 class AccountCreateIn(BaseModel):
@@ -66,9 +66,32 @@ class AccountOut(BaseModel):
     created_at: datetime.datetime
     updated_at: datetime.datetime
     tags: list[Any] = []
+    contacts_count: int = 0
+    # Computed from open deals once EPIC-06 ships; 0 until then.
+    open_deals: int = 0
+    pipeline_value_cents: int = 0
 
 
 class AccountListOut(BaseModel):
     items: list[AccountOut]
     next_cursor: Optional[str] = None
     total: int
+
+
+class BulkActionIn(BaseModel):
+    action: Literal["delete", "assign_owner", "export", "tag"]
+    ids: list[uuid.UUID] = Field(..., min_length=1, max_length=500)
+    owner_user_id: Optional[uuid.UUID] = None
+    tag_name: Optional[str] = Field(default=None, min_length=1, max_length=128)
+
+
+class BulkResultItem(BaseModel):
+    id: uuid.UUID
+    ok: bool
+    error: Optional[str] = None
+
+
+class BulkActionOut(BaseModel):
+    results: list[BulkResultItem]
+    succeeded: int
+    failed: int

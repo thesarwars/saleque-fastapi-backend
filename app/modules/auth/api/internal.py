@@ -31,8 +31,14 @@ from app.modules.auth.models import User
 from app.modules.auth.profile import build_user_profile
 from app.core.permissions import get_permissions_for_roles
 from app.modules.auth.schemas import (
+    ChangePasswordIn,
+    ChangePasswordOut,
+    DeleteAccountIn,
+    DeleteAccountOut,
     ForgotPasswordIn,
     ForgotPasswordOut,
+    OnboardingUpdateIn,
+    OnboardingUpdateOut,
     LoginIn,
     LoginOut,
     OAuthStartOut,
@@ -198,6 +204,45 @@ async def get_current_user_profile(
     return build_user_profile(user)
 
 
+@router.post("/me/delete", response_model=DeleteAccountOut)
+async def delete_account(
+    body: DeleteAccountIn,
+    response: Response,
+    user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_db)],
+    auth: Annotated[AuthService, Depends(get_auth_service)],
+    ip: Annotated[str | None, Depends(get_client_ip)],
+) -> DeleteAccountOut:
+    await auth.delete_account(user, password=body.password, ip_address=ip)
+    await session.commit()
+    _clear_refresh_cookie(response)
+    return DeleteAccountOut()
+
+
+@router.post("/me/onboarding", response_model=OnboardingUpdateOut)
+async def update_onboarding(
+    body: OnboardingUpdateIn,
+    user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_db)],
+    auth: Annotated[AuthService, Depends(get_auth_service)],
+) -> OnboardingUpdateOut:
+    user.onboarding_status = body.status
+    user.onboarding_skipped_steps = body.skipped_steps or None
+    await session.flush()
+    await auth.audit.record(
+        action=f"onboarding.{body.status}",
+        user_id=user.id,
+        resource_type="user",
+        resource_id=str(user.id),
+        metadata={"skipped_steps": body.skipped_steps} if body.skipped_steps else None,
+    )
+    await session.commit()
+    return OnboardingUpdateOut(
+        onboarding_status=user.onboarding_status,
+        skipped_steps=user.onboarding_skipped_steps or [],
+    )
+
+
 @router.get("/me/permissions", response_model=dict)
 async def get_my_permissions(
     user: Annotated[User, Depends(get_current_user)],
@@ -230,6 +275,24 @@ async def reset_password(
     ip: Annotated[str | None, Depends(get_client_ip)],
 ) -> ResetPasswordOut:
     result = await auth.reset_password_from_body(body, ip_address=ip)
+    await session.commit()
+    return result
+
+
+@router.post("/password/change", response_model=ChangePasswordOut)
+async def change_password(
+    body: ChangePasswordIn,
+    user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_db)],
+    auth: Annotated[AuthService, Depends(get_auth_service)],
+    ip: Annotated[str | None, Depends(get_client_ip)],
+) -> ChangePasswordOut:
+    result = await auth.change_password(
+        user,
+        current_password=body.current_password,
+        new_password=body.new_password,
+        ip_address=ip,
+    )
     await session.commit()
     return result
 

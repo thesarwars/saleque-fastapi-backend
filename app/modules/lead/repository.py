@@ -220,6 +220,25 @@ class LeadRepository:
         )
         return list(result.scalars().all())
 
+    async def count_by_account_ids(
+        self,
+        account_ids: list[uuid.UUID],
+        *,
+        workspace_id: uuid.UUID,
+    ) -> dict[uuid.UUID, int]:
+        if not account_ids:
+            return {}
+        result = await self._session.execute(
+            select(Lead.account_id, func.count())
+            .where(
+                Lead.account_id.in_(account_ids),
+                Lead.workspace_id == workspace_id,
+                Lead.deleted_at.is_(None),
+            )
+            .group_by(Lead.account_id)
+        )
+        return {row[0]: row[1] for row in result.all()}
+
     async def bulk_soft_delete(self, leads: list[Lead]) -> None:
         now = datetime.datetime.now(datetime.timezone.utc)
         for lead in leads:

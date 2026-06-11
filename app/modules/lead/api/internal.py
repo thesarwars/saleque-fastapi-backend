@@ -22,9 +22,28 @@ from app.modules.lead.schemas import (
     LeadOut,
     LeadUpdateIn,
 )
+from app.modules.audit_log.service import AuditLogService
 from app.modules.lead.service import LeadService
 
 router = APIRouter(prefix="/leads", tags=["leads"])
+
+
+async def _audit(
+    session: AsyncSession,
+    claims: AccessClaims,
+    user: User,
+    action: str,
+    lead_id: uuid.UUID | str,
+    metadata: dict | None = None,
+) -> None:
+    await AuditLogService(session).record(
+        action=action,
+        organization_id=uuid.UUID(claims.org_id),
+        user_id=user.id,
+        resource_type="lead",
+        resource_id=str(lead_id),
+        metadata=metadata,
+    )
 
 
 @router.get("", response_model=LeadListOut, dependencies=[require("read:lead:workspace")])
@@ -74,6 +93,7 @@ async def create_lead(
         workspace_id=uuid.UUID(claims.workspace_id),
         owner_user_id=user.id,
     )
+    await _audit(session, claims, user, "lead.created", lead.id, {"full_name": lead.full_name})
     await session.commit()
     return LeadOut.model_validate(lead)
 
@@ -104,6 +124,10 @@ async def update_lead(
 ) -> LeadOut:
     svc = LeadService(session)
     lead = await svc.update(lead_id, payload, workspace_id=uuid.UUID(claims.workspace_id))
+    await _audit(
+        session, claims, user, "lead.updated", lead_id,
+        {"fields": sorted(payload.model_dump(exclude_unset=True).keys())},
+    )
     await session.refresh(lead)
     await session.commit()
     return LeadOut.model_validate(lead)
@@ -122,6 +146,7 @@ async def delete_lead(
 ) -> None:
     svc = LeadService(session)
     await svc.delete(lead_id, workspace_id=uuid.UUID(claims.workspace_id))
+    await _audit(session, claims, user, "lead.deleted", lead_id)
     await session.commit()
 
 
@@ -139,6 +164,7 @@ async def bulk_leads(
         if not has_permission(claims.roles, "delete:lead:workspace"):
             raise AppError("E_PERM_DENIED", "You don't have permission to perform this action", status_code=403)
         result = await svc.bulk_delete(payload.ids, workspace_id=ws)
+        await _audit(session, claims, user, "lead.bulk_deleted", "bulk", {"count": result.succeeded})
         await session.commit()
         return JSONResponse(result.model_dump(mode="json"))
 
@@ -148,6 +174,17 @@ async def bulk_leads(
         if not payload.owner_user_id:
             raise AppError("E_VALIDATION", "owner_user_id is required for assign_owner", status_code=422)
         result = await svc.bulk_assign_owner(payload.ids, payload.owner_user_id, workspace_id=ws)
+        await _audit(session, claims, user, "lead.bulk_assigned", "bulk", {"count": result.succeeded, "owner_user_id": str(payload.owner_user_id)})
+        await session.commit()
+        return JSONResponse(result.model_dump(mode="json"))
+
+    if payload.action == "tag":
+        if not has_permission(claims.roles, "update:lead:workspace"):
+            raise AppError("E_PERM_DENIED", "You don't have permission to perform this action", status_code=403)
+        if not payload.tag_name:
+            raise AppError("E_VALIDATION", "tag_name is required for tag", status_code=422)
+        result = await svc.bulk_tag(payload.ids, payload.tag_name, workspace_id=ws)
+        await _audit(session, claims, user, "lead.bulk_tagged", "bulk", {"count": result.succeeded, "tag": payload.tag_name})
         await session.commit()
         return JSONResponse(result.model_dump(mode="json"))
 

@@ -98,8 +98,23 @@ class MembershipService:
         if new_role is None:
             raise AppError("E_NOT_FOUND", "Role not found", status_code=404)
 
+        old_role_id = membership.role_id
         membership.role_id = new_role_id
         await self._session.flush()
+        from app.modules.audit_log.service import AuditLogService
+
+        await AuditLogService(self._session).record(
+            action="membership.role_changed",
+            organization_id=organization_id,
+            user_id=actor_user_id,
+            resource_type="membership",
+            resource_id=str(membership_id),
+            metadata={
+                "member_user_id": str(membership.user_id),
+                "old_role_id": str(old_role_id),
+                "new_role_id": str(new_role_id),
+            },
+        )
         return membership
 
     async def remove_member(
@@ -140,5 +155,16 @@ class MembershipService:
                 status_code=403,
             )
 
+        removed_user_id = membership.user_id
         await self._session.delete(membership)
         await self._session.flush()
+        from app.modules.audit_log.service import AuditLogService
+
+        await AuditLogService(self._session).record(
+            action="membership.removed",
+            organization_id=organization_id,
+            user_id=actor_user_id,
+            resource_type="membership",
+            resource_id=str(membership_id),
+            metadata={"member_user_id": str(removed_user_id)},
+        )

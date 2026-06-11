@@ -151,6 +151,9 @@ class InviteService:
             user.email_verified_at = datetime.datetime.now(datetime.UTC)
         if user.status == "pending_verification":
             user.status = "active"
+        # Invited users join an existing workspace — the first-run wizard doesn't apply
+        if user.onboarding_status == "pending":
+            user.onboarding_status = "completed"
 
         # Create org-level membership if not already a member
         existing_membership = await self._org_repo.get_membership_by_org(

@@ -9,17 +9,19 @@ from sqlalchemy import Select, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.account.models import Account
+from app.modules.tag.models import RecordTag
 
 
-def _encode_cursor(updated_at: datetime.datetime, account_id: uuid.UUID) -> str:
-    raw = f"{updated_at.isoformat()}|{account_id}"
+def _encode_cursor(value: str, account_id: uuid.UUID) -> str:
+    raw = f"{value}|{account_id}"
     return base64.urlsafe_b64encode(raw.encode()).decode()
 
 
-def _decode_cursor(cursor: str) -> tuple[datetime.datetime, uuid.UUID]:
+def _decode_cursor(cursor: str) -> tuple[str, uuid.UUID]:
     raw = base64.urlsafe_b64decode(cursor.encode()).decode()
-    ts_str, id_str = raw.split("|", 1)
-    return datetime.datetime.fromisoformat(ts_str), uuid.UUID(id_str)
+    # rsplit: the value part (e.g. an account name) may itself contain "|"
+    value, id_str = raw.rsplit("|", 1)
+    return value, uuid.UUID(id_str)
 
 
 class AccountRepository:
@@ -58,19 +60,19 @@ class AccountRepository:
         )
         return result.scalar_one_or_none()
 
-    async def list(
-        self,
+    @staticmethod
+    def _apply_filters(
+        stmt: Select,
         *,
         workspace_id: uuid.UUID,
         status: str | None = None,
         industry: str | None = None,
         segment: str | None = None,
         owner_user_id: uuid.UUID | None = None,
+        tag_id: uuid.UUID | None = None,
         q: str | None = None,
-        cursor: str | None = None,
-        limit: int = 20,
-    ) -> tuple[list[Account], Optional[str]]:
-        stmt: Select = select(Account).where(
+    ) -> Select:
+        stmt = stmt.where(
             Account.workspace_id == workspace_id,
             Account.deleted_at.is_(None),
         )
@@ -82,6 +84,16 @@ class AccountRepository:
             stmt = stmt.where(Account.segment == segment)
         if owner_user_id:
             stmt = stmt.where(Account.owner_user_id == owner_user_id)
+        if tag_id:
+            stmt = stmt.where(
+                Account.id.in_(
+                    select(RecordTag.record_id).where(
+                        RecordTag.tag_id == tag_id,
+                        RecordTag.record_kind == "account",
+                        RecordTag.workspace_id == workspace_id,
+                    )
+                )
+            )
         if q:
             pattern = f"%{q.lower()}%"
             stmt = stmt.where(
@@ -91,22 +103,80 @@ class AccountRepository:
                     func.lower(Account.industry).like(pattern),
                 )
             )
-        if cursor:
-            pivot_ts, pivot_id = _decode_cursor(cursor)
-            stmt = stmt.where(
-                or_(
-                    Account.updated_at < pivot_ts,
-                    (Account.updated_at == pivot_ts) & (Account.id < pivot_id),
+        return stmt
+
+    async def list(
+        self,
+        *,
+        workspace_id: uuid.UUID,
+        status: str | None = None,
+        industry: str | None = None,
+        segment: str | None = None,
+        owner_user_id: uuid.UUID | None = None,
+        tag_id: uuid.UUID | None = None,
+        q: str | None = None,
+        sort: str = "updated_at",
+        cursor: str | None = None,
+        limit: int = 20,
+    ) -> tuple[list[Account], Optional[str]]:
+        stmt: Select = self._apply_filters(
+            select(Account),
+            workspace_id=workspace_id,
+            status=status,
+            industry=industry,
+            segment=segment,
+            owner_user_id=owner_user_id,
+            tag_id=tag_id,
+            q=q,
+        )
+
+        if sort == "name":
+            if cursor:
+                pivot_val, pivot_id = _decode_cursor(cursor)
+                stmt = stmt.where(
+                    or_(
+                        Account.name > pivot_val,
+                        (Account.name == pivot_val) & (Account.id > pivot_id),
+                    )
                 )
-            )
-        stmt = stmt.order_by(Account.updated_at.desc(), Account.id.desc()).limit(limit + 1)
+            stmt = stmt.order_by(Account.name.asc(), Account.id.asc())
+        elif sort == "last_activity":
+            # Accounts with no activity yet fall back to updated_at so they
+            # still sort deterministically instead of clumping as NULLs.
+            expr = func.coalesce(Account.last_activity_at, Account.updated_at)
+            if cursor:
+                pivot_val, pivot_id = _decode_cursor(cursor)
+                pivot_ts = datetime.datetime.fromisoformat(pivot_val)
+                stmt = stmt.where(
+                    or_(expr < pivot_ts, (expr == pivot_ts) & (Account.id < pivot_id))
+                )
+            stmt = stmt.order_by(expr.desc(), Account.id.desc())
+        else:  # updated_at (default)
+            if cursor:
+                pivot_val, pivot_id = _decode_cursor(cursor)
+                pivot_ts = datetime.datetime.fromisoformat(pivot_val)
+                stmt = stmt.where(
+                    or_(
+                        Account.updated_at < pivot_ts,
+                        (Account.updated_at == pivot_ts) & (Account.id < pivot_id),
+                    )
+                )
+            stmt = stmt.order_by(Account.updated_at.desc(), Account.id.desc())
+
+        stmt = stmt.limit(limit + 1)
         result = await self._session.execute(stmt)
         rows = list(result.scalars().all())
         next_cursor: Optional[str] = None
         if len(rows) > limit:
             rows = rows[:limit]
             last = rows[-1]
-            next_cursor = _encode_cursor(last.updated_at, last.id)
+            if sort == "name":
+                cursor_val = last.name
+            elif sort == "last_activity":
+                cursor_val = (last.last_activity_at or last.updated_at).isoformat()
+            else:
+                cursor_val = last.updated_at.isoformat()
+            next_cursor = _encode_cursor(cursor_val, last.id)
         return rows, next_cursor
 
     async def count(
@@ -117,29 +187,19 @@ class AccountRepository:
         industry: str | None = None,
         segment: str | None = None,
         owner_user_id: uuid.UUID | None = None,
+        tag_id: uuid.UUID | None = None,
         q: str | None = None,
     ) -> int:
-        stmt = select(func.count()).select_from(Account).where(
-            Account.workspace_id == workspace_id,
-            Account.deleted_at.is_(None),
+        stmt = self._apply_filters(
+            select(func.count()).select_from(Account),
+            workspace_id=workspace_id,
+            status=status,
+            industry=industry,
+            segment=segment,
+            owner_user_id=owner_user_id,
+            tag_id=tag_id,
+            q=q,
         )
-        if status:
-            stmt = stmt.where(Account.status == status)
-        if industry:
-            stmt = stmt.where(Account.industry == industry)
-        if segment:
-            stmt = stmt.where(Account.segment == segment)
-        if owner_user_id:
-            stmt = stmt.where(Account.owner_user_id == owner_user_id)
-        if q:
-            pattern = f"%{q.lower()}%"
-            stmt = stmt.where(
-                or_(
-                    func.lower(Account.name).like(pattern),
-                    func.lower(Account.email).like(pattern),
-                    func.lower(Account.industry).like(pattern),
-                )
-            )
         result = await self._session.execute(stmt)
         return result.scalar_one()
 
@@ -164,3 +224,18 @@ class AccountRepository:
             )
         )
         return list(result.scalars().all())
+
+    async def bulk_soft_delete(self, accounts: list[Account]) -> None:
+        now = datetime.datetime.now(datetime.timezone.utc)
+        for account in accounts:
+            account.deleted_at = now
+        await self._session.flush()
+
+    async def bulk_update_owner(
+        self,
+        accounts: list[Account],
+        owner_user_id: uuid.UUID,
+    ) -> None:
+        for account in accounts:
+            account.owner_user_id = owner_user_id
+        await self._session.flush()
