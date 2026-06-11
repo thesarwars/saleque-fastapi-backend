@@ -90,6 +90,7 @@ class Settings(BaseSettings):
     frontend_url: str = Field(default="http://localhost:3000", alias="FRONTEND_URL")
 
     cookie_secure: bool = Field(default=False, alias="COOKIE_SECURE")
+    webhook_secret: str = Field(default="dev-webhook-secret", alias="WEBHOOK_SECRET")
 
 
 @lru_cache

@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.exceptions import AppError
 from app.modules.organization.models import Organization, Workspace
 from app.modules.organization.repository import OrganizationRepository
+from app.modules.pipeline.service import PipelineService
 from app.modules.workspace.repository import WorkspaceRepository
 
 
@@ -18,6 +19,7 @@ def _slugify(value: str) -> str:
 
 class WorkspaceService:
     def __init__(self, session: AsyncSession) -> None:
+        self._session = session
         self._repo = WorkspaceRepository(session)
         self._org_repo = OrganizationRepository(session)
 
@@ -39,7 +41,7 @@ class WorkspaceService:
                 f"A workspace with slug '{slug}' already exists in this organization",
                 status_code=409,
             )
-        return await self._repo.create_workspace(
+        workspace = await self._repo.create_workspace(
             organization_id=organization_id,
             name=name,
             slug=slug,
@@ -48,6 +50,12 @@ class WorkspaceService:
             locale=locale,
             date_format=date_format,
         )
+        await PipelineService.seed_defaults(
+            self._session,
+            organization_id=organization_id,
+            workspace_id=workspace.id,
+        )
+        return workspace
 
     async def update(
         self,

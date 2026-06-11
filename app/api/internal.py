@@ -1,8 +1,14 @@
 from fastapi import APIRouter
 
+from app.modules.account.api.internal import router as account_router
+from app.modules.activity.api.internal import router as activity_router
 from app.modules.auth.api.internal import router as auth_router
+from app.modules.custom_field.api.internal import cf_router, cf_value_router
 from app.modules.invite.api.internal import router as invite_router
+from app.modules.lead.api.internal import router as lead_router
 from app.modules.organization.api.internal import router as member_router
+from app.modules.pipeline.api.internal import router as pipeline_router
+from app.modules.tag.api.internal import record_tag_router, tag_router
 from app.modules.workspace.api.internal import router as workspace_router
 
 router = APIRouter()
@@ -11,3 +17,11 @@ router.include_router(auth_router, prefix="/auth")
 router.include_router(workspace_router)
 router.include_router(invite_router)
 router.include_router(member_router)
+router.include_router(lead_router)
+router.include_router(tag_router)
+router.include_router(record_tag_router)
+router.include_router(cf_router)
+router.include_router(cf_value_router)
+router.include_router(pipeline_router)
+router.include_router(account_router)
+router.include_router(activity_router)
