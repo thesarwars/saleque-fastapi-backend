@@ -70,6 +70,7 @@ class DealRepository:
         workspace_id: uuid.UUID,
         stage_id: uuid.UUID | None = None,
         pipeline_id: uuid.UUID | None = None,
+        account_id: uuid.UUID | None = None,
         owner_user_id: uuid.UUID | None = None,
         priority: str | None = None,
         source: str | None = None,
@@ -86,6 +87,8 @@ class DealRepository:
             stmt = stmt.where(Deal.stage_id == stage_id)
         if pipeline_id:
             stmt = stmt.where(Deal.pipeline_id == pipeline_id)
+        if account_id:
+            stmt = stmt.where(Deal.account_id == account_id)
         if owner_user_id:
             stmt = stmt.where(Deal.owner_user_id == owner_user_id)
         if priority:
@@ -123,6 +126,7 @@ class DealRepository:
         workspace_id: uuid.UUID,
         stage_id: uuid.UUID | None = None,
         pipeline_id: uuid.UUID | None = None,
+        account_id: uuid.UUID | None = None,
         owner_user_id: uuid.UUID | None = None,
         priority: str | None = None,
         source: str | None = None,
@@ -138,6 +142,7 @@ class DealRepository:
             workspace_id=workspace_id,
             stage_id=stage_id,
             pipeline_id=pipeline_id,
+            account_id=account_id,
             owner_user_id=owner_user_id,
             priority=priority,
             source=source,
@@ -175,6 +180,7 @@ class DealRepository:
         workspace_id: uuid.UUID,
         stage_id: uuid.UUID | None = None,
         pipeline_id: uuid.UUID | None = None,
+        account_id: uuid.UUID | None = None,
         owner_user_id: uuid.UUID | None = None,
         priority: str | None = None,
         source: str | None = None,
@@ -188,6 +194,7 @@ class DealRepository:
             workspace_id=workspace_id,
             stage_id=stage_id,
             pipeline_id=pipeline_id,
+            account_id=account_id,
             owner_user_id=owner_user_id,
             priority=priority,
             source=source,

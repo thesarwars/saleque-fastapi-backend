@@ -234,8 +234,19 @@ async def get_account_deals(
     user: Annotated[User, Depends(get_current_user)],
     claims: Annotated[AccessClaims, Depends(get_access_claims)],
     session: Annotated[AsyncSession, Depends(get_db)],
+    cursor: Optional[str] = Query(default=None),
+    limit: int = Query(default=20, ge=1, le=100),
 ) -> Any:
-    # Deals module ships in EPIC-06; until then the account has no deals.
-    svc = AccountService(session)
-    await svc.get(account_id, workspace_id=uuid.UUID(claims.workspace_id))
-    return {"items": [], "next_cursor": None, "total": 0}
+    from app.modules.deal.service import DealService
+
+    ws = uuid.UUID(claims.workspace_id)
+    # Verify account exists and is scoped to this workspace (raises 404 if not).
+    account_svc = AccountService(session)
+    await account_svc.get(account_id, workspace_id=ws)
+    deal_svc = DealService(session)
+    return await deal_svc.list(
+        workspace_id=ws,
+        account_id=account_id,
+        cursor=cursor,
+        limit=limit,
+    )
