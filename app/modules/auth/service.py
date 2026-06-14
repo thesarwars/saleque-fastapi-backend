@@ -66,6 +66,7 @@ from app.modules.auth.redis_keys import (
 from app.modules.auth.repository import OAuthAccountRepository, SessionRepository, UserRepository
 from app.modules.auth.profile import build_user_profile
 from app.modules.auth.schemas import (
+    ChangePasswordOut,
     ForgotPasswordIn,
     LoginIn,
     LoginOut,
@@ -179,8 +180,14 @@ class AuthService:
     ) -> SignupInternalResult:
         await self._apply_auth_bootstrap_rls()
         email = normalize_email(payload.email)
-        existing = await self.users.get_by_email(email)
+        existing = await self.users.get_by_email_any(email)
         if existing is not None:
+            if existing.deleted_at is not None:
+                raise AppError(
+                    "E_ACCOUNT_DELETED",
+                    "An account with this email was deleted. Contact support to restore it.",
+                    status_code=409,
+                )
             raise AppError(
                 "E_EMAIL_TAKEN",
                 "An account with this email already exists",
@@ -547,6 +554,94 @@ class AuthService:
         )
 
         return ResetPasswordOut()
+
+    async def change_password(
+        self,
+        user: User,
+        *,
+        current_password: str,
+        new_password: str,
+        ip_address: str | None = None,
+    ) -> ChangePasswordOut:
+        if user.password_hash is None:
+            raise AppError(
+                "E_NO_PASSWORD",
+                "This account uses social login and has no password set",
+                status_code=409,
+            )
+        if not verify_password(current_password, user.password_hash):
+            raise AppError("E_INVALID_PASSWORD", "Current password is incorrect", status_code=403)
+
+        user.password_hash = hash_password(new_password)
+        await self._session.flush()
+
+        await self.audit.record(
+            action="auth.password_changed",
+            user_id=user.id,
+            resource_type="user",
+            resource_id=str(user.id),
+            ip_address=ip_address,
+        )
+        return ChangePasswordOut()
+
+    async def delete_account(
+        self,
+        user: User,
+        *,
+        password: str | None = None,
+        ip_address: str | None = None,
+    ) -> None:
+        """Soft-delete the account (spec users.md): hide, lock out, keep restorable."""
+        # Password accounts must confirm with their current password
+        if user.password_hash is not None:
+            if not password or not verify_password(password, user.password_hash):
+                raise AppError("E_INVALID_PASSWORD", "Current password is incorrect", status_code=403)
+
+        from sqlalchemy import select
+
+        from app.modules.organization.models import Membership, Organization
+
+        # Orgs this user owns: block if any has other active members (ownership
+        # must be transferred first); soft-delete the ones they alone occupy.
+        owned = (
+            await self._session.execute(
+                select(Organization).where(
+                    Organization.owner_user_id == user.id,
+                    Organization.deleted_at.is_(None),
+                )
+            )
+        ).scalars().all()
+        now = datetime.now(UTC)
+        for org in owned:
+            others = (
+                await self._session.execute(
+                    select(Membership.id).where(
+                        Membership.organization_id == org.id,
+                        Membership.user_id != user.id,
+                        Membership.status == "active",
+                    )
+                )
+            ).first()
+            if others is not None:
+                raise AppError(
+                    "E_OWNER_TRANSFER_REQUIRED",
+                    f'You own "{org.name}" which has other members. Transfer ownership before deleting your account.',
+                    status_code=409,
+                )
+            org.deleted_at = now
+
+        user.deleted_at = now
+        await self.sessions.revoke_all_for_user(user.id, revoked_at=now)
+        await self._session.flush()
+
+        await self.audit.record(
+            action="auth.account_deleted",
+            user_id=user.id,
+            resource_type="user",
+            resource_id=str(user.id),
+            metadata={"owned_orgs_soft_deleted": [str(o.id) for o in owned]} if owned else None,
+            ip_address=ip_address,
+        )
 
     async def reset_password_from_body(
         self,

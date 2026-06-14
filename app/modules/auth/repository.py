@@ -14,10 +14,19 @@ class UserRepository:
         self._session = session
 
     async def get_by_id(self, user_id: uuid.UUID) -> User | None:
-        result = await self._session.execute(select(User).where(User.id == user_id))
+        result = await self._session.execute(
+            select(User).where(User.id == user_id, User.deleted_at.is_(None))
+        )
         return result.scalar_one_or_none()
 
     async def get_by_email(self, email: str) -> User | None:
+        result = await self._session.execute(
+            select(User).where(User.email == email, User.deleted_at.is_(None))
+        )
+        return result.scalar_one_or_none()
+
+    async def get_by_email_any(self, email: str) -> User | None:
+        """Including soft-deleted rows — for signup conflict checks."""
         result = await self._session.execute(select(User).where(User.email == email))
         return result.scalar_one_or_none()
 

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import csv
+import io
 import uuid
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -8,21 +10,32 @@ from app.core.exceptions import AppError
 from app.modules.account.models import Account
 from app.modules.account.repository import AccountRepository
 from app.modules.account.schemas import (
+    VALID_STATUSES,
     AccountCreateIn,
     AccountListOut,
     AccountOut,
     AccountUpdateIn,
+    BulkActionOut,
+    BulkResultItem,
 )
 from app.modules.tag.repository import TagRepository
 from app.modules.tag.schemas import TagOut
-
-VALID_STATUSES = {"Seed", "Prospect", "Customer", "Churned"}
 
 
 class AccountService:
     def __init__(self, session: AsyncSession) -> None:
         self._repo = AccountRepository(session)
         self._tag_repo = TagRepository(session)
+        self._session = session
+
+    async def _contacts_counts(
+        self, account_ids: list[uuid.UUID], *, workspace_id: uuid.UUID
+    ) -> dict[uuid.UUID, int]:
+        from app.modules.lead.service import LeadService
+
+        return await LeadService(self._session).count_by_account_ids(
+            account_ids, workspace_id=workspace_id
+        )
 
     async def create(
         self,
@@ -51,6 +64,8 @@ class AccountService:
             workspace_id=workspace_id, record_kind="account", record_id=account_id
         )
         account.__dict__["tags"] = [TagOut.model_validate(t) for t in tags]
+        counts = await self._contacts_counts([account_id], workspace_id=workspace_id)
+        account.__dict__["contacts_count"] = counts.get(account_id, 0)
         return account
 
     async def list(
@@ -61,7 +76,9 @@ class AccountService:
         industry: str | None = None,
         segment: str | None = None,
         owner_user_id: uuid.UUID | None = None,
+        tag_id: uuid.UUID | None = None,
         q: str | None = None,
+        sort: str = "updated_at",
         cursor: str | None = None,
         limit: int = 20,
     ) -> AccountListOut:
@@ -71,7 +88,9 @@ class AccountService:
             industry=industry,
             segment=segment,
             owner_user_id=owner_user_id,
+            tag_id=tag_id,
             q=q,
+            sort=sort,
             cursor=cursor,
             limit=limit,
         )
@@ -81,7 +100,11 @@ class AccountService:
             industry=industry,
             segment=segment,
             owner_user_id=owner_user_id,
+            tag_id=tag_id,
             q=q,
+        )
+        counts = await self._contacts_counts(
+            [r.id for r in rows], workspace_id=workspace_id
         )
         items = []
         for r in rows:
@@ -89,6 +112,7 @@ class AccountService:
                 workspace_id=workspace_id, record_kind="account", record_id=r.id
             )
             r.__dict__["tags"] = [TagOut.model_validate(t) for t in tags]
+            r.__dict__["contacts_count"] = counts.get(r.id, 0)
             items.append(AccountOut.model_validate(r))
         return AccountListOut(items=items, next_cursor=next_cursor, total=total)
 
@@ -112,3 +136,106 @@ class AccountService:
     ) -> None:
         account = await self.get(account_id, workspace_id=workspace_id)
         await self._repo.soft_delete(account)
+
+    async def bulk_delete(
+        self,
+        ids: list[uuid.UUID],
+        *,
+        workspace_id: uuid.UUID,
+    ) -> BulkActionOut:
+        found = await self._repo.get_by_ids(ids, workspace_id=workspace_id)
+        found_map = {account.id: account for account in found}
+        results: list[BulkResultItem] = []
+        to_delete: list[Account] = []
+        for account_id in ids:
+            if account_id in found_map:
+                to_delete.append(found_map[account_id])
+                results.append(BulkResultItem(id=account_id, ok=True))
+            else:
+                results.append(BulkResultItem(id=account_id, ok=False, error="not_found"))
+        if to_delete:
+            await self._repo.bulk_soft_delete(to_delete)
+        succeeded = sum(1 for r in results if r.ok)
+        return BulkActionOut(results=results, succeeded=succeeded, failed=len(results) - succeeded)
+
+    async def bulk_assign_owner(
+        self,
+        ids: list[uuid.UUID],
+        owner_user_id: uuid.UUID,
+        *,
+        workspace_id: uuid.UUID,
+    ) -> BulkActionOut:
+        found = await self._repo.get_by_ids(ids, workspace_id=workspace_id)
+        found_map = {account.id: account for account in found}
+        results: list[BulkResultItem] = []
+        to_update: list[Account] = []
+        for account_id in ids:
+            if account_id in found_map:
+                to_update.append(found_map[account_id])
+                results.append(BulkResultItem(id=account_id, ok=True))
+            else:
+                results.append(BulkResultItem(id=account_id, ok=False, error="not_found"))
+        if to_update:
+            await self._repo.bulk_update_owner(to_update, owner_user_id)
+        succeeded = sum(1 for r in results if r.ok)
+        return BulkActionOut(results=results, succeeded=succeeded, failed=len(results) - succeeded)
+
+    async def bulk_tag(
+        self,
+        ids: list[uuid.UUID],
+        tag_name: str,
+        *,
+        workspace_id: uuid.UUID,
+    ) -> BulkActionOut:
+        from app.modules.tag.service import TagService
+
+        tag_svc = TagService(self._session)
+        found = await self._repo.get_by_ids(ids, workspace_id=workspace_id)
+        found_map = {account.id: account for account in found}
+        results: list[BulkResultItem] = []
+        for account_id in ids:
+            if account_id in found_map:
+                await tag_svc.tag_record(
+                    workspace_id=workspace_id,
+                    record_kind="account",
+                    record_id=account_id,
+                    name=tag_name,
+                )
+                results.append(BulkResultItem(id=account_id, ok=True))
+            else:
+                results.append(BulkResultItem(id=account_id, ok=False, error="not_found"))
+        succeeded = sum(1 for r in results if r.ok)
+        return BulkActionOut(results=results, succeeded=succeeded, failed=len(results) - succeeded)
+
+    async def export_csv(
+        self,
+        ids: list[uuid.UUID],
+        *,
+        workspace_id: uuid.UUID,
+    ) -> str:
+        accounts = await self._repo.get_by_ids(ids, workspace_id=workspace_id)
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        writer.writerow([
+            "id", "name", "region", "industry", "segment", "status",
+            "size_employees", "revenue_cents", "email", "phone", "website",
+            "address", "created_at", "updated_at",
+        ])
+        for account in accounts:
+            writer.writerow([
+                str(account.id),
+                account.name,
+                account.region or "",
+                account.industry or "",
+                account.segment or "",
+                account.status,
+                account.size_employees if account.size_employees is not None else "",
+                account.revenue_cents if account.revenue_cents is not None else "",
+                account.email or "",
+                account.phone or "",
+                account.website or "",
+                account.address or "",
+                account.created_at.isoformat(),
+                account.updated_at.isoformat(),
+            ])
+        return buf.getvalue()

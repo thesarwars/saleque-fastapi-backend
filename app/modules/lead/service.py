@@ -27,6 +27,7 @@ from app.modules.tag.schemas import TagOut
 
 class LeadService:
     def __init__(self, session: AsyncSession) -> None:
+        self._session = session
         self._repo = LeadRepository(session)
         self._tag_repo = TagRepository(session)
 
@@ -138,6 +139,15 @@ class LeadService:
             "linked_lead_id": str(lead.id),
         }
 
+    async def count_by_account_ids(
+        self,
+        account_ids: list[uuid.UUID],
+        *,
+        workspace_id: uuid.UUID,
+    ) -> dict[uuid.UUID, int]:
+        """Contacts-count rollup for the account module (per-account lead counts)."""
+        return await self._repo.count_by_account_ids(account_ids, workspace_id=workspace_id)
+
     async def bulk_delete(
         self,
         ids: list[uuid.UUID],
@@ -178,6 +188,33 @@ class LeadService:
                 results.append(BulkResultItem(id=lead_id, ok=False, error="not_found"))
         if to_update:
             await self._repo.bulk_update_owner(to_update, owner_user_id)
+        succeeded = sum(1 for r in results if r.ok)
+        return BulkActionOut(results=results, succeeded=succeeded, failed=len(results) - succeeded)
+
+    async def bulk_tag(
+        self,
+        ids: list[uuid.UUID],
+        tag_name: str,
+        *,
+        workspace_id: uuid.UUID,
+    ) -> BulkActionOut:
+        from app.modules.tag.service import TagService
+
+        tag_svc = TagService(self._session)
+        found = await self._repo.get_by_ids(ids, workspace_id=workspace_id)
+        found_map = {lead.id: lead for lead in found}
+        results: list[BulkResultItem] = []
+        for lead_id in ids:
+            if lead_id in found_map:
+                await tag_svc.tag_record(
+                    workspace_id=workspace_id,
+                    record_kind="lead",
+                    record_id=lead_id,
+                    name=tag_name,
+                )
+                results.append(BulkResultItem(id=lead_id, ok=True))
+            else:
+                results.append(BulkResultItem(id=lead_id, ok=False, error="not_found"))
         succeeded = sum(1 for r in results if r.ok)
         return BulkActionOut(results=results, succeeded=succeeded, failed=len(results) - succeeded)
 

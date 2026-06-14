@@ -25,8 +25,63 @@ def _slugify(value: str) -> str:
 
 class OrganizationService:
     def __init__(self, session: AsyncSession) -> None:
+        self._session = session
         self._repo = OrganizationRepository(session)
         self._roles = RoleRepository(session)
+
+    async def create_for_user(
+        self,
+        user_id: uuid.UUID,
+        *,
+        name: str,
+    ) -> BootstrapResult:
+        """Create a new organization with a default workspace; creator becomes owner."""
+        owner_role = await self._roles.get_by_name("owner")
+        if owner_role is None:
+            raise AppError(
+                "E_ROLE_NOT_SEEDED",
+                "Built-in roles are not seeded",
+                status_code=500,
+            )
+        org_slug = f"{_slugify(name)}-{uuid.uuid4().hex[:8]}"
+        org = await self._repo.create_organization(
+            name=name,
+            slug=org_slug,
+            owner_user_id=user_id,
+        )
+        workspace = await self._repo.create_workspace(
+            organization_id=org.id,
+            name=name,
+            slug=_slugify(name),
+            is_default=True,
+        )
+        membership = await self._repo.create_membership(
+            user_id=user_id,
+            organization_id=org.id,
+            role_id=owner_role.id,
+        )
+        from app.modules.pipeline.service import PipelineService
+
+        await PipelineService.seed_defaults(
+            self._session,
+            organization_id=org.id,
+            workspace_id=workspace.id,
+        )
+        from app.modules.audit_log.service import AuditLogService
+
+        await AuditLogService(self._session).record(
+            action="organization.created",
+            organization_id=org.id,
+            user_id=user_id,
+            resource_type="organization",
+            resource_id=str(org.id),
+            metadata={"name": name},
+        )
+        return BootstrapResult(
+            organization_id=org.id,
+            workspace_id=workspace.id,
+            membership_id=membership.id,
+        )
 
     async def bootstrap_for_user(
         self,

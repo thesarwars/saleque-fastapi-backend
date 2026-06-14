@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.dependencies import get_access_claims, get_current_user, get_db
+from app.core.exceptions import AppError
 from app.core.permissions import require
 from app.core.security import AccessClaims, create_access_token, new_jti
 from app.db.rls import apply_session_rls, set_rls_bypass
@@ -17,6 +18,7 @@ from app.modules.auth.models import User
 from app.modules.auth.repository import UserRepository
 from app.modules.organization.models import Organization
 from app.modules.workspace.schemas import (
+    OrganizationCreateIn,
     OrgWithWorkspacesOut,
     SwitchWorkspaceIn,
     SwitchWorkspaceOut,
@@ -49,6 +51,33 @@ async def list_organizations(
             )
         orgs[org.id].workspaces.append(_workspace_out(ws))
     return list(orgs.values())
+
+
+@router.post(
+    "/organizations",
+    response_model=OrgWithWorkspacesOut,
+    status_code=status.HTTP_201_CREATED,
+)
+async def create_organization(
+    body: OrganizationCreateIn,
+    user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_db)],
+) -> OrgWithWorkspacesOut:
+    from app.modules.organization.repository import OrganizationRepository
+    from app.modules.organization.service import OrganizationService
+
+    svc = OrganizationService(session)
+    result = await svc.create_for_user(user.id, name=body.name)
+    repo = OrganizationRepository(session)
+    org = await repo.get_organization(result.organization_id)
+    workspaces = await repo.list_workspaces_for_org(result.organization_id)
+    await session.commit()
+    return OrgWithWorkspacesOut(
+        id=org.id,
+        name=org.name,
+        slug=org.slug,
+        workspaces=[_workspace_out(ws) for ws in workspaces],
+    )
 
 
 @router.get("/workspaces", response_model=list[WorkspaceOut])
