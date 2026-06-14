@@ -29,7 +29,9 @@ class MembershipService:
         organization_id: uuid.UUID,
         workspace_id: uuid.UUID,
     ) -> MemberListOut:
-        memberships = await self._org_repo.list_memberships_for_org(organization_id)
+        memberships = await self._org_repo.list_memberships_for_workspace(
+            organization_id, workspace_id
+        )
 
         members: list[MemberOut] = []
         for m in memberships:
@@ -55,6 +57,10 @@ class MembershipService:
         pending_invites = await self._invite_repo.list_pending_for_org(organization_id)
         invites: list[PendingInviteOut] = []
         for inv in pending_invites:
+            # Org-wide invites (no workspace_id) show everywhere; workspace-scoped
+            # invites only on their own workspace.
+            if inv.workspace_id is not None and inv.workspace_id != workspace_id:
+                continue
             role = await self._roles.get_by_id(inv.role_id)
             invites.append(
                 PendingInviteOut(

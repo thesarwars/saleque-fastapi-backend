@@ -3,7 +3,7 @@ from __future__ import annotations
 import datetime
 import uuid
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.organization.models import Membership, Organization, Workspace, WorkspaceMember
@@ -163,6 +163,38 @@ class OrganizationRepository:
             select(Membership).where(
                 Membership.organization_id == organization_id,
                 Membership.status == "active",
+            )
+        )
+        return list(result.scalars().all())
+
+    async def list_memberships_for_workspace(
+        self, organization_id: uuid.UUID, workspace_id: uuid.UUID
+    ) -> list[Membership]:
+        """Active org memberships scoped to a single workspace.
+
+        Per the WorkspaceMember model, a membership with no workspace_members
+        rows has access to every workspace in the org; once rows exist, access
+        is restricted to those workspaces. So a membership belongs to this
+        workspace when it has no restrictions or has a row for this workspace.
+        """
+        has_any_restriction = (
+            select(WorkspaceMember.id)
+            .where(WorkspaceMember.membership_id == Membership.id)
+            .exists()
+        )
+        allowed_for_workspace = (
+            select(WorkspaceMember.id)
+            .where(
+                WorkspaceMember.membership_id == Membership.id,
+                WorkspaceMember.workspace_id == workspace_id,
+            )
+            .exists()
+        )
+        result = await self._session.execute(
+            select(Membership).where(
+                Membership.organization_id == organization_id,
+                Membership.status == "active",
+                or_(~has_any_restriction, allowed_for_workspace),
             )
         )
         return list(result.scalars().all())
