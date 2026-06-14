@@ -200,6 +200,7 @@ async def update_deal(
         workspace_id=ws,
         if_match=parsed_if_match,
         is_manager=_is_manager(claims),
+        caller_user_id=user.id,
     )
 
     action = DEAL_STAGE_CHANGED if stage_changed else DEAL_UPDATED
@@ -224,7 +225,12 @@ async def delete_deal(
     session: Annotated[AsyncSession, Depends(get_db)],
 ) -> None:
     svc = DealService(session)
-    await svc.delete(deal_id, workspace_id=uuid.UUID(claims.workspace_id))
+    await svc.delete(
+        deal_id,
+        workspace_id=uuid.UUID(claims.workspace_id),
+        is_manager=_is_manager(claims),
+        caller_user_id=user.id,
+    )
     await _audit(session, claims, user, DEAL_DELETED, deal_id)
     await session.commit()
 
@@ -252,10 +258,22 @@ async def win_deal(
     svc = DealService(session)
     parsed_if_match = _parse_if_match(if_match)
 
-    deal = await svc.win(deal_id, payload, workspace_id=ws, if_match=parsed_if_match)
+    deal = await svc.win(
+        deal_id,
+        payload,
+        workspace_id=ws,
+        if_match=parsed_if_match,
+        is_manager=_is_manager(claims),
+        caller_user_id=user.id,
+    )
     await _audit(
         session, claims, user, DEAL_WON, deal_id,
         {"close_reason": payload.close_reason},
+    )
+    # MEDIUM-4: win always transitions to a terminal stage — audit the stage change too
+    await _audit(
+        session, claims, user, DEAL_STAGE_CHANGED, deal_id,
+        {"fields": ["stage_id", "closed_at"]},
     )
     await session.commit()
     return DealOut.model_validate(deal)
@@ -284,10 +302,22 @@ async def lose_deal(
     svc = DealService(session)
     parsed_if_match = _parse_if_match(if_match)
 
-    deal = await svc.lose(deal_id, payload, workspace_id=ws, if_match=parsed_if_match)
+    deal = await svc.lose(
+        deal_id,
+        payload,
+        workspace_id=ws,
+        if_match=parsed_if_match,
+        is_manager=_is_manager(claims),
+        caller_user_id=user.id,
+    )
     await _audit(
         session, claims, user, DEAL_LOST, deal_id,
         {"close_reason": payload.close_reason},
+    )
+    # MEDIUM-4: lose always transitions to a terminal stage — audit the stage change too
+    await _audit(
+        session, claims, user, DEAL_STAGE_CHANGED, deal_id,
+        {"fields": ["stage_id", "closed_at"]},
     )
     await session.commit()
     return DealOut.model_validate(deal)

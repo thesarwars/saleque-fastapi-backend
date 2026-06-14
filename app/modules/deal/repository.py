@@ -5,7 +5,7 @@ import datetime
 import uuid
 from typing import Optional
 
-from sqlalchemy import Select, func, or_, select, text
+from sqlalchemy import Select, func, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.deal.models import Deal
@@ -220,14 +220,37 @@ class DealRepository:
         if_match: datetime.datetime,
         **fields,
     ) -> Deal | None:
-        """Optimistic concurrency: only update if updated_at == if_match.
+        """Atomic optimistic concurrency guard.
 
-        Returns the updated deal if successful, None on conflict.
-        The caller must re-query after conflict.
+        Issues a single UPDATE ... WHERE id=:id AND workspace_id=:ws AND updated_at=:if_match
+        so the guard and the write happen atomically with no TOCTOU race.
+
+        Returns the updated deal (with refreshed state) if the guard matched,
+        or None when another writer already changed updated_at (caller raises 409).
+        The current updated_at value from the DB can be fetched by the caller after
+        a conflict for inclusion in the error response.
         """
-        if deal.updated_at != if_match:
+        now = datetime.datetime.now(datetime.UTC)
+        set_values = {key: value for key, value in fields.items()}
+        set_values["updated_at"] = now
+
+        stmt = (
+            update(Deal)
+            .where(
+                Deal.id == deal.id,
+                Deal.workspace_id == deal.workspace_id,
+                Deal.updated_at == if_match,
+            )
+            .values(**set_values)
+            .returning(Deal)
+        )
+        result = await self._session.execute(stmt)
+        row = result.scalar_one_or_none()
+        if row is None:
             return None
-        return await self.update(deal, **fields)
+        # Keep the in-memory object in sync with what the DB now holds.
+        await self._session.refresh(deal)
+        return deal
 
     async def soft_delete(self, deal: Deal) -> None:
         deal.deleted_at = datetime.datetime.now(datetime.timezone.utc)

@@ -170,8 +170,18 @@ class DealService:
         workspace_id: uuid.UUID,
         if_match: datetime.datetime | None = None,
         is_manager: bool = False,
+        caller_user_id: uuid.UUID | None = None,
     ) -> Deal:
         deal = await self._get_or_404(deal_id, workspace_id)
+
+        # HIGH-2: members may only mutate their own deals
+        if not is_manager and caller_user_id is not None and deal.owner_user_id != caller_user_id:
+            raise AppError(
+                "E_PERM_DENIED",
+                "You can only modify your own deals. "
+                "A manager or admin is required to modify deals owned by others.",
+                status_code=403,
+            )
 
         # Check terminal-stage restriction for non-managers
         await self._check_not_terminal_for_non_manager(deal, workspace_id, is_manager)
@@ -194,6 +204,7 @@ class DealService:
                     "E_CONFLICT",
                     "Deal was modified by another request. Fetch the latest version and retry.",
                     status_code=409,
+                    extra={"current_updated_at": deal.updated_at.isoformat()},
                 )
             deal = result
         else:
@@ -207,8 +218,20 @@ class DealService:
         deal_id: uuid.UUID,
         *,
         workspace_id: uuid.UUID,
+        is_manager: bool = False,
+        caller_user_id: uuid.UUID | None = None,
     ) -> None:
         deal = await self._get_or_404(deal_id, workspace_id)
+
+        # HIGH-2: members may only delete their own deals
+        if not is_manager and caller_user_id is not None and deal.owner_user_id != caller_user_id:
+            raise AppError(
+                "E_PERM_DENIED",
+                "You can only delete your own deals. "
+                "A manager or admin is required to delete deals owned by others.",
+                status_code=403,
+            )
+
         await self._repo.soft_delete(deal)
 
     # ------------------------------------------------------------------
@@ -232,6 +255,22 @@ class DealService:
                 "This deal is in a terminal stage and is read-only. "
                 "A manager or admin is required to modify it.",
                 status_code=403,
+            )
+
+    async def _check_not_already_terminal(
+        self,
+        deal: Deal,
+        workspace_id: uuid.UUID,
+    ) -> None:
+        """Raise 409 if the deal is already in a terminal stage (win or lose idempotency guard)."""
+        repo = self._pipeline_repo()
+        stage = await repo.get_stage(deal.stage_id, pipeline_id=deal.pipeline_id)
+        if stage is not None and stage.is_terminal:
+            raise AppError(
+                "E_DEAL_ALREADY_TERMINAL",
+                "This deal is already in a terminal stage (won or lost) "
+                "and cannot be won/lost again.",
+                status_code=409,
             )
 
     async def _get_terminal_stage(
@@ -266,8 +305,25 @@ class DealService:
         *,
         workspace_id: uuid.UUID,
         if_match: datetime.datetime | None = None,
+        is_manager: bool = False,
+        caller_user_id: uuid.UUID | None = None,
     ) -> Deal:
         deal = await self._get_or_404(deal_id, workspace_id)
+
+        # HIGH-2: members may only win their own deals
+        if not is_manager and caller_user_id is not None and deal.owner_user_id != caller_user_id:
+            raise AppError(
+                "E_PERM_DENIED",
+                "You can only modify your own deals. "
+                "A manager or admin is required to modify deals owned by others.",
+                status_code=403,
+            )
+
+        # HIGH-1a: reject if deal is already in a terminal stage
+        await self._check_not_terminal_for_non_manager(deal, workspace_id, is_manager)
+
+        # HIGH-1b: idempotency guard — reject if already won/lost
+        await self._check_not_already_terminal(deal, workspace_id)
 
         terminal_stage = await self._get_terminal_stage(
             deal.pipeline_id, workspace_id, win=True
@@ -295,6 +351,7 @@ class DealService:
                     "E_CONFLICT",
                     "Deal was modified by another request. Fetch the latest version and retry.",
                     status_code=409,
+                    extra={"current_updated_at": deal.updated_at.isoformat()},
                 )
             deal = result
         else:
@@ -310,8 +367,25 @@ class DealService:
         *,
         workspace_id: uuid.UUID,
         if_match: datetime.datetime | None = None,
+        is_manager: bool = False,
+        caller_user_id: uuid.UUID | None = None,
     ) -> Deal:
         deal = await self._get_or_404(deal_id, workspace_id)
+
+        # HIGH-2: members may only lose their own deals
+        if not is_manager and caller_user_id is not None and deal.owner_user_id != caller_user_id:
+            raise AppError(
+                "E_PERM_DENIED",
+                "You can only modify your own deals. "
+                "A manager or admin is required to modify deals owned by others.",
+                status_code=403,
+            )
+
+        # HIGH-1a: reject if deal is already in a terminal stage
+        await self._check_not_terminal_for_non_manager(deal, workspace_id, is_manager)
+
+        # HIGH-1b: idempotency guard — reject if already won/lost
+        await self._check_not_already_terminal(deal, workspace_id)
 
         terminal_stage = await self._get_terminal_stage(
             deal.pipeline_id, workspace_id, win=False
@@ -338,6 +412,7 @@ class DealService:
                     "E_CONFLICT",
                     "Deal was modified by another request. Fetch the latest version and retry.",
                     status_code=409,
+                    extra={"current_updated_at": deal.updated_at.isoformat()},
                 )
             deal = result
         else:
@@ -385,7 +460,7 @@ class DealService:
 
         board_stages: list[BoardStageOut] = []
         for stage in stages:
-            deals, _ = await self._repo.board_deals_for_pipeline(
+            deals, stage_next_cursor = await self._repo.board_deals_for_pipeline(
                 workspace_id=workspace_id,
                 pipeline_id=pipeline.id,
                 stage_id=stage.id,
@@ -401,6 +476,7 @@ class DealService:
                     name=stage.name,
                     color=stage.color,
                     deals=deal_outs,
+                    next_cursor=stage_next_cursor,
                 )
             )
         return BoardOut(stages=board_stages)

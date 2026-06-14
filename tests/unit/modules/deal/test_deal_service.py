@@ -100,7 +100,6 @@ def _make_deal(
     deal.contact_email = None
     deal.account_id = None
     deal.linked_lead_id = None
-    deal.fts_vector = None
     return deal
 
 
@@ -399,6 +398,8 @@ class TestDealServiceUpdate:
         )
 
         svc._repo.get = AsyncMock(return_value=deal)
+        # Atomic guard returns None → conflict (stale if_match)
+        svc._repo.update_with_if_match = AsyncMock(return_value=None)
         svc._tag_repo.get_for_record = AsyncMock(return_value=[])
 
         # Mock terminal check: stage is NOT terminal
@@ -440,7 +441,8 @@ class TestDealServiceUpdate:
         )
 
         svc._repo.get = AsyncMock(return_value=deal)
-        svc._repo.update = AsyncMock(return_value=deal)
+        # update_with_if_match now issues an atomic SQL UPDATE; mock it to return deal (success)
+        svc._repo.update_with_if_match = AsyncMock(return_value=deal)
         svc._tag_repo.get_for_record = AsyncMock(return_value=[])
 
         non_terminal_stage = _make_stage(stage_id=stage_id, pipeline_id=pipeline_id, is_terminal=False)
@@ -529,17 +531,25 @@ class TestDealServiceWinLose:
             win=True,
         )
 
+        # deal is on a non-terminal stage (stage_id); won_stage is the terminal destination
+        non_terminal_stage = _make_stage(stage_id=stage_id, pipeline_id=pipeline_id, is_terminal=False)
+
         svc._repo.get = AsyncMock(return_value=deal)
         svc._repo.update = AsyncMock(return_value=deal)
         svc._tag_repo.get_for_record = AsyncMock(return_value=[])
 
-        # Mock the terminal stage query
+        # Pipeline repo: get_stage(deal.stage_id) → non-terminal; _get_terminal_stage uses
+        # session.execute directly, so mock that separately.
+        pipeline_repo = _make_pipeline_repo_mock(stage=non_terminal_stage)
+        svc._pipeline_repo = MagicMock(return_value=pipeline_repo)
+
+        # _get_terminal_stage calls session.execute directly
         scalar_result = MagicMock()
         scalar_result.scalar_one_or_none = MagicMock(return_value=won_stage)
         mock_session.execute = AsyncMock(return_value=scalar_result)
 
         payload = WinIn(close_reason="Great customer")
-        result = await svc.win(deal.id, payload, workspace_id=ws_id)
+        result = await svc.win(deal.id, payload, workspace_id=ws_id, caller_user_id=owner_id)
         assert result is deal
         svc._repo.update.assert_awaited_once()
         call_kwargs = svc._repo.update.call_args
@@ -575,16 +585,21 @@ class TestDealServiceWinLose:
             win=False,
         )
 
+        non_terminal_stage = _make_stage(stage_id=stage_id, pipeline_id=pipeline_id, is_terminal=False)
+
         svc._repo.get = AsyncMock(return_value=deal)
         svc._repo.update = AsyncMock(return_value=deal)
         svc._tag_repo.get_for_record = AsyncMock(return_value=[])
+
+        pipeline_repo = _make_pipeline_repo_mock(stage=non_terminal_stage)
+        svc._pipeline_repo = MagicMock(return_value=pipeline_repo)
 
         scalar_result = MagicMock()
         scalar_result.scalar_one_or_none = MagicMock(return_value=lost_stage)
         mock_session.execute = AsyncMock(return_value=scalar_result)
 
         payload = LoseIn(close_reason="Lost to competitor")
-        result = await svc.lose(deal.id, payload, workspace_id=ws_id)
+        result = await svc.lose(deal.id, payload, workspace_id=ws_id, caller_user_id=owner_id)
         assert result is deal
         svc._repo.update.assert_awaited_once()
         call_kwargs = svc._repo.update.call_args
@@ -763,7 +778,8 @@ class TestOptimisticConcurrencyTwoUsers:
             updated_at=now + datetime.timedelta(seconds=1),
             name="Updated by user 1",
         )
-        svc1._repo.update = AsyncMock(return_value=updated_deal)
+        # update_with_if_match is now atomic; mock it returning updated_deal (guard matched)
+        svc1._repo.update_with_if_match = AsyncMock(return_value=updated_deal)
         svc1._tag_repo.get_for_record = AsyncMock(return_value=[])
 
         result1 = await svc1.update(
@@ -790,6 +806,8 @@ class TestOptimisticConcurrencyTwoUsers:
         pipeline_repo2 = _make_pipeline_repo_mock(stage=non_terminal_stage)
         svc2._pipeline_repo = MagicMock(return_value=pipeline_repo2)
         svc2._repo.get = AsyncMock(return_value=deal_v2)
+        # update_with_if_match returns None → guard failed (stale if_match) → 409
+        svc2._repo.update_with_if_match = AsyncMock(return_value=None)
         svc2._tag_repo.get_for_record = AsyncMock(return_value=[])
 
         with pytest.raises(AppError) as exc_info:
@@ -801,3 +819,448 @@ class TestOptimisticConcurrencyTwoUsers:
             )
         assert exc_info.value.status_code == 409
         assert exc_info.value.code == "E_CONFLICT"
+
+
+# ---------------------------------------------------------------------------
+# T8: BLOCKER-1 — atomic If-Match conflict includes current_updated_at (LOW-1)
+# ---------------------------------------------------------------------------
+
+
+class TestAtomicIfMatchConflictDetail:
+    @pytest.mark.asyncio
+    async def test_conflict_error_includes_current_updated_at(
+        self,
+        mock_session: AsyncMock,
+        ws_id: uuid.UUID,
+        pipeline_id: uuid.UUID,
+        stage_id: uuid.UUID,
+        org_id: uuid.UUID,
+        owner_id: uuid.UUID,
+    ) -> None:
+        """409 conflict error must include current_updated_at so the client can resync."""
+        svc = DealService(mock_session)
+
+        now = datetime.datetime.now(datetime.timezone.utc)
+        stale = now - datetime.timedelta(seconds=30)
+
+        deal = _make_deal(
+            pipeline_id=pipeline_id,
+            stage_id=stage_id,
+            workspace_id=ws_id,
+            organization_id=org_id,
+            owner_user_id=owner_id,
+            updated_at=now,
+        )
+
+        svc._repo.get = AsyncMock(return_value=deal)
+        # Atomic guard returns None → guard failed (stale if_match) → 409
+        svc._repo.update_with_if_match = AsyncMock(return_value=None)
+        svc._tag_repo.get_for_record = AsyncMock(return_value=[])
+
+        non_terminal_stage = _make_stage(stage_id=stage_id, pipeline_id=pipeline_id, is_terminal=False)
+        pipeline_repo = _make_pipeline_repo_mock(stage=non_terminal_stage)
+        svc._pipeline_repo = MagicMock(return_value=pipeline_repo)
+
+        payload = DealUpdateIn(name="New name")
+        with pytest.raises(AppError) as exc_info:
+            await svc.update(
+                deal.id,
+                payload,
+                workspace_id=ws_id,
+                if_match=stale,
+                caller_user_id=owner_id,
+            )
+        err = exc_info.value
+        assert err.status_code == 409
+        assert err.code == "E_CONFLICT"
+        assert err.extra is not None
+        assert "current_updated_at" in err.extra
+        assert err.extra["current_updated_at"] == now.isoformat()
+
+
+# ---------------------------------------------------------------------------
+# T9: HIGH-1 — win/lose on already-terminal deal is rejected
+# ---------------------------------------------------------------------------
+
+
+class TestWinLoseOnTerminalDeal:
+    @pytest.mark.asyncio
+    async def test_win_on_already_terminal_deal_raises_409(
+        self,
+        mock_session: AsyncMock,
+        ws_id: uuid.UUID,
+        pipeline_id: uuid.UUID,
+        stage_id: uuid.UUID,
+        org_id: uuid.UUID,
+        owner_id: uuid.UUID,
+    ) -> None:
+        """Calling win() on a deal already in a terminal stage raises 409."""
+        svc = DealService(mock_session)
+
+        terminal_stage_id = uuid.uuid4()
+        deal = _make_deal(
+            pipeline_id=pipeline_id,
+            stage_id=terminal_stage_id,
+            workspace_id=ws_id,
+            organization_id=org_id,
+            owner_user_id=owner_id,
+        )
+
+        terminal_stage = _make_stage(
+            stage_id=terminal_stage_id,
+            pipeline_id=pipeline_id,
+            name="Closed Won",
+            is_terminal=True,
+            win=True,
+        )
+
+        svc._repo.get = AsyncMock(return_value=deal)
+        svc._tag_repo.get_for_record = AsyncMock(return_value=[])
+        # is_manager=True bypasses the non-manager terminal block but NOT the
+        # already-terminal idempotency guard
+        pipeline_repo = _make_pipeline_repo_mock(stage=terminal_stage)
+        svc._pipeline_repo = MagicMock(return_value=pipeline_repo)
+
+        payload = WinIn()
+        with pytest.raises(AppError) as exc_info:
+            await svc.win(
+                deal.id, payload, workspace_id=ws_id, is_manager=True, caller_user_id=owner_id
+            )
+        assert exc_info.value.status_code == 409
+        assert exc_info.value.code == "E_DEAL_ALREADY_TERMINAL"
+
+    @pytest.mark.asyncio
+    async def test_lose_on_already_terminal_deal_raises_409(
+        self,
+        mock_session: AsyncMock,
+        ws_id: uuid.UUID,
+        pipeline_id: uuid.UUID,
+        stage_id: uuid.UUID,
+        org_id: uuid.UUID,
+        owner_id: uuid.UUID,
+    ) -> None:
+        """Calling lose() on a deal already in a terminal stage raises 409."""
+        svc = DealService(mock_session)
+
+        terminal_stage_id = uuid.uuid4()
+        deal = _make_deal(
+            pipeline_id=pipeline_id,
+            stage_id=terminal_stage_id,
+            workspace_id=ws_id,
+            organization_id=org_id,
+            owner_user_id=owner_id,
+        )
+
+        terminal_stage = _make_stage(
+            stage_id=terminal_stage_id,
+            pipeline_id=pipeline_id,
+            name="Closed Lost",
+            is_terminal=True,
+            win=False,
+        )
+
+        svc._repo.get = AsyncMock(return_value=deal)
+        svc._tag_repo.get_for_record = AsyncMock(return_value=[])
+        pipeline_repo = _make_pipeline_repo_mock(stage=terminal_stage)
+        svc._pipeline_repo = MagicMock(return_value=pipeline_repo)
+
+        payload = LoseIn(close_reason="Already done")
+        with pytest.raises(AppError) as exc_info:
+            await svc.lose(
+                deal.id, payload, workspace_id=ws_id, is_manager=True, caller_user_id=owner_id
+            )
+        assert exc_info.value.status_code == 409
+        assert exc_info.value.code == "E_DEAL_ALREADY_TERMINAL"
+
+    @pytest.mark.asyncio
+    async def test_win_non_manager_on_non_own_deal_raises_403(
+        self,
+        mock_session: AsyncMock,
+        ws_id: uuid.UUID,
+        pipeline_id: uuid.UUID,
+        stage_id: uuid.UUID,
+        org_id: uuid.UUID,
+        owner_id: uuid.UUID,
+    ) -> None:
+        """Non-manager calling win() on a deal they don't own raises 403."""
+        svc = DealService(mock_session)
+
+        deal = _make_deal(
+            pipeline_id=pipeline_id,
+            stage_id=stage_id,
+            workspace_id=ws_id,
+            organization_id=org_id,
+            owner_user_id=owner_id,  # owned by owner_id
+        )
+
+        svc._repo.get = AsyncMock(return_value=deal)
+        svc._tag_repo.get_for_record = AsyncMock(return_value=[])
+
+        other_user_id = uuid.uuid4()  # different user
+        payload = WinIn()
+        with pytest.raises(AppError) as exc_info:
+            await svc.win(
+                deal.id,
+                payload,
+                workspace_id=ws_id,
+                is_manager=False,
+                caller_user_id=other_user_id,
+            )
+        assert exc_info.value.status_code == 403
+        assert exc_info.value.code == "E_PERM_DENIED"
+
+
+# ---------------------------------------------------------------------------
+# T10: HIGH-2 — non-manager non-owner gets 403 on update/delete/win/lose
+# ---------------------------------------------------------------------------
+
+
+class TestOwnershipGate:
+    @pytest.mark.asyncio
+    async def test_update_non_manager_non_owner_raises_403(
+        self,
+        mock_session: AsyncMock,
+        ws_id: uuid.UUID,
+        pipeline_id: uuid.UUID,
+        stage_id: uuid.UUID,
+        org_id: uuid.UUID,
+        owner_id: uuid.UUID,
+    ) -> None:
+        """Member who does NOT own the deal gets 403 on update."""
+        svc = DealService(mock_session)
+
+        deal = _make_deal(
+            pipeline_id=pipeline_id,
+            stage_id=stage_id,
+            workspace_id=ws_id,
+            organization_id=org_id,
+            owner_user_id=owner_id,
+        )
+        svc._repo.get = AsyncMock(return_value=deal)
+        svc._tag_repo.get_for_record = AsyncMock(return_value=[])
+
+        other_user_id = uuid.uuid4()
+        payload = DealUpdateIn(name="Hijacked")
+        with pytest.raises(AppError) as exc_info:
+            await svc.update(
+                deal.id,
+                payload,
+                workspace_id=ws_id,
+                is_manager=False,
+                caller_user_id=other_user_id,
+            )
+        assert exc_info.value.status_code == 403
+        assert exc_info.value.code == "E_PERM_DENIED"
+
+    @pytest.mark.asyncio
+    async def test_update_manager_can_update_any_deal(
+        self,
+        mock_session: AsyncMock,
+        ws_id: uuid.UUID,
+        pipeline_id: uuid.UUID,
+        stage_id: uuid.UUID,
+        org_id: uuid.UUID,
+        owner_id: uuid.UUID,
+    ) -> None:
+        """Manager can update a deal even if they're not the owner."""
+        svc = DealService(mock_session)
+
+        deal = _make_deal(
+            pipeline_id=pipeline_id,
+            stage_id=stage_id,
+            workspace_id=ws_id,
+            organization_id=org_id,
+            owner_user_id=owner_id,
+        )
+        svc._repo.get = AsyncMock(return_value=deal)
+        svc._repo.update = AsyncMock(return_value=deal)
+        svc._tag_repo.get_for_record = AsyncMock(return_value=[])
+
+        non_terminal_stage = _make_stage(stage_id=stage_id, pipeline_id=pipeline_id, is_terminal=False)
+        pipeline_repo = _make_pipeline_repo_mock(stage=non_terminal_stage)
+        svc._pipeline_repo = MagicMock(return_value=pipeline_repo)
+
+        manager_id = uuid.uuid4()  # different from owner_id
+        payload = DealUpdateIn(name="Manager Update")
+        result = await svc.update(
+            deal.id,
+            payload,
+            workspace_id=ws_id,
+            is_manager=True,
+            caller_user_id=manager_id,
+        )
+        assert result is deal
+
+    @pytest.mark.asyncio
+    async def test_delete_non_manager_non_owner_raises_403(
+        self,
+        mock_session: AsyncMock,
+        ws_id: uuid.UUID,
+        pipeline_id: uuid.UUID,
+        stage_id: uuid.UUID,
+        org_id: uuid.UUID,
+        owner_id: uuid.UUID,
+    ) -> None:
+        """Member who does NOT own the deal gets 403 on delete."""
+        svc = DealService(mock_session)
+
+        deal = _make_deal(
+            pipeline_id=pipeline_id,
+            stage_id=stage_id,
+            workspace_id=ws_id,
+            organization_id=org_id,
+            owner_user_id=owner_id,
+        )
+        svc._repo.get = AsyncMock(return_value=deal)
+
+        other_user_id = uuid.uuid4()
+        with pytest.raises(AppError) as exc_info:
+            await svc.delete(
+                deal.id,
+                workspace_id=ws_id,
+                is_manager=False,
+                caller_user_id=other_user_id,
+            )
+        assert exc_info.value.status_code == 403
+        assert exc_info.value.code == "E_PERM_DENIED"
+
+    @pytest.mark.asyncio
+    async def test_update_owner_can_update_own_deal(
+        self,
+        mock_session: AsyncMock,
+        ws_id: uuid.UUID,
+        pipeline_id: uuid.UUID,
+        stage_id: uuid.UUID,
+        org_id: uuid.UUID,
+        owner_id: uuid.UUID,
+    ) -> None:
+        """Deal owner (member) can update their own deal."""
+        svc = DealService(mock_session)
+
+        deal = _make_deal(
+            pipeline_id=pipeline_id,
+            stage_id=stage_id,
+            workspace_id=ws_id,
+            organization_id=org_id,
+            owner_user_id=owner_id,
+        )
+        svc._repo.get = AsyncMock(return_value=deal)
+        svc._repo.update = AsyncMock(return_value=deal)
+        svc._tag_repo.get_for_record = AsyncMock(return_value=[])
+
+        non_terminal_stage = _make_stage(stage_id=stage_id, pipeline_id=pipeline_id, is_terminal=False)
+        pipeline_repo = _make_pipeline_repo_mock(stage=non_terminal_stage)
+        svc._pipeline_repo = MagicMock(return_value=pipeline_repo)
+
+        payload = DealUpdateIn(name="My Update")
+        result = await svc.update(
+            deal.id,
+            payload,
+            workspace_id=ws_id,
+            is_manager=False,
+            caller_user_id=owner_id,  # same as deal.owner_user_id
+        )
+        assert result is deal
+
+
+# ---------------------------------------------------------------------------
+# T11: MEDIUM-3 — board returns per-stage next_cursor
+# ---------------------------------------------------------------------------
+
+
+class TestBoardNextCursor:
+    @pytest.mark.asyncio
+    async def test_board_stage_includes_next_cursor_when_more_deals(
+        self,
+        mock_session: AsyncMock,
+        ws_id: uuid.UUID,
+        pipeline_id: uuid.UUID,
+        org_id: uuid.UUID,
+        owner_id: uuid.UUID,
+    ) -> None:
+        """BoardStageOut.next_cursor is set when there are more deals beyond the page."""
+        svc = DealService(mock_session)
+
+        stage1_id = uuid.uuid4()
+        stage2_id = uuid.uuid4()
+        stage1 = _make_stage(stage_id=stage1_id, pipeline_id=pipeline_id, name="Discovery", position=0)
+        stage2 = _make_stage(stage_id=stage2_id, pipeline_id=pipeline_id, name="Proposal", position=1)
+        pipeline = _make_pipeline(
+            pipeline_id=pipeline_id,
+            workspace_id=ws_id,
+            stages=[stage1, stage2],
+        )
+
+        pipeline_repo = MagicMock()
+        pipeline_repo.get = AsyncMock(return_value=pipeline)
+        svc._pipeline_repo = MagicMock(return_value=pipeline_repo)
+
+        deal_stage1 = _make_deal(
+            pipeline_id=pipeline_id,
+            stage_id=stage1_id,
+            workspace_id=ws_id,
+            organization_id=org_id,
+            owner_user_id=uuid.uuid4(),
+        )
+
+        fake_cursor = "abc123cursor"
+
+        async def mock_board_deals(*, workspace_id, pipeline_id, stage_id, cursor=None, limit=50):
+            if stage_id == stage1_id:
+                # Return a cursor indicating there are more deals
+                return [deal_stage1], fake_cursor
+            return [], None
+
+        svc._repo.board_deals_for_pipeline = AsyncMock(side_effect=mock_board_deals)
+        svc._tag_repo.get_for_record = AsyncMock(return_value=[])
+
+        result = await svc.board(workspace_id=ws_id, pipeline_id=pipeline_id)
+
+        assert len(result.stages) == 2
+        # Stage 1 has more deals — cursor present
+        assert result.stages[0].next_cursor == fake_cursor
+        # Stage 2 is empty — no cursor
+        assert result.stages[1].next_cursor is None
+
+    @pytest.mark.asyncio
+    async def test_board_stage_next_cursor_null_when_no_more_deals(
+        self,
+        mock_session: AsyncMock,
+        ws_id: uuid.UUID,
+        pipeline_id: uuid.UUID,
+        org_id: uuid.UUID,
+        owner_id: uuid.UUID,
+    ) -> None:
+        """BoardStageOut.next_cursor is None when there are less than or equal to 50 deals."""
+        svc = DealService(mock_session)
+
+        stage_id_val = uuid.uuid4()
+        stage = _make_stage(stage_id=stage_id_val, pipeline_id=pipeline_id, name="Discovery", position=0)
+        pipeline = _make_pipeline(
+            pipeline_id=pipeline_id,
+            workspace_id=ws_id,
+            stages=[stage],
+        )
+
+        pipeline_repo = MagicMock()
+        pipeline_repo.get = AsyncMock(return_value=pipeline)
+        svc._pipeline_repo = MagicMock(return_value=pipeline_repo)
+
+        deal = _make_deal(
+            pipeline_id=pipeline_id,
+            stage_id=stage_id_val,
+            workspace_id=ws_id,
+            organization_id=org_id,
+            owner_user_id=uuid.uuid4(),
+        )
+
+        async def mock_board_deals(*, workspace_id, pipeline_id, stage_id, cursor=None, limit=50):
+            return [deal], None  # No cursor — only 1 deal, fewer than 50
+
+        svc._repo.board_deals_for_pipeline = AsyncMock(side_effect=mock_board_deals)
+        svc._tag_repo.get_for_record = AsyncMock(return_value=[])
+
+        result = await svc.board(workspace_id=ws_id, pipeline_id=pipeline_id)
+
+        assert len(result.stages) == 1
+        assert result.stages[0].next_cursor is None

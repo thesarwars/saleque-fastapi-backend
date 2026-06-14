@@ -87,6 +87,7 @@ class BoardStageOut(BaseModel):
     name: str
     color: Optional[str] = None
     deals: list[DealOut] = []
+    next_cursor: Optional[str] = None
 
 
 class BoardOut(BaseModel):

@@ -13,7 +13,7 @@ from sqlalchemy import (
     SmallInteger,
     Text,
 )
-from sqlalchemy.dialects.postgresql import TSVECTOR, UUID
+from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
@@ -31,11 +31,11 @@ class Deal(Base, UUIDPrimaryKey, Timestamped, SoftDelete):
         Index("ix_deals_ws_pipeline_stage", "workspace_id", "pipeline_id", "stage_id"),
         Index("ix_deals_ws_owner", "workspace_id", "owner_user_id"),
         Index("ix_deals_ws_close_date", "workspace_id", "close_date"),
-        Index(
-            "ix_deals_fts",
-            "fts_vector",
-            postgresql_using="gin",
-        ),
+        # NOTE: ix_deals_fts is a GIN expression index on
+        # to_tsvector('english', name || ' ' || coalesce(contact_name, ''))
+        # created in migration 011_epic06_deals. It is NOT declared here because
+        # SQLAlchemy cannot represent expression-based GIN indexes in __table_args__
+        # without an actual column to index — the migration is the sole source of truth.
     )
 
     organization_id: Mapped[uuid.UUID] = mapped_column(
@@ -95,5 +95,3 @@ class Deal(Base, UUIDPrimaryKey, Timestamped, SoftDelete):
     last_activity_at: Mapped[datetime.datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
-    # FTS vector column — populated by DB trigger or migration expression
-    fts_vector: Mapped[str | None] = mapped_column(TSVECTOR, nullable=True)
