@@ -11,6 +11,7 @@ from app.modules.organization.models import Membership, Organization, Workspace,
 from app.modules.pipeline.models import Pipeline, PipelineStage
 from app.modules.role.models import Role, RolePermission
 from app.modules.tag.models import RecordTag, Tag
+from app.modules.task.models import Task, TaskTimeEntry
 
 __all__ = [
     "Account",
@@ -29,6 +30,8 @@ __all__ = [
     "Role",
     "RolePermission",
     "Tag",
+    "Task",
+    "TaskTimeEntry",
     "User",
     "UserSession",
     "Workspace",
