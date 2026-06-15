@@ -67,7 +67,6 @@ class AccountOut(BaseModel):
     updated_at: datetime.datetime
     tags: list[Any] = []
     contacts_count: int = 0
-    # Computed from open deals once EPIC-06 ships; 0 until then.
     open_deals: int = 0
     pipeline_value_cents: int = 0
 

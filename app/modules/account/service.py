@@ -37,6 +37,16 @@ class AccountService:
             account_ids, workspace_id=workspace_id
         )
 
+    async def _deal_rollups(
+        self, account_ids: list[uuid.UUID], *, workspace_id: uuid.UUID
+    ) -> dict[uuid.UUID, tuple[int, int]]:
+        """Return {account_id: (open_deals_count, sum_amount_cents)} via DealService."""
+        from app.modules.deal.service import DealService
+
+        return await DealService(self._session).rollup_by_account_ids(
+            account_ids, workspace_id=workspace_id
+        )
+
     async def create(
         self,
         payload: AccountCreateIn,
@@ -66,6 +76,10 @@ class AccountService:
         account.__dict__["tags"] = [TagOut.model_validate(t) for t in tags]
         counts = await self._contacts_counts([account_id], workspace_id=workspace_id)
         account.__dict__["contacts_count"] = counts.get(account_id, 0)
+        rollups = await self._deal_rollups([account_id], workspace_id=workspace_id)
+        open_deals, pipeline_value = rollups.get(account_id, (0, 0))
+        account.__dict__["open_deals"] = open_deals
+        account.__dict__["pipeline_value_cents"] = pipeline_value
         return account
 
     async def list(
@@ -103,9 +117,9 @@ class AccountService:
             tag_id=tag_id,
             q=q,
         )
-        counts = await self._contacts_counts(
-            [r.id for r in rows], workspace_id=workspace_id
-        )
+        account_ids = [r.id for r in rows]
+        counts = await self._contacts_counts(account_ids, workspace_id=workspace_id)
+        rollups = await self._deal_rollups(account_ids, workspace_id=workspace_id)
         items = []
         for r in rows:
             tags = await self._tag_repo.get_for_record(
@@ -113,6 +127,9 @@ class AccountService:
             )
             r.__dict__["tags"] = [TagOut.model_validate(t) for t in tags]
             r.__dict__["contacts_count"] = counts.get(r.id, 0)
+            open_deals, pipeline_value = rollups.get(r.id, (0, 0))
+            r.__dict__["open_deals"] = open_deals
+            r.__dict__["pipeline_value_cents"] = pipeline_value
             items.append(AccountOut.model_validate(r))
         return AccountListOut(items=items, next_cursor=next_cursor, total=total)
 

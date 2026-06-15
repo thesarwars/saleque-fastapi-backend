@@ -1,0 +1,495 @@
+from __future__ import annotations
+
+import datetime
+import uuid
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.exceptions import AppError
+from app.modules.deal.models import Deal
+from app.modules.deal.repository import DealRepository
+from app.modules.deal.schemas import (
+    VALID_PRIORITIES,
+    BoardOut,
+    BoardStageOut,
+    DealCreateIn,
+    DealListOut,
+    DealOut,
+    DealUpdateIn,
+    LoseIn,
+    WinIn,
+)
+from app.modules.tag.repository import TagRepository
+from app.modules.tag.schemas import TagOut
+
+
+class DealService:
+    def __init__(self, session: AsyncSession) -> None:
+        self._repo = DealRepository(session)
+        self._tag_repo = TagRepository(session)
+        self._session = session
+
+    # ------------------------------------------------------------------
+    # Internal helpers
+    # ------------------------------------------------------------------
+
+    def _pipeline_repo(self):
+        from app.modules.pipeline.repository import PipelineRepository
+
+        return PipelineRepository(self._session)
+
+    async def _validate_stage_in_pipeline(
+        self,
+        pipeline_id: uuid.UUID,
+        stage_id: uuid.UUID,
+        workspace_id: uuid.UUID,
+    ) -> None:
+        """Validate that stage_id belongs to pipeline_id; raises 422 if not."""
+        repo = self._pipeline_repo()
+        pipeline = await repo.get(pipeline_id, workspace_id=workspace_id)
+        if pipeline is None:
+            raise AppError("E_NOT_FOUND", "Pipeline not found", status_code=422)
+        stage = await repo.get_stage(stage_id, pipeline_id=pipeline_id)
+        if stage is None:
+            raise AppError(
+                "E_INVALID_STAGE",
+                "stage_id does not belong to the specified pipeline_id",
+                status_code=422,
+            )
+
+    async def _enrich_deal(self, deal: Deal, workspace_id: uuid.UUID) -> None:
+        """Attach tags to deal.__dict__ for serialization."""
+        tags = await self._tag_repo.get_for_record(
+            workspace_id=workspace_id, record_kind="deal", record_id=deal.id
+        )
+        deal.__dict__["tags"] = [TagOut.model_validate(t) for t in tags]
+        deal.__dict__["ai_insights"] = []
+
+    async def _get_or_404(self, deal_id: uuid.UUID, workspace_id: uuid.UUID) -> Deal:
+        deal = await self._repo.get(deal_id, workspace_id=workspace_id)
+        if deal is None:
+            raise AppError("E_NOT_FOUND", "Deal not found", status_code=404)
+        return deal
+
+    # ------------------------------------------------------------------
+    # CRUD
+    # ------------------------------------------------------------------
+
+    async def create(
+        self,
+        payload: DealCreateIn,
+        *,
+        organization_id: uuid.UUID,
+        workspace_id: uuid.UUID,
+        owner_user_id: uuid.UUID,
+    ) -> Deal:
+        if payload.priority not in VALID_PRIORITIES:
+            raise AppError(
+                "E_INVALID_PRIORITY",
+                "Invalid priority; must be High, Medium, or Low",
+                status_code=422,
+            )
+
+        # Validate stage belongs to pipeline
+        await self._validate_stage_in_pipeline(payload.pipeline_id, payload.stage_id, workspace_id)
+
+        # Determine owner
+        effective_owner = payload.owner_user_id or owner_user_id
+
+        data = payload.model_dump(exclude_none=True, exclude={"owner_user_id"})
+        deal = await self._repo.create(
+            organization_id=organization_id,
+            workspace_id=workspace_id,
+            owner_user_id=effective_owner,
+            **data,
+        )
+        await self._enrich_deal(deal, workspace_id)
+        return deal
+
+    async def get(self, deal_id: uuid.UUID, *, workspace_id: uuid.UUID) -> Deal:
+        deal = await self._get_or_404(deal_id, workspace_id)
+        await self._enrich_deal(deal, workspace_id)
+        return deal
+
+    async def list(
+        self,
+        *,
+        workspace_id: uuid.UUID,
+        stage_id: uuid.UUID | None = None,
+        pipeline_id: uuid.UUID | None = None,
+        account_id: uuid.UUID | None = None,
+        owner_user_id: uuid.UUID | None = None,
+        priority: str | None = None,
+        source: str | None = None,
+        tag_id: uuid.UUID | None = None,
+        close_date_from: datetime.date | None = None,
+        close_date_to: datetime.date | None = None,
+        q: str | None = None,
+        cursor: str | None = None,
+        limit: int = 20,
+    ) -> DealListOut:
+        rows, next_cursor = await self._repo.list(
+            workspace_id=workspace_id,
+            stage_id=stage_id,
+            pipeline_id=pipeline_id,
+            account_id=account_id,
+            owner_user_id=owner_user_id,
+            priority=priority,
+            source=source,
+            tag_id=tag_id,
+            close_date_from=close_date_from,
+            close_date_to=close_date_to,
+            q=q,
+            cursor=cursor,
+            limit=limit,
+        )
+        total = await self._repo.count(
+            workspace_id=workspace_id,
+            stage_id=stage_id,
+            pipeline_id=pipeline_id,
+            account_id=account_id,
+            owner_user_id=owner_user_id,
+            priority=priority,
+            source=source,
+            tag_id=tag_id,
+            close_date_from=close_date_from,
+            close_date_to=close_date_to,
+            q=q,
+        )
+        items = []
+        for r in rows:
+            await self._enrich_deal(r, workspace_id)
+            items.append(DealOut.model_validate(r))
+        return DealListOut(items=items, next_cursor=next_cursor, total=total)
+
+    async def update(
+        self,
+        deal_id: uuid.UUID,
+        payload: DealUpdateIn,
+        *,
+        workspace_id: uuid.UUID,
+        if_match: datetime.datetime | None = None,
+        is_manager: bool = False,
+        caller_user_id: uuid.UUID | None = None,
+    ) -> Deal:
+        deal = await self._get_or_404(deal_id, workspace_id)
+
+        # HIGH-2: members may only mutate their own deals
+        if not is_manager and caller_user_id is not None and deal.owner_user_id != caller_user_id:
+            raise AppError(
+                "E_PERM_DENIED",
+                "You can only modify your own deals. "
+                "A manager or admin is required to modify deals owned by others.",
+                status_code=403,
+            )
+
+        # Check terminal-stage restriction for non-managers
+        await self._check_not_terminal_for_non_manager(deal, workspace_id, is_manager)
+
+        # Validate stage if being changed
+        updates = payload.model_dump(exclude_unset=True)
+        if "stage_id" in updates or "pipeline_id" in updates:
+            new_pipeline_id = updates.get("pipeline_id", deal.pipeline_id)
+            new_stage_id = updates.get("stage_id", deal.stage_id)
+            await self._validate_stage_in_pipeline(new_pipeline_id, new_stage_id, workspace_id)
+
+        if not updates:
+            await self._enrich_deal(deal, workspace_id)
+            return deal
+
+        if if_match is not None:
+            result = await self._repo.update_with_if_match(deal, if_match, **updates)
+            if result is None:
+                raise AppError(
+                    "E_CONFLICT",
+                    "Deal was modified by another request. Fetch the latest version and retry.",
+                    status_code=409,
+                    extra={"current_updated_at": deal.updated_at.isoformat()},
+                )
+            deal = result
+        else:
+            deal = await self._repo.update(deal, **updates)
+
+        await self._enrich_deal(deal, workspace_id)
+        return deal
+
+    async def delete(
+        self,
+        deal_id: uuid.UUID,
+        *,
+        workspace_id: uuid.UUID,
+        is_manager: bool = False,
+        caller_user_id: uuid.UUID | None = None,
+    ) -> None:
+        deal = await self._get_or_404(deal_id, workspace_id)
+
+        # HIGH-2: members may only delete their own deals
+        if not is_manager and caller_user_id is not None and deal.owner_user_id != caller_user_id:
+            raise AppError(
+                "E_PERM_DENIED",
+                "You can only delete your own deals. "
+                "A manager or admin is required to delete deals owned by others.",
+                status_code=403,
+            )
+
+        await self._repo.soft_delete(deal)
+
+    # ------------------------------------------------------------------
+    # Win / Lose
+    # ------------------------------------------------------------------
+
+    async def _check_not_terminal_for_non_manager(
+        self,
+        deal: Deal,
+        workspace_id: uuid.UUID,
+        is_manager: bool,
+    ) -> None:
+        """If deal is in a terminal stage, only managers can mutate it."""
+        if is_manager:
+            return
+        repo = self._pipeline_repo()
+        stage = await repo.get_stage(deal.stage_id, pipeline_id=deal.pipeline_id)
+        if stage is not None and stage.is_terminal:
+            raise AppError(
+                "E_DEAL_TERMINAL",
+                "This deal is in a terminal stage and is read-only. "
+                "A manager or admin is required to modify it.",
+                status_code=403,
+            )
+
+    async def _check_not_already_terminal(
+        self,
+        deal: Deal,
+        workspace_id: uuid.UUID,
+    ) -> None:
+        """Raise 409 if the deal is already in a terminal stage (win or lose idempotency guard)."""
+        repo = self._pipeline_repo()
+        stage = await repo.get_stage(deal.stage_id, pipeline_id=deal.pipeline_id)
+        if stage is not None and stage.is_terminal:
+            raise AppError(
+                "E_DEAL_ALREADY_TERMINAL",
+                "This deal is already in a terminal stage (won or lost) "
+                "and cannot be won/lost again.",
+                status_code=409,
+            )
+
+    async def _get_terminal_stage(
+        self,
+        pipeline_id: uuid.UUID,
+        workspace_id: uuid.UUID,
+        *,
+        win: bool,
+    ):
+        """Find the terminal stage for win=True/False; picks deterministically (lowest position)."""
+        from sqlalchemy import select as sa_select
+
+        from app.modules.pipeline.models import PipelineStage
+
+        result = await self._session.execute(
+            sa_select(PipelineStage)
+            .where(
+                PipelineStage.pipeline_id == pipeline_id,
+                PipelineStage.is_terminal.is_(True),
+                PipelineStage.win.is_(win),
+                PipelineStage.deleted_at.is_(None),
+            )
+            .order_by(PipelineStage.position.asc())
+            .limit(1)
+        )
+        return result.scalar_one_or_none()
+
+    async def win(
+        self,
+        deal_id: uuid.UUID,
+        payload: WinIn,
+        *,
+        workspace_id: uuid.UUID,
+        if_match: datetime.datetime | None = None,
+        is_manager: bool = False,
+        caller_user_id: uuid.UUID | None = None,
+    ) -> Deal:
+        deal = await self._get_or_404(deal_id, workspace_id)
+
+        # HIGH-2: members may only win their own deals
+        if not is_manager and caller_user_id is not None and deal.owner_user_id != caller_user_id:
+            raise AppError(
+                "E_PERM_DENIED",
+                "You can only modify your own deals. "
+                "A manager or admin is required to modify deals owned by others.",
+                status_code=403,
+            )
+
+        # HIGH-1a: reject if deal is already in a terminal stage
+        await self._check_not_terminal_for_non_manager(deal, workspace_id, is_manager)
+
+        # HIGH-1b: idempotency guard — reject if already won/lost
+        await self._check_not_already_terminal(deal, workspace_id)
+
+        terminal_stage = await self._get_terminal_stage(
+            deal.pipeline_id, workspace_id, win=True
+        )
+        if terminal_stage is None:
+            raise AppError(
+                "E_NO_TERMINAL_STAGE",
+                "No 'Closed Won' terminal stage found for this pipeline. "
+                "Please configure one at /settings/pipelines.",
+                status_code=422,
+            )
+
+        now = datetime.datetime.now(datetime.timezone.utc)
+        updates: dict = {
+            "stage_id": terminal_stage.id,
+            "closed_at": now,
+        }
+        if payload.close_reason is not None:
+            updates["close_reason"] = payload.close_reason
+
+        if if_match is not None:
+            result = await self._repo.update_with_if_match(deal, if_match, **updates)
+            if result is None:
+                raise AppError(
+                    "E_CONFLICT",
+                    "Deal was modified by another request. Fetch the latest version and retry.",
+                    status_code=409,
+                    extra={"current_updated_at": deal.updated_at.isoformat()},
+                )
+            deal = result
+        else:
+            deal = await self._repo.update(deal, **updates)
+
+        await self._enrich_deal(deal, workspace_id)
+        return deal
+
+    async def lose(
+        self,
+        deal_id: uuid.UUID,
+        payload: LoseIn,
+        *,
+        workspace_id: uuid.UUID,
+        if_match: datetime.datetime | None = None,
+        is_manager: bool = False,
+        caller_user_id: uuid.UUID | None = None,
+    ) -> Deal:
+        deal = await self._get_or_404(deal_id, workspace_id)
+
+        # HIGH-2: members may only lose their own deals
+        if not is_manager and caller_user_id is not None and deal.owner_user_id != caller_user_id:
+            raise AppError(
+                "E_PERM_DENIED",
+                "You can only modify your own deals. "
+                "A manager or admin is required to modify deals owned by others.",
+                status_code=403,
+            )
+
+        # HIGH-1a: reject if deal is already in a terminal stage
+        await self._check_not_terminal_for_non_manager(deal, workspace_id, is_manager)
+
+        # HIGH-1b: idempotency guard — reject if already won/lost
+        await self._check_not_already_terminal(deal, workspace_id)
+
+        terminal_stage = await self._get_terminal_stage(
+            deal.pipeline_id, workspace_id, win=False
+        )
+        if terminal_stage is None:
+            raise AppError(
+                "E_NO_TERMINAL_STAGE",
+                "No 'Closed Lost' terminal stage found for this pipeline. "
+                "Please configure one at /settings/pipelines.",
+                status_code=422,
+            )
+
+        now = datetime.datetime.now(datetime.timezone.utc)
+        updates: dict = {
+            "stage_id": terminal_stage.id,
+            "closed_at": now,
+            "close_reason": payload.close_reason,
+        }
+
+        if if_match is not None:
+            result = await self._repo.update_with_if_match(deal, if_match, **updates)
+            if result is None:
+                raise AppError(
+                    "E_CONFLICT",
+                    "Deal was modified by another request. Fetch the latest version and retry.",
+                    status_code=409,
+                    extra={"current_updated_at": deal.updated_at.isoformat()},
+                )
+            deal = result
+        else:
+            deal = await self._repo.update(deal, **updates)
+
+        await self._enrich_deal(deal, workspace_id)
+        return deal
+
+    # ------------------------------------------------------------------
+    # Board
+    # ------------------------------------------------------------------
+
+    async def board(
+        self,
+        *,
+        workspace_id: uuid.UUID,
+        pipeline_id: uuid.UUID | None = None,
+    ) -> BoardOut:
+        repo = self._pipeline_repo()
+
+        if pipeline_id is not None:
+            pipeline = await repo.get(pipeline_id, workspace_id=workspace_id)
+            if pipeline is None:
+                raise AppError("E_NOT_FOUND", "Pipeline not found", status_code=404)
+        else:
+            # Default to workspace default deal pipeline
+            pipelines = await repo.list(workspace_id=workspace_id, kind="deal")
+            default_pipeline = next(
+                (p for p in pipelines if p.is_default), pipelines[0] if pipelines else None
+            )
+            if default_pipeline is None:
+                raise AppError(
+                    "E_NOT_FOUND",
+                    "No deal pipeline found for this workspace. "
+                    "Please configure one at /settings/pipelines.",
+                    status_code=404,
+                )
+            pipeline = default_pipeline
+
+        # stages are already loaded via selectinload in PipelineRepository.get
+        stages = sorted(
+            [s for s in pipeline.stages if s.deleted_at is None],
+            key=lambda s: s.position,
+        )
+
+        board_stages: list[BoardStageOut] = []
+        for stage in stages:
+            deals, stage_next_cursor = await self._repo.board_deals_for_pipeline(
+                workspace_id=workspace_id,
+                pipeline_id=pipeline.id,
+                stage_id=stage.id,
+                limit=50,
+            )
+            deal_outs: list[DealOut] = []
+            for d in deals:
+                await self._enrich_deal(d, workspace_id)
+                deal_outs.append(DealOut.model_validate(d))
+            board_stages.append(
+                BoardStageOut(
+                    id=stage.id,
+                    name=stage.name,
+                    color=stage.color,
+                    deals=deal_outs,
+                    next_cursor=stage_next_cursor,
+                )
+            )
+        return BoardOut(stages=board_stages)
+
+    # ------------------------------------------------------------------
+    # Account rollup (called by account module — EPIC-05 integration)
+    # ------------------------------------------------------------------
+
+    async def rollup_by_account_ids(
+        self,
+        account_ids: list[uuid.UUID],
+        *,
+        workspace_id: uuid.UUID,
+    ) -> dict[uuid.UUID, tuple[int, int]]:
+        """Return {account_id: (open_deals_count, sum_amount_cents)}."""
+        return await self._repo.rollup_by_account_ids(account_ids, workspace_id=workspace_id)
