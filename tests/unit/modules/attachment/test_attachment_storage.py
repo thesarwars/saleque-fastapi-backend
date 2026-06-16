@@ -93,32 +93,90 @@ def test_local_key_contains_workspace_id(tmp_storage: LocalStorage) -> None:
 
 
 # ---------------------------------------------------------------------------
-# S3Storage stub
+# S3Storage (boto3 client mocked — no live S3/LocalStack needed)
 # ---------------------------------------------------------------------------
 
 
-def test_s3_save_raises_not_implemented() -> None:
-    s3 = S3Storage()
-    with pytest.raises(NotImplementedError, match="S3 backend not configured yet"):
-        s3.save("ws", "file.pdf", b"data", "application/pdf")
+def _make_s3(monkeypatch):
+    """Build an S3Storage with its boto3 client replaced by a MagicMock."""
+    from unittest.mock import MagicMock
+
+    client = MagicMock()
+    monkeypatch.setattr(
+        S3Storage, "_build_client", staticmethod(lambda *a, **k: client)
+    )
+    s3 = S3Storage(
+        bucket="b",
+        region="us-east-1",
+        endpoint_url="http://localstack:4566",
+        access_key="test",
+        secret_key="test",
+    )
+    return s3, client
 
 
-def test_s3_open_raises_not_implemented() -> None:
-    s3 = S3Storage()
-    with pytest.raises(NotImplementedError):
-        s3.open("some/key")
+def test_s3_save_puts_object_and_returns_scoped_key(monkeypatch) -> None:
+    s3, client = _make_s3(monkeypatch)
+    key = s3.save("ws1", "my file.pdf", b"data", "application/pdf")
+    assert key.startswith("ws1/")
+    assert key.endswith("my_file.pdf")
+    client.put_object.assert_called_once()
+    kwargs = client.put_object.call_args.kwargs
+    assert kwargs["Bucket"] == "b"
+    assert kwargs["Key"] == key
+    assert kwargs["Body"] == b"data"
+    assert kwargs["ContentType"] == "application/pdf"
 
 
-def test_s3_delete_raises_not_implemented() -> None:
-    s3 = S3Storage()
-    with pytest.raises(NotImplementedError):
-        s3.delete("some/key")
+def test_s3_open_returns_bytes(monkeypatch) -> None:
+    from io import BytesIO
+
+    s3, client = _make_s3(monkeypatch)
+    client.get_object.return_value = {"Body": BytesIO(b"hello")}
+    assert s3.open("ws1/k") == b"hello"
+    client.get_object.assert_called_once_with(Bucket="b", Key="ws1/k")
 
 
-def test_s3_exists_raises_not_implemented() -> None:
-    s3 = S3Storage()
-    with pytest.raises(NotImplementedError):
-        s3.exists("some/key")
+def test_s3_open_missing_raises_filenotfound(monkeypatch) -> None:
+    from botocore.exceptions import ClientError
+
+    s3, client = _make_s3(monkeypatch)
+    client.get_object.side_effect = ClientError(
+        {"Error": {"Code": "NoSuchKey"}}, "GetObject"
+    )
+    with pytest.raises(FileNotFoundError):
+        s3.open("ws1/missing")
+
+
+def test_s3_delete_calls_delete_object(monkeypatch) -> None:
+    s3, client = _make_s3(monkeypatch)
+    s3.delete("ws1/k")
+    client.delete_object.assert_called_once_with(Bucket="b", Key="ws1/k")
+
+
+def test_s3_public_url_presigns(monkeypatch) -> None:
+    s3, client = _make_s3(monkeypatch)
+    client.generate_presigned_url.return_value = "http://localhost:4566/b/ws1/k?sig=x"
+    url = s3.public_url("ws1/k")
+    assert url == "http://localhost:4566/b/ws1/k?sig=x"
+    args = client.generate_presigned_url.call_args
+    assert args.args[0] == "get_object"
+    assert args.kwargs["Params"] == {"Bucket": "b", "Key": "ws1/k"}
+
+
+def test_local_public_url_is_none(tmp_path) -> None:
+    assert LocalStorage(str(tmp_path)).public_url("ws/k") is None
+
+
+def test_s3_exists_true_and_false(monkeypatch) -> None:
+    from botocore.exceptions import ClientError
+
+    s3, client = _make_s3(monkeypatch)
+    assert s3.exists("ws1/k") is True
+    client.head_object.side_effect = ClientError(
+        {"Error": {"Code": "404"}}, "HeadObject"
+    )
+    assert s3.exists("ws1/missing") is False
 
 
 # ---------------------------------------------------------------------------
@@ -138,8 +196,27 @@ def test_get_storage_returns_local_by_default(monkeypatch) -> None:
 
 
 def test_get_storage_returns_s3_when_configured(monkeypatch) -> None:
-    """'s3' backend — returns an S3Storage instance."""
-    fake_settings = type("S", (), {"storage_backend": "s3"})()
+    """'s3' backend — returns an S3Storage instance (client build mocked)."""
+    from unittest.mock import MagicMock
+
+    monkeypatch.setattr(
+        S3Storage, "_build_client", staticmethod(lambda *a, **k: MagicMock())
+    )
+    fake_settings = type(
+        "S",
+        (),
+        {
+            "storage_backend": "s3",
+            "s3_bucket": "saleque-attachments",
+            "s3_region": "us-east-1",
+            "s3_endpoint_url": "http://localstack:4566",
+            "s3_public_endpoint_url": "http://localhost:4566",
+            "s3_presign_expiry_seconds": 3600,
+            "aws_access_key_id": "test",
+            "aws_secret_access_key": "test",
+            "s3_use_path_style": True,
+        },
+    )()
     monkeypatch.setattr(
         "app.modules.attachment.storage.get_settings",
         lambda: fake_settings,

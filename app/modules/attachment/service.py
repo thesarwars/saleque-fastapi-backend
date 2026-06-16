@@ -29,9 +29,11 @@ def _download_url(attachment_id: uuid.UUID) -> str:
     return f"/api/internal/attachments/{attachment_id}/download"
 
 
-def _to_out(att: Attachment) -> AttachmentOut:
+def _to_out(att: Attachment, storage: StorageService) -> AttachmentOut:
     out = AttachmentOut.model_validate(att)
-    out.url = _download_url(att.id)
+    # Prefer a direct (presigned) object URL from the storage backend; fall back
+    # to the API download route when the backend has no public URL (local FS).
+    out.url = storage.public_url(att.storage_key) or _download_url(att.id)
     return out
 
 
@@ -113,7 +115,7 @@ class AttachmentService:
             storage_backend=self._settings.storage_backend,
             source="user_upload",
         )
-        return _to_out(att)
+        return _to_out(att, self._storage)
 
     # ------------------------------------------------------------------
     # Attach
@@ -151,7 +153,7 @@ class AttachmentService:
             if att.is_temporary:
                 att = await self._repo.mark_permanent(att, attached_at=now)
 
-            att_out = _to_out(att)
+            att_out = _to_out(att, self._storage)
             link_out = AttachmentLinkOut.model_validate(link)
             link_out.attachment = att_out
             links.append(link_out)
@@ -186,7 +188,7 @@ class AttachmentService:
         )
         rows, next_cursor = await self._repo.list(cursor=cursor, limit=limit, **filters)
         total = await self._repo.count(**filters)
-        items = [_to_out(r) for r in rows]
+        items = [_to_out(r, self._storage) for r in rows]
         return AttachListOut(items=items, next_cursor=next_cursor, total=total)
 
     # ------------------------------------------------------------------

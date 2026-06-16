@@ -130,6 +130,25 @@ class Settings(BaseSettings):
         alias="ATTACHMENT_ALLOWED_MIME",
     )
 
+    # S3 / object storage (used when storage_backend == "s3"; LocalStack-compatible).
+    # Defaults are LocalStack-friendly: dummy creds + path-style addressing.
+    s3_bucket: str = Field(default="saleque-attachments", alias="S3_BUCKET")
+    s3_region: str = Field(default="us-east-1", alias="AWS_DEFAULT_REGION")
+    # Set to e.g. http://localstack:4566 for LocalStack; leave None for real AWS.
+    s3_endpoint_url: str | None = Field(default=None, alias="S3_ENDPOINT_URL")
+    # Endpoint the BROWSER uses for presigned URLs. For LocalStack this is the
+    # host-published address (http://localhost:4566) — NOT the in-container
+    # `localstack:4566`. Leave None for real AWS (uses the default public host).
+    s3_public_endpoint_url: str | None = Field(
+        default=None, alias="S3_PUBLIC_ENDPOINT_URL"
+    )
+    s3_presign_expiry_seconds: int = Field(
+        default=3600, alias="S3_PRESIGN_EXPIRY_SECONDS"
+    )
+    s3_use_path_style: bool = Field(default=True, alias="S3_USE_PATH_STYLE")
+    aws_access_key_id: str = Field(default="test", alias="AWS_ACCESS_KEY_ID")
+    aws_secret_access_key: str = Field(default="test", alias="AWS_SECRET_ACCESS_KEY")
+
 
 @lru_cache
 def get_settings() -> Settings:

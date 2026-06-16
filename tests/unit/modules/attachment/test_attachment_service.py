@@ -82,6 +82,10 @@ class _MockStorage:
     def exists(self, storage_key) -> bool:
         return storage_key in self._store
 
+    def public_url(self, storage_key) -> str | None:
+        # Local-like stub — no direct public URL; service falls back to API route.
+        return None
+
 
 def _wire(svc: AttachmentService, ws_id=None) -> None:
     """Replace service internals with AsyncMock doubles."""
