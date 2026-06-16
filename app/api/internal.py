@@ -10,6 +10,7 @@ from app.modules.lead.api.internal import router as lead_router
 from app.modules.organization.api.internal import router as member_router
 from app.modules.pipeline.api.internal import router as pipeline_router
 from app.modules.tag.api.internal import record_tag_router, tag_router
+from app.modules.task.api.internal import router as task_router
 from app.modules.workspace.api.internal import router as workspace_router
 
 router = APIRouter()
@@ -27,3 +28,4 @@ router.include_router(pipeline_router)
 router.include_router(account_router)
 router.include_router(activity_router)
 router.include_router(deal_router)
+router.include_router(task_router)
