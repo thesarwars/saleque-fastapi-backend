@@ -81,6 +81,38 @@ class TaskService:
                 status_code=422,
             )
 
+    async def _validate_parent_exists(
+        self,
+        parent_kind: str | None,
+        parent_id: uuid.UUID | None,
+        workspace_id: uuid.UUID,
+    ) -> None:
+        """Light existence + workspace check for the polymorphic parent.
+
+        Only runs when BOTH parent_kind and parent_id are provided. Uses each
+        module's own repository .get() method — no cross-module joins needed.
+        """
+        if parent_kind is None or parent_id is None:
+            return
+
+        record = None
+        if parent_kind == "lead":
+            from app.modules.lead.repository import LeadRepository
+            record = await LeadRepository(self._session).get(parent_id, workspace_id=workspace_id)
+        elif parent_kind == "account":
+            from app.modules.account.repository import AccountRepository
+            record = await AccountRepository(self._session).get(parent_id, workspace_id=workspace_id)
+        elif parent_kind == "deal":
+            from app.modules.deal.repository import DealRepository
+            record = await DealRepository(self._session).get(parent_id, workspace_id=workspace_id)
+
+        if record is None:
+            raise AppError(
+                "E_INVALID_PARENT",
+                f"No {parent_kind} with id={parent_id} exists in this workspace.",
+                status_code=422,
+            )
+
     async def _enrich_task(self, task: Task, workspace_id: uuid.UUID) -> None:
         tags = await self._tag_repo.get_for_record(
             workspace_id=workspace_id, record_kind="task", record_id=task.id
@@ -155,6 +187,7 @@ class TaskService:
     ) -> Task:
         self._validate_priority(payload.priority)
         self._validate_parent_kind(payload.parent_kind)
+        await self._validate_parent_exists(payload.parent_kind, payload.parent_id, workspace_id)
         await self._validate_stage_in_pipeline(
             payload.pipeline_id, payload.stage_id, workspace_id
         )
@@ -273,6 +306,11 @@ class TaskService:
             self._validate_priority(updates["priority"])
         if "parent_kind" in updates:
             self._validate_parent_kind(updates["parent_kind"])
+        if "parent_kind" in updates or "parent_id" in updates:
+            # Resolve effective values: the update may change one or both fields.
+            effective_kind = updates.get("parent_kind", task.parent_kind)
+            effective_id = updates.get("parent_id", task.parent_id)
+            await self._validate_parent_exists(effective_kind, effective_id, workspace_id)
         if "stage_id" in updates or "pipeline_id" in updates:
             new_pipeline_id = updates.get("pipeline_id", task.pipeline_id)
             new_stage_id = updates.get("stage_id", task.stage_id)

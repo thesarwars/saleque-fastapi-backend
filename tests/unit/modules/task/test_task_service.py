@@ -389,6 +389,107 @@ class TestMeToday:
 
 
 # ---------------------------------------------------------------------------
+# Gap 2 — parent_id existence validation
+# ---------------------------------------------------------------------------
+
+
+class TestParentExists:
+    """Service raises E_INVALID_PARENT (422) when parent_id doesn't exist."""
+
+    @pytest.mark.asyncio
+    async def test_create_with_unknown_parent_id_422(self, mock_session) -> None:
+        from unittest.mock import patch as _patch
+
+        ws_id, owner_id, pipeline_id, stage_id = _ids(4)
+        parent_id = uuid.uuid4()
+        svc = TaskService(mock_session)
+        _wire(svc)
+
+        # Wire the pipeline validation to pass.
+        stage = _stage(pipeline_id=pipeline_id, stage_id=stage_id)
+        pipeline = MagicMock(id=pipeline_id, stages=[stage], deleted_at=None)
+        prepo = MagicMock()
+        prepo.get = AsyncMock(return_value=pipeline)
+        prepo.get_stage = AsyncMock(return_value=stage)
+        svc._pipeline_repo = lambda: prepo
+
+        # Patch LeadRepository so .get() returns None (lead not found in workspace).
+        with _patch("app.modules.lead.repository.LeadRepository") as MockLeadRepo:
+            MockLeadRepo.return_value.get = AsyncMock(return_value=None)
+            with pytest.raises(AppError) as ei:
+                await svc.create(
+                    TaskCreateIn(
+                        pipeline_id=pipeline_id,
+                        stage_id=stage_id,
+                        name="T",
+                        parent_kind="lead",
+                        parent_id=parent_id,
+                    ),
+                    organization_id=uuid.uuid4(),
+                    workspace_id=ws_id,
+                    owner_user_id=owner_id,
+                )
+        assert ei.value.status_code == 422
+        assert ei.value.code == "E_INVALID_PARENT"
+
+    @pytest.mark.asyncio
+    async def test_create_with_only_parent_kind_no_id_does_not_validate(self, mock_session) -> None:
+        """parent_kind alone (no parent_id) must NOT trigger the existence check."""
+        ws_id, owner_id, pipeline_id, stage_id = _ids(4)
+        svc = TaskService(mock_session)
+        _wire(svc)
+        stage = _stage(pipeline_id=pipeline_id, stage_id=stage_id)
+        pipeline = MagicMock(id=pipeline_id, stages=[stage], deleted_at=None)
+        prepo = MagicMock()
+        prepo.get = AsyncMock(return_value=pipeline)
+        prepo.get_stage = AsyncMock(return_value=stage)
+        svc._pipeline_repo = lambda: prepo
+        created = _make_task(ws_id=ws_id, owner_id=owner_id, pipeline_id=pipeline_id, stage_id=stage_id)
+        svc._repo.create = AsyncMock(return_value=created)
+
+        # Should not raise; _validate_parent_exists short-circuits when parent_id is None.
+        out = await svc.create(
+            TaskCreateIn(
+                pipeline_id=pipeline_id,
+                stage_id=stage_id,
+                name="T",
+                parent_kind="deal",
+                parent_id=None,
+            ),
+            organization_id=uuid.uuid4(),
+            workspace_id=ws_id,
+            owner_user_id=owner_id,
+        )
+        assert out is created
+
+    @pytest.mark.asyncio
+    async def test_update_with_unknown_parent_id_422(self, mock_session) -> None:
+        ws_id, owner_id, pipeline_id, stage_id = _ids(4)
+        parent_id = uuid.uuid4()
+        svc = TaskService(mock_session)
+        _wire(svc)
+        task = _make_task(ws_id=ws_id, owner_id=owner_id, pipeline_id=pipeline_id, stage_id=stage_id)
+        svc._repo.get = AsyncMock(return_value=task)
+        # Non-terminal stage so we pass the terminal guard.
+        prepo = MagicMock()
+        prepo.get_stage = AsyncMock(return_value=_stage(pipeline_id=pipeline_id, stage_id=stage_id, is_terminal=False))
+        svc._pipeline_repo = lambda: prepo
+
+        from unittest.mock import patch as _patch
+        with _patch("app.modules.deal.repository.DealRepository") as MockDealRepo:
+            MockDealRepo.return_value.get = AsyncMock(return_value=None)
+            with pytest.raises(AppError) as ei:
+                await svc.update(
+                    task.id,
+                    TaskUpdateIn(parent_kind="deal", parent_id=parent_id),
+                    workspace_id=ws_id,
+                    is_manager=True,
+                )
+        assert ei.value.status_code == 422
+        assert ei.value.code == "E_INVALID_PARENT"
+
+
+# ---------------------------------------------------------------------------
 # update permission guard
 # ---------------------------------------------------------------------------
 
