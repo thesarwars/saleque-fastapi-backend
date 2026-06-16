@@ -319,6 +319,56 @@ class TestTimer:
 
 
 # ---------------------------------------------------------------------------
+# get — running-timer rehydration (page-refresh fix)
+# ---------------------------------------------------------------------------
+
+
+class TestGetRehydratesRunningTimer:
+    @pytest.mark.asyncio
+    async def test_get_includes_running_timer_started_at(self, mock_session) -> None:
+        ws_id, owner_id, pipeline_id, stage_id, user_id = _ids(5)
+        svc = TaskService(mock_session)
+        _wire(svc)
+        task = _make_task(ws_id=ws_id, owner_id=owner_id, pipeline_id=pipeline_id, stage_id=stage_id)
+        svc._repo.get = AsyncMock(return_value=task)
+        started = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=14)
+        svc._te_repo.get_running_started_at = AsyncMock(return_value=started)
+
+        out = await svc.get(task.id, workspace_id=ws_id, user_id=user_id)
+
+        assert out.running_timer_started_at == started
+        svc._te_repo.get_running_started_at.assert_awaited_once_with(task.id, user_id=user_id)
+
+    @pytest.mark.asyncio
+    async def test_get_none_when_no_running_timer(self, mock_session) -> None:
+        ws_id, owner_id, pipeline_id, stage_id, user_id = _ids(5)
+        svc = TaskService(mock_session)
+        _wire(svc)
+        task = _make_task(ws_id=ws_id, owner_id=owner_id, pipeline_id=pipeline_id, stage_id=stage_id)
+        svc._repo.get = AsyncMock(return_value=task)
+        svc._te_repo.get_running_started_at = AsyncMock(return_value=None)
+
+        out = await svc.get(task.id, workspace_id=ws_id, user_id=user_id)
+
+        assert out.running_timer_started_at is None
+
+    @pytest.mark.asyncio
+    async def test_get_without_user_id_skips_timer_lookup(self, mock_session) -> None:
+        ws_id, owner_id, pipeline_id, stage_id = _ids(4)
+        svc = TaskService(mock_session)
+        _wire(svc)
+        task = _make_task(ws_id=ws_id, owner_id=owner_id, pipeline_id=pipeline_id, stage_id=stage_id)
+        svc._repo.get = AsyncMock(return_value=task)
+        svc._te_repo.get_running_started_at = AsyncMock()
+
+        out = await svc.get(task.id, workspace_id=ws_id)
+
+        # Not enriched on the model double; TaskOut defaults the field to None.
+        assert getattr(out, "running_timer_started_at", None) is None
+        svc._te_repo.get_running_started_at.assert_not_awaited()
+
+
+# ---------------------------------------------------------------------------
 # me_today
 # ---------------------------------------------------------------------------
 

@@ -170,9 +170,19 @@ class TaskService:
         await self._enrich_task(task, workspace_id)
         return task
 
-    async def get(self, task_id: uuid.UUID, *, workspace_id: uuid.UUID) -> Task:
+    async def get(
+        self,
+        task_id: uuid.UUID,
+        *,
+        workspace_id: uuid.UUID,
+        user_id: uuid.UUID | None = None,
+    ) -> Task:
         task = await self._get_or_404(task_id, workspace_id)
         await self._enrich_task(task, workspace_id)
+        if user_id is not None:
+            task.__dict__["running_timer_started_at"] = (
+                await self._te_repo.get_running_started_at(task_id, user_id=user_id)
+            )
         return task
 
     async def list(

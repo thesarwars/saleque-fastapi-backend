@@ -64,6 +64,10 @@ class TaskOut(BaseModel):
     recurring_rule: Optional[str] = None
     created_at: datetime.datetime
     updated_at: datetime.datetime
+    # Enriched in service. started_at of the caller's currently-running timer on
+    # this task (None when no timer is running). Lets the client rehydrate a live
+    # timer after a page refresh.
+    running_timer_started_at: Optional[datetime.datetime] = None
     # Stored only — enriched in service.
     tags: list[Any] = []
 

@@ -187,7 +187,11 @@ async def get_task(
     session: Annotated[AsyncSession, Depends(get_db)],
 ) -> TaskOut:
     svc = TaskService(session)
-    task = await svc.get(task_id, workspace_id=uuid.UUID(claims.workspace_id))
+    task = await svc.get(
+        task_id,
+        workspace_id=uuid.UUID(claims.workspace_id),
+        user_id=user.id,
+    )
     return TaskOut.model_validate(task)
 
 

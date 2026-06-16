@@ -350,6 +350,26 @@ class TaskTimeEntryRepository:
         result = await self._session.execute(stmt)
         return result.scalar_one_or_none()
 
+    async def get_running_started_at(
+        self, task_id: uuid.UUID, *, user_id: uuid.UUID
+    ) -> datetime.datetime | None:
+        """started_at of the user's running entry on this task; None if none.
+
+        Read-only (no row lock) — safe to call from GET endpoints. Use
+        get_running_for_task when you intend to mutate the entry.
+        """
+        result = await self._session.execute(
+            select(TaskTimeEntry.started_at)
+            .where(
+                TaskTimeEntry.task_id == task_id,
+                TaskTimeEntry.user_id == user_id,
+                TaskTimeEntry.ended_at.is_(None),
+            )
+            .order_by(TaskTimeEntry.started_at.desc())
+            .limit(1)
+        )
+        return result.scalar_one_or_none()
+
     async def create_entry(
         self,
         *,
