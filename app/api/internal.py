@@ -2,6 +2,7 @@ from fastapi import APIRouter
 
 from app.modules.account.api.internal import router as account_router
 from app.modules.activity.api.internal import router as activity_router
+from app.modules.attachment.api.internal import router as attachment_router
 from app.modules.auth.api.internal import router as auth_router
 from app.modules.custom_field.api.internal import cf_router, cf_value_router
 from app.modules.deal.api.internal import router as deal_router
@@ -29,3 +30,4 @@ router.include_router(account_router)
 router.include_router(activity_router)
 router.include_router(deal_router)
 router.include_router(task_router)
+router.include_router(attachment_router)

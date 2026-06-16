@@ -92,6 +92,44 @@ class Settings(BaseSettings):
     cookie_secure: bool = Field(default=False, alias="COOKIE_SECURE")
     webhook_secret: str = Field(default="dev-webhook-secret", alias="WEBHOOK_SECRET")
 
+    # Attachment storage
+    storage_backend: str = Field(default="local", alias="STORAGE_BACKEND")
+    attachment_storage_dir: str = Field(
+        default="/tmp/saleque_attachments", alias="ATTACHMENT_STORAGE_DIR"
+    )
+    attachment_max_bytes: int = Field(
+        default=25 * 1024 * 1024, alias="ATTACHMENT_MAX_BYTES"
+    )
+    attachment_orphan_ttl_hours: int = Field(
+        default=24, alias="ATTACHMENT_ORPHAN_TTL_HOURS"
+    )
+    attachment_allowed_mime: list[str] = Field(
+        default=[
+            "image/jpeg",
+            "image/png",
+            "image/gif",
+            "image/webp",
+            "image/svg+xml",
+            "application/pdf",
+            "application/msword",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "application/vnd.ms-excel",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            "application/vnd.ms-powerpoint",
+            "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+            "text/plain",
+            "text/csv",
+            "text/markdown",
+            "application/zip",
+            "application/x-zip-compressed",
+            "video/mp4",
+            "video/quicktime",
+            "audio/mpeg",
+            "audio/wav",
+        ],
+        alias="ATTACHMENT_ALLOWED_MIME",
+    )
+
 
 @lru_cache
 def get_settings() -> Settings:

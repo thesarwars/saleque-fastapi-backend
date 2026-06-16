@@ -2,6 +2,7 @@
 
 from app.modules.account.models import Account
 from app.modules.activity.models import Activity
+from app.modules.attachment.models import Attachment, AttachmentLink
 from app.modules.audit_log.models import AuditLog
 from app.modules.auth.models import OAuthAccount, User, UserSession
 from app.modules.custom_field.models import CustomField, CustomFieldValue
@@ -16,6 +17,8 @@ from app.modules.task.models import Task, TaskTimeEntry
 __all__ = [
     "Account",
     "Activity",
+    "Attachment",
+    "AttachmentLink",
     "AuditLog",
     "CustomField",
     "CustomFieldValue",
