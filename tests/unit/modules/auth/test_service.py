@@ -31,7 +31,7 @@ def auth_service(mock_session: AsyncMock, mock_redis: AsyncMock) -> AuthService:
 
 @pytest.mark.asyncio
 async def test_signup_rejects_duplicate_email(auth_service: AuthService) -> None:
-    auth_service.users.get_by_email = AsyncMock(return_value=User(email="taken@example.com"))
+    auth_service.users.get_by_email_any = AsyncMock(return_value=User(email="taken@example.com"))
     payload = SignupIn(email="taken@example.com", password="password123", full_name="Test User")
 
     with pytest.raises(AppError) as exc_info:
@@ -43,7 +43,7 @@ async def test_signup_rejects_duplicate_email(auth_service: AuthService) -> None
 
 @pytest.mark.asyncio
 async def test_signup_rejects_invalid_phone(auth_service: AuthService) -> None:
-    auth_service.users.get_by_email = AsyncMock(return_value=None)
+    auth_service.users.get_by_email_any = AsyncMock(return_value=None)
     payload = SignupIn(
         email="new@example.com",
         password="password123",
@@ -60,7 +60,7 @@ async def test_signup_rejects_invalid_phone(auth_service: AuthService) -> None:
 
 @pytest.mark.asyncio
 async def test_signup_success(auth_service: AuthService, mock_redis: AsyncMock) -> None:
-    auth_service.users.get_by_email = AsyncMock(return_value=None)
+    auth_service.users.get_by_email_any = AsyncMock(return_value=None)
 
     async def _create_user(u: User) -> User:
         u.id = uuid.uuid4()

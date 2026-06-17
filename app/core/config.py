@@ -90,7 +90,12 @@ class Settings(BaseSettings):
     frontend_url: str = Field(default="http://localhost:3000", alias="FRONTEND_URL")
 
     cookie_secure: bool = Field(default=False, alias="COOKIE_SECURE")
+    webhook_secret: str = Field(default="dev-webhook-secret", alias="WEBHOOK_SECRET")
 
+    # Task timer watchdog — auto-stop timers running longer than this threshold.
+    timer_watchdog_max_hours: int = Field(
+        default=12, alias="TIMER_WATCHDOG_MAX_HOURS"
+    )
 
 @lru_cache
 def get_settings() -> Settings:

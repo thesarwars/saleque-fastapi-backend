@@ -8,6 +8,10 @@ from pydantic import BaseModel, Field
 
 class WorkspaceCreateIn(BaseModel):
     name: str = Field(min_length=1, max_length=255)
+    timezone: str | None = None
+    currency: str | None = None
+    locale: str | None = None
+    date_format: str | None = None
 
 
 class WorkspaceUpdateIn(BaseModel):
@@ -30,6 +34,10 @@ class WorkspaceOut(BaseModel):
     date_format: str
 
     model_config = {"from_attributes": True}
+
+
+class OrganizationCreateIn(BaseModel):
+    name: str = Field(..., min_length=1, max_length=255)
 
 
 class OrgWithWorkspacesOut(BaseModel):

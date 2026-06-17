@@ -28,6 +28,7 @@ class InviteOut(BaseModel):
 
 class InvitePreviewOut(BaseModel):
     id: uuid.UUID
+    email: str
     org_name: str
     workspace_name: str | None
     inviter_name: str

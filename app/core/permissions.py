@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Annotated
+
 from fastapi import Depends
 
 from app.core.dependencies import get_access_claims
@@ -51,6 +53,10 @@ PERMISSIONS: frozenset[str] = frozenset(
         "read:attachment:workspace",
         "create:attachment",
         "delete:attachment:own",
+        # Tags
+        "read:tag:workspace",
+        "create:tag:workspace",
+        "delete:tag:workspace",
         # Pipeline / CRM config
         "manage:pipeline:workspace",
         "manage:pipeline:org",
@@ -108,6 +114,9 @@ ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
             "manage:pipeline:workspace",
             "manage:custom_field:workspace",
             "manage:tag:workspace",
+            "read:tag:workspace",
+            "create:tag:workspace",
+            "delete:tag:workspace",
             "manage:campaign:workspace",
             "manage:ai:workspace",
             "manage:report:workspace",
@@ -149,6 +158,9 @@ ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
             "manage:report:workspace",
             "manage:custom_field:workspace",
             "manage:tag:workspace",
+            "read:tag:workspace",
+            "create:tag:workspace",
+            "delete:tag:workspace",
             "read:lead:workspace",
             "create:lead",
             "update:lead:workspace",
@@ -180,6 +192,8 @@ ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
     "member": frozenset(
         {
             "read:workspace:org",
+            "read:tag:workspace",
+            "create:tag:workspace",
             "read:lead:workspace",
             "create:lead",
             "update:lead:own",
@@ -210,6 +224,7 @@ ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
     "viewer": frozenset(
         {
             "read:workspace:org",
+            "read:tag:workspace",
             "read:lead:workspace",
             "read:account:workspace",
             "read:deal:workspace",
@@ -275,7 +290,9 @@ def require(perm: str) -> Depends:
             "Add it to PERMISSIONS in app/core/permissions.py first."
         )
 
-    async def _check(claims: AccessClaims = Depends(get_access_claims)) -> None:
+    async def _check(
+        claims: Annotated[AccessClaims, Depends(get_access_claims)],
+    ) -> None:
         if not has_permission(claims.roles, perm):
             raise AppError(
                 "E_PERM_DENIED",

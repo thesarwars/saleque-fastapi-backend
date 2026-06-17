@@ -1,0 +1,363 @@
+from __future__ import annotations
+
+import datetime
+import uuid
+from typing import Annotated, Optional
+
+from fastapi import APIRouter, Depends, Header, Query, status
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.dependencies import get_access_claims, get_current_user, get_db
+from app.core.exceptions import AppError
+from app.core.permissions import has_permission, require
+from app.core.security import AccessClaims
+from app.modules.audit_log.service import AuditLogService
+from app.modules.auth.models import User
+from app.modules.task.events import (
+    TASK_ASSIGNED,
+    TASK_COMPLETED,
+    TASK_CREATED,
+    TASK_DELETED,
+    TASK_STAGE_CHANGED,
+    TASK_TIMER_STARTED,
+    TASK_TIMER_STOPPED,
+    TASK_UPDATED,
+)
+from app.modules.task.schemas import (
+    BoardOut,
+    TaskCreateIn,
+    TaskListOut,
+    TaskOut,
+    TaskUpdateIn,
+    TimerStartOut,
+    TimerStopOut,
+)
+from app.modules.task.service import TaskService
+
+router = APIRouter(prefix="/tasks", tags=["tasks"])
+
+
+async def _audit(
+    session: AsyncSession,
+    claims: AccessClaims,
+    user: User,
+    action: str,
+    task_id: uuid.UUID | str,
+    metadata: dict | None = None,
+) -> None:
+    await AuditLogService(session).record(
+        action=action,
+        organization_id=uuid.UUID(claims.org_id),
+        user_id=user.id,
+        resource_type="task",
+        resource_id=str(task_id),
+        metadata=metadata,
+    )
+
+
+def _parse_if_match(if_match: str | None) -> datetime.datetime | None:
+    if if_match is None:
+        return None
+    try:
+        return datetime.datetime.fromisoformat(if_match)
+    except (ValueError, TypeError) as exc:
+        raise AppError(
+            "E_INVALID_IF_MATCH",
+            "If-Match header must be a valid ISO 8601 datetime string",
+            status_code=400,
+        ) from exc
+
+
+def _is_manager(claims: AccessClaims) -> bool:
+    return has_permission(claims.roles, "update:task:workspace")
+
+
+@router.get(
+    "",
+    response_model=TaskListOut,
+    dependencies=[require("read:task:workspace")],
+)
+async def list_tasks(
+    user: Annotated[User, Depends(get_current_user)],
+    claims: Annotated[AccessClaims, Depends(get_access_claims)],
+    session: Annotated[AsyncSession, Depends(get_db)],
+    stage_id: Optional[uuid.UUID] = Query(default=None),
+    pipeline_id: Optional[uuid.UUID] = Query(default=None),
+    assignee_user_id: Optional[uuid.UUID] = Query(default=None),
+    owner_user_id: Optional[uuid.UUID] = Query(default=None),
+    priority: Optional[str] = Query(default=None),
+    parent_kind: Optional[str] = Query(default=None),
+    parent_id: Optional[uuid.UUID] = Query(default=None),
+    tag_id: Optional[uuid.UUID] = Query(default=None),
+    due_at_from: Optional[datetime.datetime] = Query(default=None),
+    due_at_to: Optional[datetime.datetime] = Query(default=None),
+    cursor: Optional[str] = Query(default=None),
+    limit: int = Query(default=20, ge=1, le=100),
+) -> TaskListOut:
+    svc = TaskService(session)
+    return await svc.list(
+        workspace_id=uuid.UUID(claims.workspace_id),
+        stage_id=stage_id,
+        pipeline_id=pipeline_id,
+        assignee_user_id=assignee_user_id,
+        owner_user_id=owner_user_id,
+        priority=priority,
+        parent_kind=parent_kind,
+        parent_id=parent_id,
+        tag_id=tag_id,
+        due_at_from=due_at_from,
+        due_at_to=due_at_to,
+        cursor=cursor,
+        limit=limit,
+    )
+
+
+@router.post(
+    "",
+    response_model=TaskOut,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[require("create:task")],
+)
+async def create_task(
+    payload: TaskCreateIn,
+    user: Annotated[User, Depends(get_current_user)],
+    claims: Annotated[AccessClaims, Depends(get_access_claims)],
+    session: Annotated[AsyncSession, Depends(get_db)],
+) -> TaskOut:
+    svc = TaskService(session)
+    task = await svc.create(
+        payload,
+        organization_id=uuid.UUID(claims.org_id),
+        workspace_id=uuid.UUID(claims.workspace_id),
+        owner_user_id=user.id,
+    )
+    await _audit(session, claims, user, TASK_CREATED, task.id, {"name": task.name})
+    if task.assignee_user_id is not None:
+        await _audit(
+            session, claims, user, TASK_ASSIGNED, task.id,
+            {"assignee_user_id": str(task.assignee_user_id)},
+        )
+    await session.commit()
+    return TaskOut.model_validate(task)
+
+
+@router.get(
+    "/board",
+    response_model=BoardOut,
+    dependencies=[require("read:task:workspace")],
+)
+async def get_board(
+    user: Annotated[User, Depends(get_current_user)],
+    claims: Annotated[AccessClaims, Depends(get_access_claims)],
+    session: Annotated[AsyncSession, Depends(get_db)],
+    pipeline_id: Optional[uuid.UUID] = Query(default=None),
+) -> BoardOut:
+    svc = TaskService(session)
+    return await svc.board(
+        workspace_id=uuid.UUID(claims.workspace_id),
+        pipeline_id=pipeline_id,
+    )
+
+
+@router.get(
+    "/me/today",
+    response_model=TaskListOut,
+    dependencies=[require("read:task:workspace")],
+)
+async def my_today(
+    user: Annotated[User, Depends(get_current_user)],
+    claims: Annotated[AccessClaims, Depends(get_access_claims)],
+    session: Annotated[AsyncSession, Depends(get_db)],
+    cursor: Optional[str] = Query(default=None),
+    limit: int = Query(default=50, ge=1, le=100),
+) -> TaskListOut:
+    svc = TaskService(session)
+    return await svc.me_today(
+        workspace_id=uuid.UUID(claims.workspace_id),
+        user_id=user.id,
+        cursor=cursor,
+        limit=limit,
+    )
+
+
+@router.get(
+    "/{task_id}",
+    response_model=TaskOut,
+    dependencies=[require("read:task:workspace")],
+)
+async def get_task(
+    task_id: uuid.UUID,
+    user: Annotated[User, Depends(get_current_user)],
+    claims: Annotated[AccessClaims, Depends(get_access_claims)],
+    session: Annotated[AsyncSession, Depends(get_db)],
+) -> TaskOut:
+    svc = TaskService(session)
+    task = await svc.get(
+        task_id,
+        workspace_id=uuid.UUID(claims.workspace_id),
+        user_id=user.id,
+    )
+    return TaskOut.model_validate(task)
+
+
+@router.patch(
+    "/{task_id}",
+    response_model=TaskOut,
+    responses={409: {"description": "Conflict — task was updated by another request."}},
+    dependencies=[require("update:task:own")],
+)
+async def update_task(
+    task_id: uuid.UUID,
+    payload: TaskUpdateIn,
+    user: Annotated[User, Depends(get_current_user)],
+    claims: Annotated[AccessClaims, Depends(get_access_claims)],
+    session: Annotated[AsyncSession, Depends(get_db)],
+    if_match: Annotated[Optional[str], Header(alias="If-Match")] = None,
+) -> TaskOut:
+    ws = uuid.UUID(claims.workspace_id)
+    svc = TaskService(session)
+    parsed_if_match = _parse_if_match(if_match)
+
+    updates = payload.model_dump(exclude_unset=True)
+    stage_changed = "stage_id" in updates
+    assignee_changing = "assignee_user_id" in updates
+
+    # Capture the old assignee before the update so we can detect a real change.
+    old_assignee_id: Optional[uuid.UUID] = None
+    if assignee_changing:
+        existing = await svc.get(task_id, workspace_id=ws)
+        old_assignee_id = existing.assignee_user_id
+
+    task = await svc.update(
+        task_id,
+        payload,
+        workspace_id=ws,
+        if_match=parsed_if_match,
+        is_manager=_is_manager(claims),
+        caller_user_id=user.id,
+    )
+
+    action = TASK_STAGE_CHANGED if stage_changed else TASK_UPDATED
+    await _audit(session, claims, user, action, task_id, {"fields": sorted(updates.keys())})
+    if assignee_changing:
+        new_assignee = updates["assignee_user_id"]
+        if new_assignee != old_assignee_id:
+            await _audit(
+                session, claims, user, TASK_ASSIGNED, task_id,
+                {"assignee_user_id": str(new_assignee) if new_assignee is not None else None},
+            )
+    await session.commit()
+    return TaskOut.model_validate(task)
+
+
+@router.delete(
+    "/{task_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[require("delete:task:own")],
+)
+async def delete_task(
+    task_id: uuid.UUID,
+    user: Annotated[User, Depends(get_current_user)],
+    claims: Annotated[AccessClaims, Depends(get_access_claims)],
+    session: Annotated[AsyncSession, Depends(get_db)],
+) -> None:
+    svc = TaskService(session)
+    await svc.delete(
+        task_id,
+        workspace_id=uuid.UUID(claims.workspace_id),
+        is_manager=_is_manager(claims),
+        caller_user_id=user.id,
+    )
+    await _audit(session, claims, user, TASK_DELETED, task_id)
+    await session.commit()
+
+
+@router.post(
+    "/{task_id}/complete",
+    response_model=TaskOut,
+    responses={409: {"description": "Conflict, or a timer is still running (E_TIMER_RUNNING)."}},
+    dependencies=[require("update:task:own")],
+)
+async def complete_task(
+    task_id: uuid.UUID,
+    user: Annotated[User, Depends(get_current_user)],
+    claims: Annotated[AccessClaims, Depends(get_access_claims)],
+    session: Annotated[AsyncSession, Depends(get_db)],
+    if_match: Annotated[Optional[str], Header(alias="If-Match")] = None,
+) -> TaskOut:
+    ws = uuid.UUID(claims.workspace_id)
+    svc = TaskService(session)
+    parsed_if_match = _parse_if_match(if_match)
+
+    task = await svc.complete(
+        task_id,
+        workspace_id=ws,
+        if_match=parsed_if_match,
+        is_manager=_is_manager(claims),
+        caller_user_id=user.id,
+    )
+    await _audit(session, claims, user, TASK_COMPLETED, task_id)
+    await _audit(
+        session, claims, user, TASK_STAGE_CHANGED, task_id,
+        {"fields": ["stage_id", "completed_at"]},
+    )
+    await session.commit()
+    return TaskOut.model_validate(task)
+
+
+@router.post(
+    "/{task_id}/timer/start",
+    response_model=TimerStartOut,
+    dependencies=[require("update:task:own")],
+)
+async def start_timer(
+    task_id: uuid.UUID,
+    user: Annotated[User, Depends(get_current_user)],
+    claims: Annotated[AccessClaims, Depends(get_access_claims)],
+    session: Annotated[AsyncSession, Depends(get_db)],
+) -> TimerStartOut:
+    svc = TaskService(session)
+    try:
+        result = await svc.start_timer(
+            task_id,
+            workspace_id=uuid.UUID(claims.workspace_id),
+            user_id=user.id,
+        )
+    except IntegrityError as exc:
+        # Partial-unique on (user_id) WHERE ended_at IS NULL: a concurrent start
+        # already opened a running entry for this user.
+        await session.rollback()
+        raise AppError(
+            "E_TIMER_RACE",
+            "Another timer was started concurrently. Retry after refreshing.",
+            status_code=409,
+        ) from exc
+    await _audit(session, claims, user, TASK_TIMER_STARTED, task_id)
+    await session.commit()
+    return result
+
+
+@router.post(
+    "/{task_id}/timer/stop",
+    response_model=TimerStopOut,
+    dependencies=[require("update:task:own")],
+)
+async def stop_timer(
+    task_id: uuid.UUID,
+    user: Annotated[User, Depends(get_current_user)],
+    claims: Annotated[AccessClaims, Depends(get_access_claims)],
+    session: Annotated[AsyncSession, Depends(get_db)],
+) -> TimerStopOut:
+    svc = TaskService(session)
+    result = await svc.stop_timer(
+        task_id,
+        workspace_id=uuid.UUID(claims.workspace_id),
+        user_id=user.id,
+    )
+    await _audit(
+        session, claims, user, TASK_TIMER_STOPPED, task_id,
+        {"seconds": result.seconds},
+    )
+    await session.commit()
+    return result

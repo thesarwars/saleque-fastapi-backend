@@ -13,9 +13,22 @@ from app.core.permissions import require
 from app.core.security import AccessClaims
 from app.modules.auth.models import User
 from app.modules.organization.membership_service import MembershipService
-from app.modules.organization.schemas import MemberListOut, RoleChangeIn
+from app.modules.organization.schemas import MemberListOut, RoleChangeIn, RoleOut
 
 router = APIRouter(tags=["members"])
+
+
+@router.get("/workspaces/{workspace_id}/roles", response_model=list[RoleOut])
+async def list_workspace_roles(
+    workspace_id: uuid.UUID,
+    user: Annotated[User, Depends(get_current_user)],
+    claims: Annotated[AccessClaims, Depends(get_access_claims)],
+    session: Annotated[AsyncSession, Depends(get_db)],
+) -> list[RoleOut]:
+    svc = MembershipService(session)
+    return await svc.list_assignable_roles(
+        organization_id=uuid.UUID(claims.org_id),
+    )
 
 
 @router.get("/workspaces/{workspace_id}/members", response_model=MemberListOut)

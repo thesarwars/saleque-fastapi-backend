@@ -11,7 +11,8 @@ from app.modules.invite.models import Invite
 from app.modules.invite.repository import InviteRepository
 from app.modules.organization.models import Membership
 from app.modules.organization.repository import OrganizationRepository
-from app.modules.organization.schemas import MemberListOut, MemberOut, PendingInviteOut
+from app.modules.organization.schemas import MemberListOut, MemberOut, PendingInviteOut, RoleOut
+from app.modules.role.models import Role
 from app.modules.role.repository import RoleRepository
 
 
@@ -28,7 +29,9 @@ class MembershipService:
         organization_id: uuid.UUID,
         workspace_id: uuid.UUID,
     ) -> MemberListOut:
-        memberships = await self._org_repo.list_memberships_for_org(organization_id)
+        memberships = await self._org_repo.list_memberships_for_workspace(
+            organization_id, workspace_id
+        )
 
         members: list[MemberOut] = []
         for m in memberships:
@@ -54,6 +57,10 @@ class MembershipService:
         pending_invites = await self._invite_repo.list_pending_for_org(organization_id)
         invites: list[PendingInviteOut] = []
         for inv in pending_invites:
+            # Org-wide invites (no workspace_id) show everywhere; workspace-scoped
+            # invites only on their own workspace.
+            if inv.workspace_id is not None and inv.workspace_id != workspace_id:
+                continue
             role = await self._roles.get_by_id(inv.role_id)
             invites.append(
                 PendingInviteOut(
@@ -67,6 +74,10 @@ class MembershipService:
             )
 
         return MemberListOut(members=members, invites=invites)
+
+    async def list_assignable_roles(self, *, organization_id: uuid.UUID) -> list[RoleOut]:
+        roles = await self._roles.list_assignable(organization_id)
+        return [RoleOut.model_validate(r) for r in roles]
 
     async def change_role(
         self,
@@ -93,8 +104,23 @@ class MembershipService:
         if new_role is None:
             raise AppError("E_NOT_FOUND", "Role not found", status_code=404)
 
+        old_role_id = membership.role_id
         membership.role_id = new_role_id
         await self._session.flush()
+        from app.modules.audit_log.service import AuditLogService
+
+        await AuditLogService(self._session).record(
+            action="membership.role_changed",
+            organization_id=organization_id,
+            user_id=actor_user_id,
+            resource_type="membership",
+            resource_id=str(membership_id),
+            metadata={
+                "member_user_id": str(membership.user_id),
+                "old_role_id": str(old_role_id),
+                "new_role_id": str(new_role_id),
+            },
+        )
         return membership
 
     async def remove_member(
@@ -135,5 +161,16 @@ class MembershipService:
                 status_code=403,
             )
 
+        removed_user_id = membership.user_id
         await self._session.delete(membership)
         await self._session.flush()
+        from app.modules.audit_log.service import AuditLogService
+
+        await AuditLogService(self._session).record(
+            action="membership.removed",
+            organization_id=organization_id,
+            user_id=actor_user_id,
+            resource_type="membership",
+            resource_id=str(membership_id),
+            metadata={"member_user_id": str(removed_user_id)},
+        )

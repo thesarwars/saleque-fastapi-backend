@@ -40,6 +40,10 @@ class WorkspaceRepository:
         name: str,
         slug: str,
         is_default: bool = False,
+        timezone: str | None = None,
+        currency: str | None = None,
+        locale: str | None = None,
+        date_format: str | None = None,
     ) -> Workspace:
         workspace = Workspace(
             organization_id=organization_id,
@@ -47,6 +51,14 @@ class WorkspaceRepository:
             slug=slug,
             is_default=is_default,
         )
+        if timezone is not None:
+            workspace.timezone = timezone
+        if currency is not None:
+            workspace.currency = currency
+        if locale is not None:
+            workspace.locale = locale
+        if date_format is not None:
+            workspace.date_format = date_format
         self._session.add(workspace)
         await self._session.flush()
         return workspace

@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import datetime
 import uuid
+from typing import Literal
 
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, EmailStr, Field, field_validator
 
 
 class SignupIn(BaseModel):
@@ -57,6 +58,24 @@ class ResetPasswordIn(BaseModel):
 
 class ResetPasswordOut(BaseModel):
     message: str = "Password has been reset successfully."
+
+
+class ChangePasswordIn(BaseModel):
+    current_password: str = Field(min_length=1, max_length=128)
+    new_password: str = Field(min_length=8, max_length=128)
+
+
+class ChangePasswordOut(BaseModel):
+    message: str = "Password has been changed successfully."
+
+
+class DeleteAccountIn(BaseModel):
+    # Required for password accounts; OAuth-only accounts have no password to confirm
+    password: str | None = Field(default=None, max_length=128)
+
+
+class DeleteAccountOut(BaseModel):
+    message: str = "Your account has been deleted."
 
 
 class OAuthStartOut(BaseModel):
@@ -126,5 +145,22 @@ class UserOut(BaseModel):
     email: str
     full_name: str
     status: str
+    onboarding_status: str = "pending"
 
     model_config = {"from_attributes": True}
+
+    @field_validator("onboarding_status", mode="before")
+    @classmethod
+    def _onboarding_default(cls, v: object) -> object:
+        # Column default applies at flush; in-memory rows may carry None
+        return v if v is not None else "pending"
+
+
+class OnboardingUpdateIn(BaseModel):
+    status: Literal["completed", "skipped"]
+    skipped_steps: list[Literal["workspace", "team", "personalization"]] = []
+
+
+class OnboardingUpdateOut(BaseModel):
+    onboarding_status: str
+    skipped_steps: list[str] = []

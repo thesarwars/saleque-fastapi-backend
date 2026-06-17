@@ -68,6 +68,7 @@ services:
         condition: service_healthy
     volumes:
       - ./app:/app/app
+      - ./alembic:/app/alembic
     command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
 
   worker:
@@ -88,6 +89,7 @@ services:
         condition: service_healthy
     volumes:
       - ./app:/app/app
+      - ./alembic:/app/alembic
     command: ["celery", "-A", "app.workers.celery_app:celery_app", "worker", "--loglevel=info"]
 
 volumes:
