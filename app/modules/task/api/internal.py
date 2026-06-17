@@ -15,6 +15,7 @@ from app.core.security import AccessClaims
 from app.modules.audit_log.service import AuditLogService
 from app.modules.auth.models import User
 from app.modules.task.events import (
+    TASK_ASSIGNED,
     TASK_COMPLETED,
     TASK_CREATED,
     TASK_DELETED,
@@ -132,6 +133,11 @@ async def create_task(
         owner_user_id=user.id,
     )
     await _audit(session, claims, user, TASK_CREATED, task.id, {"name": task.name})
+    if task.assignee_user_id is not None:
+        await _audit(
+            session, claims, user, TASK_ASSIGNED, task.id,
+            {"assignee_user_id": str(task.assignee_user_id)},
+        )
     await session.commit()
     return TaskOut.model_validate(task)
 
@@ -215,6 +221,13 @@ async def update_task(
 
     updates = payload.model_dump(exclude_unset=True)
     stage_changed = "stage_id" in updates
+    assignee_changing = "assignee_user_id" in updates
+
+    # Capture the old assignee before the update so we can detect a real change.
+    old_assignee_id: Optional[uuid.UUID] = None
+    if assignee_changing:
+        existing = await svc.get(task_id, workspace_id=ws)
+        old_assignee_id = existing.assignee_user_id
 
     task = await svc.update(
         task_id,
@@ -227,6 +240,13 @@ async def update_task(
 
     action = TASK_STAGE_CHANGED if stage_changed else TASK_UPDATED
     await _audit(session, claims, user, action, task_id, {"fields": sorted(updates.keys())})
+    if assignee_changing:
+        new_assignee = updates["assignee_user_id"]
+        if new_assignee != old_assignee_id:
+            await _audit(
+                session, claims, user, TASK_ASSIGNED, task_id,
+                {"assignee_user_id": str(new_assignee) if new_assignee is not None else None},
+            )
     await session.commit()
     return TaskOut.model_validate(task)
 

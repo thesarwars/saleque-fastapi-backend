@@ -130,6 +130,11 @@ class Settings(BaseSettings):
         alias="ATTACHMENT_ALLOWED_MIME",
     )
 
+    # Task timer watchdog — auto-stop timers running longer than this threshold.
+    timer_watchdog_max_hours: int = Field(
+        default=12, alias="TIMER_WATCHDOG_MAX_HOURS"
+    )
+
     # S3 / object storage (used when storage_backend == "s3"; LocalStack-compatible).
     # Defaults are LocalStack-friendly: dummy creds + path-style addressing.
     s3_bucket: str = Field(default="saleque-attachments", alias="S3_BUCKET")
