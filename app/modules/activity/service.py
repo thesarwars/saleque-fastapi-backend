@@ -15,6 +15,7 @@ from app.core.exceptions import AppError
 from app.modules.activity.models import Activity
 from app.modules.activity.repository import ActivityRepository
 from app.modules.activity.schemas import ActivityCreateIn, ActivityListOut, ActivityOut
+from app.modules.organization.membership_service import MembershipService
 
 _ALLOWED_TAGS = ["b", "i", "u", "em", "strong", "a", "br", "ul", "ol", "li", "p"]
 _ALLOWED_ATTRS = {"a": ["href", "title", "rel"]}
@@ -26,17 +27,113 @@ _PARENT_TABLE = {
     "task": "tasks",
 }
 
+# Tables that actually carry a last_activity_at column.
+# "task" / "tasks" has no such column — touching it would raise UndefinedColumn.
+_LAST_ACTIVITY_TABLE = {
+    "lead": "leads",
+    "account": "accounts",
+    "deal": "deals",
+}
+
+# Regex to capture @token mentions (word characters, dot, hyphen — no spaces).
+_MENTION_RE = re.compile(r"@([\w.\-]+)")
+
 
 def _sanitize(html: str | None) -> str | None:
+    """Strip unsafe HTML while preserving benign formatting.
+
+    Explicitly allows only http/https/mailto link protocols so that
+    javascript: hrefs and data: URIs are stripped. bleach.clean also removes
+    event-handler attributes (onerror=, onclick= etc.) because only
+    _ALLOWED_ATTRS entries are kept when strip=True.
+    """
     if not html:
         return html
-    return bleach.clean(html, tags=_ALLOWED_TAGS, attributes=_ALLOWED_ATTRS, strip=True)
+    return bleach.clean(
+        html,
+        tags=_ALLOWED_TAGS,
+        attributes=_ALLOWED_ATTRS,
+        protocols=["http", "https", "mailto"],
+        strip=True,
+    )
 
 
 class ActivityService:
     def __init__(self, session: AsyncSession) -> None:
         self._repo = ActivityRepository(session)
         self._session = session
+        self._membership_svc = MembershipService(session)
+
+    # ------------------------------------------------------------------
+    # Internal helpers
+    # ------------------------------------------------------------------
+
+    async def _check_parent_exists(
+        self,
+        parent_kind: str,
+        parent_id: uuid.UUID | None,
+        workspace_id: uuid.UUID,
+    ) -> None:
+        """Raise AppError(422) when the parent record does not exist in this workspace.
+
+        The special case parent_kind="unmatched" (no parent_id) intentionally
+        skips the check — the record may not be linkable to any parent yet.
+        """
+        if parent_kind == "unmatched" or parent_id is None:
+            return
+        table = _PARENT_TABLE.get(parent_kind)
+        if table is None:
+            # Unknown kind — schema validation should have caught this already,
+            # but we guard here defensively.
+            raise AppError(
+                "E_INVALID_PARENT_KIND",
+                f"Unsupported parent_kind: {parent_kind!r}",
+                status_code=422,
+            )
+        result = await self._session.execute(
+            text(
+                f"SELECT 1 FROM {table} WHERE id = :id"
+                " AND workspace_id = :ws AND deleted_at IS NULL"
+            ),
+            {"id": str(parent_id), "ws": str(workspace_id)},
+        )
+        if result.fetchone() is None:
+            raise AppError(
+                "E_INVALID_PARENT",
+                f"{parent_kind} with id {parent_id} not found in workspace",
+                status_code=422,
+            )
+
+    async def _resolve_mentions(
+        self,
+        body: str | None,
+        workspace_id: uuid.UUID,
+        organization_id: uuid.UUID,
+    ) -> list[str]:
+        """Parse @token mentions and resolve against workspace members.
+
+        Returns a list of user_id strings for tokens that match a member's
+        email local-part (case-insensitive). Unresolvable tokens are dropped
+        silently.
+
+        ADR-0001: goes via MembershipService surface, not org models directly.
+        """
+        if not body:
+            return []
+        tokens = {m.lower() for m in _MENTION_RE.findall(body)}
+        if not tokens:
+            return []
+
+        member_list = await self._membership_svc.list_members(
+            organization_id=organization_id,
+            workspace_id=workspace_id,
+        )
+        resolved: list[str] = []
+        for member in member_list.members:
+            local_part = member.email.split("@")[0].lower()
+            if local_part in tokens:
+                resolved.append(str(member.user_id))
+        return resolved
 
     async def list_for_record(
         self,
@@ -76,7 +173,19 @@ class ActivityService:
         body: str,
         occurred_at: datetime.datetime | None = None,
     ) -> Activity:
+        # T1: validate parent exists (workspace-scoped, non-FK polymorphic)
+        await self._check_parent_exists(parent_kind, parent_id, workspace_id)
+
         clean_body = _sanitize(body)
+
+        # T3: resolve @mention tokens against workspace members
+        mentions = await self._resolve_mentions(clean_body, workspace_id, organization_id)
+        # Always store mentions list (empty or not) so payload shape is consistent
+        # with create_activity note path which always sets merged_payload["mentions"].
+        note_payload: dict[str, Any] = {"mentions": mentions}
+
+        # SEAM: mention notification delivery deferred to EPIC-11
+
         activity = await self._repo.create(
             organization_id=organization_id,
             workspace_id=workspace_id,
@@ -85,9 +194,10 @@ class ActivityService:
             parent_id=parent_id,
             kind="note",
             body=clean_body,
-            occurred_at=occurred_at or datetime.datetime.now(datetime.timezone.utc),
+            payload=note_payload,
+            occurred_at=occurred_at or datetime.datetime.now(datetime.UTC),
         )
-        await self._update_last_activity(parent_kind, parent_id)
+        await self._update_last_activity(parent_kind, parent_id, workspace_id)
         return activity
 
     async def create_activity(
@@ -98,8 +208,22 @@ class ActivityService:
         organization_id: uuid.UUID,
         actor_user_id: uuid.UUID,
     ) -> Activity:
+        # T1: validate parent exists (workspace-scoped, non-FK polymorphic)
+        await self._check_parent_exists(payload.parent_kind, payload.parent_id, workspace_id)
+
         body = _sanitize(payload.body)
-        occurred_at = payload.occurred_at or datetime.datetime.now(datetime.timezone.utc)
+        occurred_at = payload.occurred_at or datetime.datetime.now(datetime.UTC)
+
+        # T3: merge @mention user_ids into payload.mentions for note-kind activities
+        merged_payload: dict[str, Any] | None = dict(payload.payload) if payload.payload else {}
+        if payload.kind == "note":
+            mentions = await self._resolve_mentions(body, workspace_id, organization_id)
+            merged_payload["mentions"] = mentions
+        if not merged_payload:
+            merged_payload = None
+
+        # SEAM: mention notification delivery deferred to EPIC-11
+
         activity = await self._repo.create(
             organization_id=organization_id,
             workspace_id=workspace_id,
@@ -110,11 +234,11 @@ class ActivityService:
             direction=payload.direction,
             subject=payload.subject,
             body=body,
-            payload=payload.payload,
+            payload=merged_payload,
             occurred_at=occurred_at,
         )
         if payload.parent_id:
-            await self._update_last_activity(payload.parent_kind, payload.parent_id)
+            await self._update_last_activity(payload.parent_kind, payload.parent_id, workspace_id)
         return activity
 
     async def edit_note(
@@ -192,13 +316,27 @@ class ActivityService:
             subject=subject,
             body=body_text,
             payload={"from": from_addr},
-            occurred_at=datetime.datetime.now(datetime.timezone.utc),
+            occurred_at=datetime.datetime.now(datetime.UTC),
         )
 
-    async def _update_last_activity(self, parent_kind: str, parent_id: uuid.UUID) -> None:
-        table = _PARENT_TABLE.get(parent_kind)
+    async def _update_last_activity(
+        self,
+        parent_kind: str,
+        parent_id: uuid.UUID,
+        workspace_id: uuid.UUID,
+    ) -> None:
+        """Bump last_activity_at on the parent record, workspace-scoped.
+
+        No-ops for parent kinds whose table does not carry last_activity_at
+        (e.g. "task"). The WHERE clause includes workspace_id and deleted_at IS NULL
+        to satisfy ADR-0005 rule 29 (service-layer must agree with RLS).
+        """
+        table = _LAST_ACTIVITY_TABLE.get(parent_kind)
         if table:
             await self._session.execute(
-                text(f"UPDATE {table} SET last_activity_at = now() WHERE id = :id"),
-                {"id": str(parent_id)},
+                text(
+                    f"UPDATE {table} SET last_activity_at = now()"
+                    " WHERE id = :id AND workspace_id = :ws AND deleted_at IS NULL"
+                ),
+                {"id": str(parent_id), "ws": str(workspace_id)},
             )
