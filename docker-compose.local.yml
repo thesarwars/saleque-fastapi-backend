@@ -1,8 +1,9 @@
-# Local development — Postgres, Redis, Mailhog, API, Celery worker (no LocalStack).
+# Local development — Postgres, Redis, Mailhog, API, Celery worker, LocalStack S3.
 # Email: set RESEND_API_KEY + EMAIL_FROM in .env (see .env.example). Mailhog kept for later.
+# Attachments are stored in LocalStack S3 (bucket `saleque-attachments`, created lazily).
 #
-#   docker compose -f docker-compose.local.yml up
-#   docker compose -f docker-compose.local.yml up -d postgres redis mailhog
+#   docker compose up -d --build          # full stack (recommended)
+#   docker compose down                   # tears everything down, incl. localstack
 
 x-postgres-env: &postgres-env
   POSTGRES_USER: saleque
@@ -10,6 +11,18 @@ x-postgres-env: &postgres-env
   POSTGRES_HOST: postgres
   POSTGRES_PORT: "5432"
   POSTGRES_DB: saleque
+
+# S3 storage via LocalStack. To use local-filesystem storage instead, override
+# STORAGE_BACKEND=local in .env (localstack can then be ignored).
+x-s3-env: &s3-env
+  STORAGE_BACKEND: s3
+  S3_ENDPOINT_URL: http://localstack:4566        # in-container (server ops)
+  S3_PUBLIC_ENDPOINT_URL: http://localhost:4566  # browser-reachable (presigned URLs)
+  S3_BUCKET: saleque-attachments
+  AWS_DEFAULT_REGION: us-east-1
+  AWS_ACCESS_KEY_ID: test
+  AWS_SECRET_ACCESS_KEY: test
+  S3_USE_PATH_STYLE: "true"
 
 services:
   postgres:
@@ -54,7 +67,7 @@ services:
     ports:
       - "8000:8000"
     environment:
-      <<: *postgres-env
+      <<: [*postgres-env, *s3-env]
       # Clear DATABASE_URL from .env so Settings assembles the URL from POSTGRES_* above.
       DATABASE_URL: ""
       APP_ENV: local
@@ -65,6 +78,8 @@ services:
       postgres:
         condition: service_healthy
       redis:
+        condition: service_healthy
+      localstack:
         condition: service_healthy
     volumes:
       - ./app:/app/app
@@ -78,7 +93,7 @@ services:
     env_file:
       - .env
     environment:
-      <<: *postgres-env
+      <<: [*postgres-env, *s3-env]
       DATABASE_URL: ""
       APP_ENV: local
       REDIS_URL: redis://redis:6379/0
@@ -87,10 +102,31 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      localstack:
+        condition: service_healthy
     volumes:
       - ./app:/app/app
       - ./alembic:/app/alembic
     command: ["celery", "-A", "app.workers.celery_app:celery_app", "worker", "--loglevel=info"]
 
+  localstack:
+    # Pinned to the 3.x community line — S3 emulation works without a license.
+    # (The `latest` tag now resolves to a license-gated build that exits 55.)
+    image: localstack/localstack:3
+    environment:
+      SERVICES: s3
+      DEFAULT_REGION: us-east-1
+      DEBUG: "0"
+    ports:
+      - "4566:4566"
+    volumes:
+      - localstack_data:/var/lib/localstack
+    healthcheck:
+      test: ["CMD-SHELL", "awslocal s3 ls || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
 volumes:
   pgdata:
+  localstack_data:

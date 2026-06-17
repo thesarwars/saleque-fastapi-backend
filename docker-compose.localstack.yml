@@ -1,19 +1,8 @@
-# Optional LocalStack S3 (requires LOCALSTACK_AUTH_TOKEN on recent images).
-# Use with the local stack:
+# DEPRECATED — LocalStack is now part of docker-compose.local.yml (the default).
 #
-#   docker compose -f docker-compose.local.yml -f docker-compose.localstack.yml up -d localstack
-
-services:
-  localstack:
-    image: localstack/localstack:latest
-    environment:
-      SERVICES: s3
-      DEFAULT_REGION: us-east-1
-      # LOCALSTACK_AUTH_TOKEN: ${LOCALSTACK_AUTH_TOKEN}
-    ports:
-      - "4566:4566"
-    volumes:
-      - localstack_data:/var/lib/localstack
-
-volumes:
-  localstack_data:
+# Just run the default stack; no overlay needed:
+#   docker compose up -d --build      # api+worker use LocalStack S3
+#   docker compose down               # tears down everything, incl. localstack
+#
+# This file is intentionally left as a no-op so old `-f ... -f docker-compose.localstack.yml`
+# commands don't break. For local-filesystem storage instead, set STORAGE_BACKEND=local in .env.

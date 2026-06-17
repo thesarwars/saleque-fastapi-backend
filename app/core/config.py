@@ -92,10 +92,68 @@ class Settings(BaseSettings):
     cookie_secure: bool = Field(default=False, alias="COOKIE_SECURE")
     webhook_secret: str = Field(default="dev-webhook-secret", alias="WEBHOOK_SECRET")
 
+    # Attachment storage
+    storage_backend: str = Field(default="local", alias="STORAGE_BACKEND")
+    attachment_storage_dir: str = Field(
+        default="/tmp/saleque_attachments", alias="ATTACHMENT_STORAGE_DIR"
+    )
+    attachment_max_bytes: int = Field(
+        default=25 * 1024 * 1024, alias="ATTACHMENT_MAX_BYTES"
+    )
+    attachment_orphan_ttl_hours: int = Field(
+        default=24, alias="ATTACHMENT_ORPHAN_TTL_HOURS"
+    )
+    attachment_allowed_mime: list[str] = Field(
+        default=[
+            "image/jpeg",
+            "image/png",
+            "image/gif",
+            "image/webp",
+            "image/svg+xml",
+            "application/pdf",
+            "application/msword",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "application/vnd.ms-excel",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            "application/vnd.ms-powerpoint",
+            "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+            "text/plain",
+            "text/csv",
+            "text/markdown",
+            "application/zip",
+            "application/x-zip-compressed",
+            "video/mp4",
+            "video/quicktime",
+            "audio/mpeg",
+            "audio/wav",
+        ],
+        alias="ATTACHMENT_ALLOWED_MIME",
+    )
+
     # Task timer watchdog — auto-stop timers running longer than this threshold.
     timer_watchdog_max_hours: int = Field(
         default=12, alias="TIMER_WATCHDOG_MAX_HOURS"
     )
+
+    # S3 / object storage (used when storage_backend == "s3"; LocalStack-compatible).
+    # Defaults are LocalStack-friendly: dummy creds + path-style addressing.
+    s3_bucket: str = Field(default="saleque-attachments", alias="S3_BUCKET")
+    s3_region: str = Field(default="us-east-1", alias="AWS_DEFAULT_REGION")
+    # Set to e.g. http://localstack:4566 for LocalStack; leave None for real AWS.
+    s3_endpoint_url: str | None = Field(default=None, alias="S3_ENDPOINT_URL")
+    # Endpoint the BROWSER uses for presigned URLs. For LocalStack this is the
+    # host-published address (http://localhost:4566) — NOT the in-container
+    # `localstack:4566`. Leave None for real AWS (uses the default public host).
+    s3_public_endpoint_url: str | None = Field(
+        default=None, alias="S3_PUBLIC_ENDPOINT_URL"
+    )
+    s3_presign_expiry_seconds: int = Field(
+        default=3600, alias="S3_PRESIGN_EXPIRY_SECONDS"
+    )
+    s3_use_path_style: bool = Field(default=True, alias="S3_USE_PATH_STYLE")
+    aws_access_key_id: str = Field(default="test", alias="AWS_ACCESS_KEY_ID")
+    aws_secret_access_key: str = Field(default="test", alias="AWS_SECRET_ACCESS_KEY")
+
 
 @lru_cache
 def get_settings() -> Settings:
