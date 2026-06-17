@@ -62,6 +62,56 @@ class ActivityRepository:
 
         return rows, next_cursor
 
+    async def list_unmatched(
+        self,
+        *,
+        workspace_id: uuid.UUID,
+        cursor: str | None = None,
+        limit: int = 50,
+    ) -> tuple[list[Activity], Optional[str]]:
+        """List unmatched inbound activities (parent_kind='unmatched', no parent).
+
+        Powers the workspace-wide "/inbox" triage queue (STORY-038). Same
+        keyset pagination contract as list(), ordered by occurred_at DESC.
+        """
+        stmt = select(Activity).where(
+            Activity.workspace_id == workspace_id,
+            Activity.parent_kind == "unmatched",
+            Activity.parent_id.is_(None),
+            Activity.deleted_at.is_(None),
+        )
+        if cursor:
+            pivot_ts, pivot_id = _decode_cursor(cursor)
+            stmt = stmt.where(
+                or_(
+                    Activity.occurred_at < pivot_ts,
+                    (Activity.occurred_at == pivot_ts) & (Activity.id < pivot_id),
+                )
+            )
+        stmt = stmt.order_by(Activity.occurred_at.desc(), Activity.id.desc()).limit(limit + 1)
+
+        result = await self._session.execute(stmt)
+        rows = list(result.scalars().all())
+
+        next_cursor: Optional[str] = None
+        if len(rows) > limit:
+            rows = rows[:limit]
+            last = rows[-1]
+            next_cursor = _encode_cursor(last.occurred_at, last.id)
+
+        return rows, next_cursor
+
+    async def count_unmatched(self, *, workspace_id: uuid.UUID) -> int:
+        result = await self._session.execute(
+            select(func.count()).select_from(Activity).where(
+                Activity.workspace_id == workspace_id,
+                Activity.parent_kind == "unmatched",
+                Activity.parent_id.is_(None),
+                Activity.deleted_at.is_(None),
+            )
+        )
+        return result.scalar_one()
+
     async def count(
         self,
         *,

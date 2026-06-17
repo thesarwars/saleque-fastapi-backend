@@ -453,6 +453,58 @@ async def test_list_activities_passes_cursor_to_service() -> None:
 
 
 # ---------------------------------------------------------------------------
+# Unmatched inbox (STORY-038)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_list_unmatched_no_auth_returns_401() -> None:
+    app = create_app()
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.get("/api/internal/activities/unmatched")
+    assert response.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_list_unmatched_empty_roles_returns_403() -> None:
+    app = _activity_app(roles=[])
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.get("/api/internal/activities/unmatched")
+    assert response.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_list_unmatched_returns_200_with_items() -> None:
+    app = _activity_app()
+    a1 = _make_activity_out(
+        id=uuid.uuid4(), parent_kind="unmatched", parent_id=None, kind="email"
+    )
+    mock_list = ActivityListOut(items=[a1], next_cursor="cur", total=1)
+
+    with patch("app.modules.activity.api.internal.ActivityService") as MockSvc:
+        instance = AsyncMock()
+        instance.list_unmatched.return_value = mock_list
+        MockSvc.return_value = instance
+
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.get(
+                "/api/internal/activities/unmatched",
+                params={"cursor": "prev", "limit": "10"},
+            )
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["total"] == 1
+    assert data["items"][0]["parent_kind"] == "unmatched"
+    assert data["next_cursor"] == "cur"
+    # cursor + limit forwarded to the service; never receives a parent_id
+    call_kwargs = instance.list_unmatched.call_args.kwargs
+    assert call_kwargs["cursor"] == "prev"
+    assert call_kwargs["limit"] == 10
+    assert "parent_id" not in call_kwargs
+
+
+# ---------------------------------------------------------------------------
 # Soft-delete behavior
 # ---------------------------------------------------------------------------
 

@@ -58,6 +58,27 @@ async def list_activities(
     )
 
 
+@router.get(
+    "/unmatched",
+    response_model=ActivityListOut,
+    dependencies=[require("read:activity:workspace")],
+)
+async def list_unmatched_activities(
+    user: Annotated[User, Depends(get_current_user)],
+    claims: Annotated[AccessClaims, Depends(get_access_claims)],
+    session: Annotated[AsyncSession, Depends(get_db)],
+    cursor: Optional[str] = Query(default=None),
+    limit: int = Query(default=50, ge=1, le=200),
+) -> ActivityListOut:
+    """Workspace-wide unmatched inbound-email queue for /inbox (STORY-038)."""
+    svc = ActivityService(session)
+    return await svc.list_unmatched(
+        workspace_id=uuid.UUID(claims.workspace_id),
+        cursor=cursor,
+        limit=limit,
+    )
+
+
 @router.post(
     "",
     response_model=ActivityOut,

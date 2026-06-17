@@ -193,6 +193,26 @@ class ActivityService:
             total=total,
         )
 
+    async def list_unmatched(
+        self,
+        *,
+        workspace_id: uuid.UUID,
+        cursor: str | None = None,
+        limit: int = 50,
+    ) -> ActivityListOut:
+        """List workspace-wide unmatched inbound activities for the /inbox queue."""
+        rows, next_cursor = await self._repo.list_unmatched(
+            workspace_id=workspace_id,
+            cursor=cursor,
+            limit=limit,
+        )
+        total = await self._repo.count_unmatched(workspace_id=workspace_id)
+        return ActivityListOut(
+            items=[ActivityOut.model_validate(r) for r in rows],
+            next_cursor=next_cursor,
+            total=total,
+        )
+
     async def create_note(
         self,
         *,
