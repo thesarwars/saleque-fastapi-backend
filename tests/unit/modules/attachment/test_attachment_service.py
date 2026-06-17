@@ -1,0 +1,411 @@
+"""Unit tests for the Attachment module — service layer.
+
+Session / repos / storage are mocked; no DB or filesystem required.
+"""
+
+from __future__ import annotations
+
+import datetime
+import uuid
+from io import BytesIO
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+
+from app.core.exceptions import AppError
+from app.modules.attachment.schemas import AttachIn, AttachmentOut
+from app.modules.attachment.service import AttachmentService
+
+
+# ---------------------------------------------------------------------------
+# Fixtures / builders
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def mock_session() -> AsyncMock:
+    session = AsyncMock()
+    session.flush = AsyncMock()
+    session.commit = AsyncMock()
+    session.execute = AsyncMock()
+    return session
+
+
+def _ids(n: int = 1) -> list[uuid.UUID]:
+    return [uuid.uuid4() for _ in range(n)]
+
+
+def _make_attachment(*, ws_id, org_id=None, uploaded_by=None, **over) -> SimpleNamespace:
+    now = datetime.datetime.now(datetime.timezone.utc)
+    base = dict(
+        id=uuid.uuid4(),
+        organization_id=org_id or uuid.uuid4(),
+        workspace_id=ws_id,
+        uploaded_by=uploaded_by,
+        name="test.pdf",
+        mime_type="application/pdf",
+        size_bytes=1024,
+        storage_key=f"{ws_id}/{uuid.uuid4()}-test.pdf",
+        storage_backend="local",
+        source="user_upload",
+        is_temporary=True,
+        attached_at=None,
+        created_at=now,
+        updated_at=now,
+        deleted_at=None,
+    )
+    base.update(over)
+    return SimpleNamespace(**base)
+
+
+class _MockStorage:
+    """In-memory storage stub for unit tests."""
+
+    def __init__(self):
+        self._store: dict[str, bytes] = {}
+
+    def save(self, workspace_id, key_hint, fileobj, content_type) -> str:
+        key = f"{workspace_id}/{uuid.uuid4()}-{key_hint}"
+        data = fileobj if isinstance(fileobj, bytes) else fileobj.read()
+        self._store[key] = data
+        return key
+
+    def open(self, storage_key) -> bytes:
+        if storage_key not in self._store:
+            raise FileNotFoundError(storage_key)
+        return self._store[storage_key]
+
+    def delete(self, storage_key) -> None:
+        self._store.pop(storage_key, None)
+
+    def exists(self, storage_key) -> bool:
+        return storage_key in self._store
+
+    def public_url(self, storage_key) -> str | None:
+        # Local-like stub — no direct public URL; service falls back to API route.
+        return None
+
+
+def _wire(svc: AttachmentService, ws_id=None) -> None:
+    """Replace service internals with AsyncMock doubles."""
+    svc._repo = AsyncMock()
+    svc._link_repo = AsyncMock()
+    svc._storage = _MockStorage()
+
+
+# ---------------------------------------------------------------------------
+# Upload tests
+# ---------------------------------------------------------------------------
+
+
+class TestUpload:
+    @pytest.mark.asyncio
+    async def test_upload_creates_temporary_row(self, mock_session) -> None:
+        ws_id, org_id, user_id = _ids(3)
+        svc = AttachmentService(mock_session)
+        _wire(svc)
+
+        att = _make_attachment(ws_id=ws_id, org_id=org_id, uploaded_by=user_id)
+        svc._repo.create = AsyncMock(return_value=att)
+
+        out = await svc.upload(
+            fileobj=b"hello world",
+            filename="test.pdf",
+            mime_type="application/pdf",
+            size_bytes=11,
+            organization_id=org_id,
+            workspace_id=ws_id,
+            uploaded_by=user_id,
+        )
+        svc._repo.create.assert_awaited_once()
+        assert out.is_temporary is True
+        assert out.url is not None
+        assert str(att.id) in out.url
+
+    @pytest.mark.asyncio
+    async def test_upload_rejects_disallowed_mime(self, mock_session) -> None:
+        ws_id, org_id, user_id = _ids(3)
+        svc = AttachmentService(mock_session)
+        _wire(svc)
+
+        with pytest.raises(AppError) as ei:
+            await svc.upload(
+                fileobj=b"data",
+                filename="script.exe",
+                mime_type="application/x-msdownload",
+                size_bytes=4,
+                organization_id=org_id,
+                workspace_id=ws_id,
+                uploaded_by=user_id,
+            )
+        assert ei.value.status_code == 415
+        assert ei.value.code == "E_INVALID_MIME"
+
+    @pytest.mark.asyncio
+    async def test_upload_rejects_oversized_file(self, mock_session) -> None:
+        ws_id, org_id, user_id = _ids(3)
+        svc = AttachmentService(mock_session)
+        _wire(svc)
+
+        with pytest.raises(AppError) as ei:
+            await svc.upload(
+                fileobj=b"x" * 10,
+                filename="big.pdf",
+                mime_type="application/pdf",
+                size_bytes=100 * 1024 * 1024,  # 100 MB >> 25 MB limit
+                organization_id=org_id,
+                workspace_id=ws_id,
+                uploaded_by=user_id,
+            )
+        assert ei.value.status_code == 413
+        assert ei.value.code == "E_FILE_TOO_LARGE"
+
+    @pytest.mark.asyncio
+    async def test_upload_sets_url_to_download_route(self, mock_session) -> None:
+        ws_id, org_id, user_id = _ids(3)
+        svc = AttachmentService(mock_session)
+        _wire(svc)
+
+        att = _make_attachment(ws_id=ws_id, org_id=org_id, uploaded_by=user_id)
+        svc._repo.create = AsyncMock(return_value=att)
+
+        out = await svc.upload(
+            fileobj=b"data",
+            filename="doc.pdf",
+            mime_type="application/pdf",
+            size_bytes=4,
+            organization_id=org_id,
+            workspace_id=ws_id,
+            uploaded_by=user_id,
+        )
+        assert out.url == f"/api/internal/attachments/{att.id}/download"
+
+
+# ---------------------------------------------------------------------------
+# Attach tests
+# ---------------------------------------------------------------------------
+
+
+class TestAttach:
+    @pytest.mark.asyncio
+    async def test_attach_creates_link_and_marks_permanent(self, mock_session) -> None:
+        ws_id, org_id, user_id, parent_id = _ids(4)
+        svc = AttachmentService(mock_session)
+        _wire(svc)
+
+        att = _make_attachment(ws_id=ws_id, org_id=org_id, uploaded_by=user_id, is_temporary=True)
+        svc._repo.get = AsyncMock(return_value=att)
+
+        link = SimpleNamespace(
+            id=uuid.uuid4(),
+            attachment_id=att.id,
+            parent_kind="deal",
+            parent_id=parent_id,
+            usage="",
+            workspace_id=ws_id,
+            created_at=datetime.datetime.now(datetime.timezone.utc),
+        )
+        svc._link_repo.upsert = AsyncMock(return_value=link)
+        svc._repo.mark_permanent = AsyncMock(
+            side_effect=lambda a, attached_at: setattr(a, "is_temporary", False) or a
+        )
+
+        payload = AttachIn(
+            attachment_ids=[att.id],
+            parent_kind="deal",
+            parent_id=parent_id,
+        )
+        out = await svc.attach(payload, workspace_id=ws_id)
+
+        svc._link_repo.upsert.assert_awaited_once()
+        svc._repo.mark_permanent.assert_awaited_once()
+        assert len(out.links) == 1
+
+    @pytest.mark.asyncio
+    async def test_attach_is_idempotent_on_unique_key(self, mock_session) -> None:
+        """Calling attach twice for the same (attachment, parent_kind, parent_id, usage)
+        must not raise and must call upsert (which does nothing on conflict)."""
+        ws_id, org_id, parent_id = _ids(3)
+        svc = AttachmentService(mock_session)
+        _wire(svc)
+
+        att = _make_attachment(
+            ws_id=ws_id, org_id=org_id, is_temporary=False,
+            attached_at=datetime.datetime.now(datetime.timezone.utc)
+        )
+        svc._repo.get = AsyncMock(return_value=att)
+        link = SimpleNamespace(
+            id=uuid.uuid4(),
+            attachment_id=att.id,
+            parent_kind="task",
+            parent_id=parent_id,
+            usage="",
+            workspace_id=ws_id,
+            created_at=datetime.datetime.now(datetime.timezone.utc),
+        )
+        svc._link_repo.upsert = AsyncMock(return_value=link)
+        svc._repo.mark_permanent = AsyncMock()
+
+        payload = AttachIn(
+            attachment_ids=[att.id],
+            parent_kind="task",
+            parent_id=parent_id,
+        )
+        # Call twice
+        await svc.attach(payload, workspace_id=ws_id)
+        await svc.attach(payload, workspace_id=ws_id)
+
+        assert svc._link_repo.upsert.await_count == 2
+        # already permanent on second call, mark_permanent not called again
+        assert svc._repo.mark_permanent.await_count == 0
+
+    @pytest.mark.asyncio
+    async def test_attach_invalid_parent_kind_422(self, mock_session) -> None:
+        ws_id = uuid.uuid4()
+        svc = AttachmentService(mock_session)
+        _wire(svc)
+
+        payload = AttachIn(
+            attachment_ids=[uuid.uuid4()],
+            parent_kind="company",  # not a valid kind
+            parent_id=uuid.uuid4(),
+        )
+        with pytest.raises(AppError) as ei:
+            await svc.attach(payload, workspace_id=ws_id)
+        assert ei.value.status_code == 422
+        assert ei.value.code == "E_INVALID_PARENT_KIND"
+
+    @pytest.mark.asyncio
+    async def test_attach_missing_attachment_404(self, mock_session) -> None:
+        ws_id, parent_id = _ids(2)
+        svc = AttachmentService(mock_session)
+        _wire(svc)
+        svc._repo.get = AsyncMock(return_value=None)
+
+        payload = AttachIn(
+            attachment_ids=[uuid.uuid4()],
+            parent_kind="lead",
+            parent_id=parent_id,
+        )
+        with pytest.raises(AppError) as ei:
+            await svc.attach(payload, workspace_id=ws_id)
+        assert ei.value.status_code == 404
+        assert ei.value.code == "E_NOT_FOUND"
+
+
+# ---------------------------------------------------------------------------
+# Delete (soft) tests
+# ---------------------------------------------------------------------------
+
+
+class TestDelete:
+    @pytest.mark.asyncio
+    async def test_delete_soft_deletes_own_attachment(self, mock_session) -> None:
+        ws_id, user_id = _ids(2)
+        svc = AttachmentService(mock_session)
+        _wire(svc)
+
+        att = _make_attachment(ws_id=ws_id, uploaded_by=user_id)
+        svc._repo.get = AsyncMock(return_value=att)
+        svc._repo.soft_delete = AsyncMock()
+
+        await svc.delete(att.id, workspace_id=ws_id, caller_user_id=user_id, is_manager=False)
+        svc._repo.soft_delete.assert_awaited_once_with(att)
+
+    @pytest.mark.asyncio
+    async def test_delete_other_users_attachment_forbidden(self, mock_session) -> None:
+        ws_id, uploader, intruder = _ids(3)
+        svc = AttachmentService(mock_session)
+        _wire(svc)
+
+        att = _make_attachment(ws_id=ws_id, uploaded_by=uploader)
+        svc._repo.get = AsyncMock(return_value=att)
+
+        with pytest.raises(AppError) as ei:
+            await svc.delete(att.id, workspace_id=ws_id, caller_user_id=intruder, is_manager=False)
+        assert ei.value.status_code == 403
+        assert ei.value.code == "E_PERM_DENIED"
+
+    @pytest.mark.asyncio
+    async def test_delete_manager_can_delete_any(self, mock_session) -> None:
+        ws_id, uploader, mgr = _ids(3)
+        svc = AttachmentService(mock_session)
+        _wire(svc)
+
+        att = _make_attachment(ws_id=ws_id, uploaded_by=uploader)
+        svc._repo.get = AsyncMock(return_value=att)
+        svc._repo.soft_delete = AsyncMock()
+
+        # is_manager=True skips the ownership guard
+        await svc.delete(att.id, workspace_id=ws_id, caller_user_id=mgr, is_manager=True)
+        svc._repo.soft_delete.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_delete_not_found_404(self, mock_session) -> None:
+        ws_id = uuid.uuid4()
+        svc = AttachmentService(mock_session)
+        _wire(svc)
+        svc._repo.get = AsyncMock(return_value=None)
+
+        with pytest.raises(AppError) as ei:
+            await svc.delete(uuid.uuid4(), workspace_id=ws_id)
+        assert ei.value.status_code == 404
+
+
+# ---------------------------------------------------------------------------
+# Orphan purge tests
+# ---------------------------------------------------------------------------
+
+
+class TestOrphanPurge:
+    @pytest.mark.asyncio
+    async def test_purge_only_selects_stale_temporaries(self, mock_session) -> None:
+        ws_id = uuid.uuid4()
+        svc = AttachmentService(mock_session)
+        _wire(svc)
+
+        now = datetime.datetime.now(datetime.timezone.utc)
+        old_tmp = _make_attachment(ws_id=ws_id, is_temporary=True)
+        old_tmp.created_at = now - datetime.timedelta(hours=48)
+
+        permanent = _make_attachment(ws_id=ws_id, is_temporary=False)
+        permanent.created_at = now - datetime.timedelta(hours=48)
+
+        # Only stale temporaries returned by list_stale_temporaries
+        svc._repo.list_stale_temporaries = AsyncMock(return_value=[old_tmp])
+        svc._repo.soft_delete = AsyncMock()
+
+        deleted = await svc.purge_orphans(ttl_hours=24)
+        svc._repo.list_stale_temporaries.assert_awaited_once()
+        svc._repo.soft_delete.assert_awaited_once_with(old_tmp)
+        assert deleted == 1
+
+    @pytest.mark.asyncio
+    async def test_purge_returns_zero_when_nothing_stale(self, mock_session) -> None:
+        svc = AttachmentService(mock_session)
+        _wire(svc)
+        svc._repo.list_stale_temporaries = AsyncMock(return_value=[])
+        svc._repo.soft_delete = AsyncMock()
+
+        deleted = await svc.purge_orphans(ttl_hours=24)
+        assert deleted == 0
+        svc._repo.soft_delete.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_purge_calls_storage_delete(self, mock_session) -> None:
+        ws_id = uuid.uuid4()
+        svc = AttachmentService(mock_session)
+        _wire(svc)
+
+        att = _make_attachment(ws_id=ws_id, is_temporary=True)
+        att.storage_key = f"{ws_id}/some-file.pdf"
+        # Pre-load the in-memory storage
+        svc._storage._store[att.storage_key] = b"content"
+
+        svc._repo.list_stale_temporaries = AsyncMock(return_value=[att])
+        svc._repo.soft_delete = AsyncMock()
+
+        await svc.purge_orphans(ttl_hours=1)
+        # Storage object should be gone
+        assert not svc._storage.exists(att.storage_key)
