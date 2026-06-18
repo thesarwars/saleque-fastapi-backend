@@ -141,6 +141,27 @@ async def update_workspace(
     return _workspace_out(workspace)
 
 
+@router.get("/workspaces/{workspace_id}/forwarding-address")
+async def get_forwarding_address(
+    workspace_id: uuid.UUID,
+    user: Annotated[User, Depends(get_current_user)],
+) -> dict:
+    """Return the email forwarding address for a workspace (T20).
+
+    The forwarding address is derived as:
+        wsp-<workspace_id>@<inbound_email_domain>
+
+    The frontend should display this in workspace settings so users can
+    configure their email client / MTA to forward inbound mail here.
+
+    Response shape:
+        {"forwarding_address": "wsp-<uuid>@in.saleque.app", "workspace_id": "<uuid>"}
+    """
+    settings = get_settings()
+    forwarding_address = f"wsp-{workspace_id}@{settings.inbound_email_domain}"
+    return {"forwarding_address": forwarding_address, "workspace_id": str(workspace_id)}
+
+
 @router.post("/workspaces/switch", response_model=SwitchWorkspaceOut)
 async def switch_workspace(
     body: SwitchWorkspaceIn,
