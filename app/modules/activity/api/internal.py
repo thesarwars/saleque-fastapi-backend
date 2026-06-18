@@ -99,7 +99,8 @@ async def create_activity(
         actor_user_id=user.id,
     )
     await session.commit()
-    return ActivityOut.model_validate(activity)
+    # Resolve the actor (name/email) so the timeline shows a real name.
+    return await svc.serialize_one(activity)
 
 
 @router.patch(
@@ -119,7 +120,7 @@ async def edit_activity(
         activity_id, payload.body, workspace_id=uuid.UUID(claims.workspace_id)
     )
     await session.commit()
-    return ActivityOut.model_validate(activity)
+    return await svc.serialize_one(activity)
 
 
 @router.delete(

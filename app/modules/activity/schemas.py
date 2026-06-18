@@ -24,12 +24,24 @@ class ActivityUpdateIn(BaseModel):
     body: str = Field(..., min_length=1)
 
 
+class ActivityActorOut(BaseModel):
+    """Lightweight actor (user) info embedded in an activity for display."""
+
+    model_config = {"from_attributes": True}
+
+    id: uuid.UUID
+    full_name: Optional[str] = None
+    email: Optional[str] = None
+
+
 class ActivityOut(BaseModel):
     model_config = {"from_attributes": True}
 
     id: uuid.UUID
     workspace_id: uuid.UUID
     actor_user_id: Optional[uuid.UUID] = None
+    # Resolved actor record (None for inbound/system activities with no user).
+    actor: Optional[ActivityActorOut] = None
     parent_kind: str
     parent_id: Optional[uuid.UUID] = None
     kind: str

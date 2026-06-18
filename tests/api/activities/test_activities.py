@@ -274,6 +274,7 @@ async def test_create_activity_valid_parent_returns_201() -> None:
     with patch("app.modules.activity.api.internal.ActivityService") as MockSvc:
         instance = AsyncMock()
         instance.create_activity.return_value = activity_out
+        instance.serialize_one.return_value = activity_out
         MockSvc.return_value = instance
 
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
@@ -312,6 +313,7 @@ async def test_create_activity_xss_body_stripped_in_service() -> None:
     with patch("app.modules.activity.api.internal.ActivityService") as MockSvc:
         instance = AsyncMock()
         instance.create_activity.return_value = activity_out
+        instance.serialize_one.return_value = activity_out
         MockSvc.return_value = instance
 
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
@@ -351,6 +353,7 @@ async def test_create_activity_with_valid_mention_stored() -> None:
     with patch("app.modules.activity.api.internal.ActivityService") as MockSvc:
         instance = AsyncMock()
         instance.create_activity.return_value = activity_out
+        instance.serialize_one.return_value = activity_out
         MockSvc.return_value = instance
 
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
@@ -574,6 +577,7 @@ async def test_edit_activity_returns_200() -> None:
     with patch("app.modules.activity.api.internal.ActivityService") as MockSvc:
         instance = AsyncMock()
         instance.edit_note.return_value = activity_out
+        instance.serialize_one.return_value = activity_out
         MockSvc.return_value = instance
 
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
@@ -660,6 +664,7 @@ async def test_create_activity_unmatched_kind_returns_201() -> None:
     with patch("app.modules.activity.api.internal.ActivityService") as MockSvc:
         instance = AsyncMock()
         instance.create_activity.return_value = activity_out
+        instance.serialize_one.return_value = activity_out
         MockSvc.return_value = instance
 
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:

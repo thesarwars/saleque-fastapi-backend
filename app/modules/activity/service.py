@@ -8,7 +8,7 @@ import uuid
 from typing import TYPE_CHECKING, Any
 
 import bleach
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
@@ -16,11 +16,13 @@ from app.core.exceptions import AppError
 from app.modules.activity.models import Activity
 from app.modules.activity.repository import ActivityRepository
 from app.modules.activity.schemas import (
+    ActivityActorOut,
     ActivityCreateIn,
     ActivityListOut,
     ActivityOut,
     InboundEmailIn,
 )
+from app.modules.auth.models import User
 from app.modules.attachment.schemas import AttachIn
 from app.modules.attachment.service import AttachmentService
 from app.modules.organization.membership_service import MembershipService
@@ -166,6 +168,40 @@ class ActivityService:
                 resolved.append(str(member.user_id))
         return resolved
 
+    async def serialize_one(self, activity: Activity) -> ActivityOut:
+        """Serialize a single activity with its actor resolved (for create/edit)."""
+        items = await self._serialize_with_actors([activity])
+        return items[0]
+
+    async def _serialize_with_actors(
+        self, rows: list[Activity]
+    ) -> list[ActivityOut]:
+        """Batch-resolve actor users and embed them in the ActivityOut items.
+
+        A single query loads all distinct actor_user_ids referenced by the
+        rows, so the timeline can show real names instead of raw user ids.
+        """
+        actor_ids = {r.actor_user_id for r in rows if r.actor_user_id}
+        actors: dict[uuid.UUID, ActivityActorOut] = {}
+        if actor_ids:
+            result = await self._session.execute(
+                select(User.id, User.full_name, User.email).where(
+                    User.id.in_(actor_ids)
+                )
+            )
+            for row in result.all():
+                actors[row.id] = ActivityActorOut(
+                    id=row.id, full_name=row.full_name, email=row.email
+                )
+
+        items: list[ActivityOut] = []
+        for r in rows:
+            out = ActivityOut.model_validate(r)
+            if r.actor_user_id:
+                out.actor = actors.get(r.actor_user_id)
+            items.append(out)
+        return items
+
     async def list_for_record(
         self,
         *,
@@ -188,7 +224,7 @@ class ActivityService:
             parent_id=parent_id,
         )
         return ActivityListOut(
-            items=[ActivityOut.model_validate(r) for r in rows],
+            items=await self._serialize_with_actors(rows),
             next_cursor=next_cursor,
             total=total,
         )
@@ -208,7 +244,7 @@ class ActivityService:
         )
         total = await self._repo.count_unmatched(workspace_id=workspace_id)
         return ActivityListOut(
-            items=[ActivityOut.model_validate(r) for r in rows],
+            items=await self._serialize_with_actors(rows),
             next_cursor=next_cursor,
             total=total,
         )
