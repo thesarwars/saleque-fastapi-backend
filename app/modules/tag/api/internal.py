@@ -10,6 +10,7 @@ from app.core.dependencies import get_access_claims, get_current_user, get_db
 from app.core.exceptions import AppError
 from app.core.permissions import has_permission, require
 from app.core.security import AccessClaims
+from app.modules.audit_log.service import AuditLogService
 from app.modules.auth.models import User
 from app.modules.tag.schemas import RecordTagIn, TagCreateIn, TagListOut, TagOut
 from app.modules.tag.service import TagService
@@ -18,6 +19,24 @@ tag_router = APIRouter(prefix="/tags", tags=["tags"])
 record_tag_router = APIRouter(prefix="/records", tags=["tags"])
 
 _VALID_KINDS = {"lead", "account", "deal", "task"}
+
+
+async def _audit(
+    session: AsyncSession,
+    claims: AccessClaims,
+    user: User,
+    action: str,
+    tag_id: uuid.UUID | str,
+    metadata: dict | None = None,
+) -> None:
+    await AuditLogService(session).record(
+        action=action,
+        organization_id=uuid.UUID(claims.org_id),
+        user_id=user.id,
+        resource_type="tag",
+        resource_id=str(tag_id),
+        metadata=metadata,
+    )
 
 
 @tag_router.get("", response_model=TagListOut, dependencies=[require("read:tag:workspace")])
@@ -52,6 +71,7 @@ async def create_tag(
         name=payload.name,
         color=payload.color,
     )
+    await _audit(session, claims, user, "tag.created", tag.id, {"name": tag.name})
     await session.commit()
     return TagOut.model_validate(tag)
 
@@ -69,6 +89,7 @@ async def delete_tag(
 ) -> None:
     svc = TagService(session)
     await svc.delete_tag(tag_id, workspace_id=uuid.UUID(claims.workspace_id))
+    await _audit(session, claims, user, "tag.deleted", tag_id)
     await session.commit()
 
 
@@ -101,6 +122,7 @@ async def tag_record(
         tag_id=payload.tag_id,
         name=payload.name,
         color=payload.color,
+        allow_create=has_permission(claims.roles, "create:tag:workspace"),
     )
     await session.commit()
     return TagOut.model_validate(tag)

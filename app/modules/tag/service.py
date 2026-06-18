@@ -48,6 +48,7 @@ class TagService:
         tag_id: uuid.UUID | None = None,
         name: str | None = None,
         color: str | None = None,
+        allow_create: bool = True,
     ) -> Tag:
         if tag_id is None and name is None:
             raise AppError("E_VALIDATION", "tag_id or name is required", status_code=422)
@@ -59,6 +60,14 @@ class TagService:
             assert name is not None
             tag = await self._repo.get_by_name(name, workspace_id=workspace_id)
             if tag is None:
+                # Inline-create requires create:tag:workspace even though
+                # attaching an existing tag only needs the lighter perm.
+                if not allow_create:
+                    raise AppError(
+                        "E_PERM_DENIED",
+                        "You don't have permission to create tags",
+                        status_code=403,
+                    )
                 tag = await self._repo.create(workspace_id=workspace_id, name=name, color=color)
         await self._repo.add_to_record(
             workspace_id=workspace_id,
