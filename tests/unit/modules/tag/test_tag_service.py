@@ -15,7 +15,7 @@ import pytest
 from app.core.exceptions import AppError
 from app.modules.tag.service import TagService
 
-_WS = uuid.uuid4()
+_WS = uuid.uuid7()
 
 
 def _service() -> TagService:
@@ -26,7 +26,7 @@ def _service() -> TagService:
 
 async def test_create_duplicate_tag_rejected() -> None:
     svc = _service()
-    svc._repo.get_by_name.return_value = SimpleNamespace(id=uuid.uuid4(), name="vip")
+    svc._repo.get_by_name.return_value = SimpleNamespace(id=uuid.uuid7(), name="vip")
     with pytest.raises(AppError) as exc:
         await svc.create_tag(workspace_id=_WS, name="vip")
     assert exc.value.status_code == 409
@@ -50,7 +50,7 @@ async def test_inline_create_without_permission_blocked() -> None:
         await svc.tag_record(
             workspace_id=_WS,
             record_kind="lead",
-            record_id=uuid.uuid4(),
+            record_id=uuid.uuid7(),
             name="brand-new",
             allow_create=False,
         )
@@ -62,11 +62,11 @@ async def test_inline_create_without_permission_blocked() -> None:
 async def test_inline_create_with_permission_ok() -> None:
     svc = _service()
     svc._repo.get_by_name.return_value = None
-    svc._repo.create.return_value = SimpleNamespace(id=uuid.uuid4(), name="brand-new")
+    svc._repo.create.return_value = SimpleNamespace(id=uuid.uuid7(), name="brand-new")
     await svc.tag_record(
         workspace_id=_WS,
         record_kind="lead",
-        record_id=uuid.uuid4(),
+        record_id=uuid.uuid7(),
         name="brand-new",
         allow_create=True,
     )
@@ -77,11 +77,11 @@ async def test_inline_create_with_permission_ok() -> None:
 async def test_attach_existing_tag_unaffected_by_create_perm() -> None:
     # Attaching an existing tag (by name) does not require create permission.
     svc = _service()
-    svc._repo.get_by_name.return_value = SimpleNamespace(id=uuid.uuid4(), name="vip")
+    svc._repo.get_by_name.return_value = SimpleNamespace(id=uuid.uuid7(), name="vip")
     await svc.tag_record(
         workspace_id=_WS,
         record_kind="lead",
-        record_id=uuid.uuid4(),
+        record_id=uuid.uuid7(),
         name="vip",
         allow_create=False,
     )

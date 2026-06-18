@@ -16,7 +16,7 @@ import pytest
 from app.core.exceptions import AppError
 from app.modules.pipeline.service import PipelineService
 
-_WS = uuid.uuid4()
+_WS = uuid.uuid7()
 
 
 def _service(*, ref_count: int = 0) -> PipelineService:
@@ -32,12 +32,12 @@ def _service(*, ref_count: int = 0) -> PipelineService:
 
 
 def _pipeline(*, is_default: bool = False, kind: str = "deal") -> SimpleNamespace:
-    return SimpleNamespace(id=uuid.uuid4(), kind=kind, is_default=is_default)
+    return SimpleNamespace(id=uuid.uuid7(), kind=kind, is_default=is_default)
 
 
 def _stage(*, is_default: bool = False, is_terminal: bool = False) -> SimpleNamespace:
     return SimpleNamespace(
-        id=uuid.uuid4(), is_default=is_default, is_terminal=is_terminal
+        id=uuid.uuid7(), is_default=is_default, is_terminal=is_terminal
     )
 
 
@@ -49,7 +49,7 @@ async def test_delete_default_stage_blocked() -> None:
     svc._repo.get.return_value = _pipeline()
     svc._repo.get_stage.return_value = _stage(is_default=True)
     with pytest.raises(AppError) as exc:
-        await svc.delete_stage(uuid.uuid4(), uuid.uuid4(), workspace_id=_WS)
+        await svc.delete_stage(uuid.uuid7(), uuid.uuid7(), workspace_id=_WS)
     assert exc.value.status_code == 409
     svc._repo.soft_delete_stage.assert_not_called()
 
@@ -61,7 +61,7 @@ async def test_delete_terminal_stage_blocked() -> None:
     svc._repo.get.return_value = _pipeline()
     svc._repo.get_stage.return_value = _stage(is_default=False, is_terminal=True)
     with pytest.raises(AppError) as exc:
-        await svc.delete_stage(uuid.uuid4(), uuid.uuid4(), workspace_id=_WS)
+        await svc.delete_stage(uuid.uuid7(), uuid.uuid7(), workspace_id=_WS)
     assert exc.value.status_code == 409
     svc._repo.soft_delete_stage.assert_not_called()
 
@@ -71,7 +71,7 @@ async def test_delete_referenced_stage_blocked() -> None:
     svc._repo.get.return_value = _pipeline()
     svc._repo.get_stage.return_value = _stage(is_default=False)
     with pytest.raises(AppError) as exc:
-        await svc.delete_stage(uuid.uuid4(), uuid.uuid4(), workspace_id=_WS)
+        await svc.delete_stage(uuid.uuid7(), uuid.uuid7(), workspace_id=_WS)
     assert exc.value.status_code == 409
     assert "record" in exc.value.message
     svc._repo.soft_delete_stage.assert_not_called()
@@ -82,7 +82,7 @@ async def test_delete_unreferenced_stage_ok() -> None:
     svc._repo.get.return_value = _pipeline()
     stage = _stage(is_default=False)
     svc._repo.get_stage.return_value = stage
-    await svc.delete_stage(uuid.uuid4(), uuid.uuid4(), workspace_id=_WS)
+    await svc.delete_stage(uuid.uuid7(), uuid.uuid7(), workspace_id=_WS)
     svc._repo.soft_delete_stage.assert_awaited_once_with(stage)
 
 
@@ -93,7 +93,7 @@ async def test_delete_default_pipeline_blocked() -> None:
     svc = _service()
     svc._repo.get.return_value = _pipeline(is_default=True)
     with pytest.raises(AppError) as exc:
-        await svc.delete(uuid.uuid4(), workspace_id=_WS)
+        await svc.delete(uuid.uuid7(), workspace_id=_WS)
     assert exc.value.status_code == 409
     svc._repo.soft_delete.assert_not_called()
 
@@ -102,7 +102,7 @@ async def test_delete_referenced_pipeline_blocked() -> None:
     svc = _service(ref_count=1)
     svc._repo.get.return_value = _pipeline(is_default=False)
     with pytest.raises(AppError) as exc:
-        await svc.delete(uuid.uuid4(), workspace_id=_WS)
+        await svc.delete(uuid.uuid7(), workspace_id=_WS)
     assert exc.value.status_code == 409
     svc._repo.soft_delete.assert_not_called()
 
@@ -111,5 +111,5 @@ async def test_delete_unreferenced_pipeline_ok() -> None:
     svc = _service(ref_count=0)
     pipeline = _pipeline(is_default=False)
     svc._repo.get.return_value = pipeline
-    await svc.delete(uuid.uuid4(), workspace_id=_WS)
+    await svc.delete(uuid.uuid7(), workspace_id=_WS)
     svc._repo.soft_delete.assert_awaited_once_with(pipeline)
