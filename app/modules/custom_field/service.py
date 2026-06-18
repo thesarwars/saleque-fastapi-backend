@@ -19,6 +19,25 @@ from app.modules.custom_field.schemas import (
 _SELECT_TYPES = {"select", "multi_select"}
 
 
+def _validate_value_against_options(field, value) -> None:
+    """Reject a select/multi_select value that isn't one of the field's choices.
+
+    A null value clears the field and is always allowed; option validation only
+    applies to select-typed fields (EPIC-09 quality AC).
+    """
+    if field.field_type not in _SELECT_TYPES or value is None:
+        return
+    choices = set((field.options or {}).get("choices") or [])
+    supplied = value if isinstance(value, list) else [value]
+    invalid = [v for v in supplied if v not in choices]
+    if invalid:
+        raise AppError(
+            "E_VALIDATION",
+            f"invalid option(s) for field '{field.name}': {invalid}",
+            status_code=422,
+        )
+
+
 class CustomFieldService:
     def __init__(self, session: AsyncSession) -> None:
         self._repo = CustomFieldRepository(session)
@@ -106,6 +125,7 @@ class CustomFieldService:
         field = await self._repo.get(field_id, workspace_id=workspace_id)
         if field is None:
             raise AppError("E_NOT_FOUND", "Custom field not found", status_code=404)
+        _validate_value_against_options(field, value)
         return await self._repo.set_value(
             workspace_id=workspace_id,
             custom_field_id=field_id,
