@@ -10,6 +10,8 @@ VALID_STATUSES = {"Champion", "Strategic", "Growth", "Seed"}
 
 
 class AccountCreateIn(BaseModel):
+    # Optional {custom_field_id: value} map; required fields enforced on create.
+    custom_fields: Optional[dict[str, Any]] = None
     name: str = Field(..., min_length=1, max_length=512)
     region: Optional[str] = None
     industry: Optional[str] = None

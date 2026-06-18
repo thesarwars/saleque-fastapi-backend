@@ -13,6 +13,7 @@ from app.core.permissions import has_permission, require
 from app.core.security import AccessClaims
 from app.modules.audit_log.service import AuditLogService
 from app.modules.auth.models import User
+from app.modules.custom_field.service import CustomFieldService
 from app.modules.deal.events import (
     DEAL_CREATED,
     DEAL_DELETED,
@@ -127,6 +128,12 @@ async def create_deal(
         organization_id=uuid.UUID(claims.org_id),
         workspace_id=uuid.UUID(claims.workspace_id),
         owner_user_id=user.id,
+    )
+    await CustomFieldService(session).apply_for_create(
+        workspace_id=uuid.UUID(claims.workspace_id),
+        record_kind="deal",
+        record_id=deal.id,
+        supplied=payload.custom_fields,
     )
     await _audit(session, claims, user, DEAL_CREATED, deal.id, {"name": deal.name})
     await session.commit()

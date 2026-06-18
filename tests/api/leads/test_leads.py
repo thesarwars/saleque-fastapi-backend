@@ -150,10 +150,13 @@ async def test_create_lead_returns_201() -> None:
     app = _lead_app()
     lead_out = _make_lead_out(full_name="Bob Jones")
 
-    with patch("app.modules.lead.api.internal.LeadService") as MockSvc:
+    with patch("app.modules.lead.api.internal.LeadService") as MockSvc, patch(
+        "app.modules.lead.api.internal.CustomFieldService"
+    ) as MockCF:
         instance = AsyncMock()
         instance.create.return_value = MagicMock(**lead_out.model_dump())
         MockSvc.return_value = instance
+        MockCF.return_value = AsyncMock()
 
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             response = await client.post(

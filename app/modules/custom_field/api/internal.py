@@ -10,6 +10,7 @@ from app.core.dependencies import get_access_claims, get_current_user, get_db
 from app.core.exceptions import AppError
 from app.core.permissions import has_permission, require
 from app.core.security import AccessClaims
+from app.modules.audit_log.service import AuditLogService
 from app.modules.auth.models import User
 from app.modules.custom_field.schemas import (
     CustomFieldCreateIn,
@@ -23,6 +24,24 @@ from app.modules.custom_field.service import CustomFieldService
 
 cf_router = APIRouter(prefix="/custom-fields", tags=["custom-fields"])
 cf_value_router = APIRouter(prefix="/records", tags=["custom-fields"])
+
+
+async def _audit(
+    session: AsyncSession,
+    claims: AccessClaims,
+    user: User,
+    action: str,
+    field_id: uuid.UUID | str,
+    metadata: dict | None = None,
+) -> None:
+    await AuditLogService(session).record(
+        action=action,
+        organization_id=uuid.UUID(claims.org_id),
+        user_id=user.id,
+        resource_type="custom_field",
+        resource_id=str(field_id),
+        metadata=metadata,
+    )
 
 
 @cf_router.get(
@@ -63,6 +82,10 @@ async def create_custom_field(
 ) -> CustomFieldOut:
     svc = CustomFieldService(session)
     field = await svc.create_field(payload, workspace_id=uuid.UUID(claims.workspace_id))
+    await _audit(
+        session, claims, user, "custom_field.created", field.id,
+        {"name": field.name, "field_type": field.field_type},
+    )
     await session.commit()
     return CustomFieldOut.model_validate(field)
 
@@ -83,6 +106,10 @@ async def update_custom_field(
     field = await svc.update_field(
         field_id, payload, workspace_id=uuid.UUID(claims.workspace_id)
     )
+    await _audit(
+        session, claims, user, "custom_field.updated", field_id,
+        payload.model_dump(exclude_unset=True),
+    )
     await session.commit()
     return CustomFieldOut.model_validate(field)
 
@@ -100,6 +127,7 @@ async def delete_custom_field(
 ) -> None:
     svc = CustomFieldService(session)
     await svc.delete_field(field_id, workspace_id=uuid.UUID(claims.workspace_id))
+    await _audit(session, claims, user, "custom_field.deleted", field_id)
     await session.commit()
 
 

@@ -13,6 +13,8 @@ VALID_STATUSES = {"Qualified", "Hot", "Warm", "Natural", "Cold"}
 
 
 class LeadCreateIn(BaseModel):
+    # Optional {custom_field_id: value} map; required fields enforced on create.
+    custom_fields: Optional[dict[str, Any]] = None
     full_name: str = Field(..., min_length=1, max_length=512)
     company_name: Optional[str] = None
     title: Optional[str] = None

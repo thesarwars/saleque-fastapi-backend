@@ -16,7 +16,7 @@ from app.modules.custom_field.schemas import (
     CustomFieldValueOut,
 )
 
-_SELECT_TYPES = {"select", "multi_select"}
+_SELECT_TYPES = {"single_select", "multi_select"}
 
 
 def _validate_value_against_options(field, value) -> None:
@@ -95,9 +95,99 @@ class CustomFieldService:
         if field is None:
             raise AppError("E_NOT_FOUND", "Custom field not found", status_code=404)
         updates = payload.model_dump(exclude_unset=True)
+        # confirm_option_removal is a control flag, not a model column.
+        confirm = updates.pop("confirm_option_removal", False)
+
+        # A field cannot change type once values exist (EPIC-09 risk control).
+        new_type = updates.get("field_type")
+        if new_type is not None and new_type != field.field_type:
+            if await self._repo.has_values(field_id):
+                raise AppError(
+                    "E_CONFLICT",
+                    "Cannot change the type of a field that already has values",
+                    status_code=409,
+                )
+        effective_type = new_type or field.field_type
+
+        # Removing an existing select option requires confirmation; on confirm
+        # the affected stored values are reassigned to NULL in this transaction.
+        removed: set[str] = set()
         if "options" in updates and updates["options"] is not None:
-            updates["options"] = {"choices": updates["options"]}
-        return await self._repo.update(field, **updates)
+            new_choices = list(updates["options"])
+            old_choices = set((field.options or {}).get("choices") or [])
+            removed = old_choices - set(new_choices)
+            if removed and not confirm:
+                raise AppError(
+                    "E_CONFLICT",
+                    f"Removing option(s) {sorted(removed)} requires confirmation",
+                    status_code=409,
+                )
+            updates["options"] = {"choices": new_choices}
+
+        updated = await self._repo.update(field, **updates)
+
+        if removed:
+            await self._repo.null_values_for_removed_options(
+                field_id=field_id,
+                workspace_id=workspace_id,
+                removed=removed,
+                is_multi=(effective_type == "multi_select"),
+            )
+        return updated
+
+    async def validate_required_for_create(
+        self,
+        *,
+        workspace_id: uuid.UUID,
+        record_kind: str,
+        supplied: dict[str, Any] | None,
+    ) -> dict[str, Any]:
+        """Ensure every required custom field for this record kind is supplied.
+
+        Called inside a record module's create transaction (lead/account/deal/
+        task) BEFORE the record is persisted, so a missing required field aborts
+        the whole create atomically. Returns the supplied map for the caller to
+        persist via ``set_value``. Raises 422 naming the first missing field.
+        """
+        supplied = supplied or {}
+        required = await self._repo.list_required(
+            workspace_id=workspace_id, applies_to=record_kind
+        )
+        for field in required:
+            val = supplied.get(str(field.id))
+            if val is None or val == "" or val == []:
+                raise AppError(
+                    "E_VALIDATION",
+                    f"custom field '{field.name}' is required",
+                    status_code=422,
+                )
+        return supplied
+
+    async def apply_for_create(
+        self,
+        *,
+        workspace_id: uuid.UUID,
+        record_kind: str,
+        record_id: uuid.UUID,
+        supplied: dict[str, Any] | None,
+    ) -> None:
+        """Validate required custom fields and persist supplied values.
+
+        Runs inside the record's create transaction; a missing required field
+        raises 422 and rolls the whole create back. Each supplied value is
+        option-validated by ``set_value``.
+        """
+        supplied = await self.validate_required_for_create(
+            workspace_id=workspace_id, record_kind=record_kind, supplied=supplied
+        )
+        for fid, val in supplied.items():
+            await self.set_value(
+                workspace_id=workspace_id,
+                field_id=uuid.UUID(fid) if isinstance(fid, str) else fid,
+                record_kind=record_kind,
+                record_id=record_id,
+                value=val,
+            )
 
     async def delete_field(
         self, field_id: uuid.UUID, *, workspace_id: uuid.UUID

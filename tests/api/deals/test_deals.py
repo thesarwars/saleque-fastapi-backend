@@ -168,10 +168,13 @@ async def test_create_deal_allowed_for_member() -> None:
     app = _deal_app(roles=["member"])
     deal_out = _make_deal_out()
 
-    with patch("app.modules.deal.api.internal.DealService") as MockSvc:
+    with patch("app.modules.deal.api.internal.DealService") as MockSvc, patch(
+        "app.modules.deal.api.internal.CustomFieldService"
+    ) as MockCF:
         instance = AsyncMock()
         instance.create.return_value = deal_out
         MockSvc.return_value = instance
+        MockCF.return_value = AsyncMock()
 
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             response = await client.post(
@@ -404,10 +407,13 @@ async def test_create_deal_returns_201() -> None:
     app = _deal_app()
     deal_out = _make_deal_out(name="New Pipeline Deal")
 
-    with patch("app.modules.deal.api.internal.DealService") as MockSvc:
+    with patch("app.modules.deal.api.internal.DealService") as MockSvc, patch(
+        "app.modules.deal.api.internal.CustomFieldService"
+    ) as MockCF:
         instance = AsyncMock()
         instance.create.return_value = deal_out
         MockSvc.return_value = instance
+        MockCF.return_value = AsyncMock()
 
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             response = await client.post(
