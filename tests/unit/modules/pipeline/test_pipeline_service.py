@@ -35,8 +35,10 @@ def _pipeline(*, is_default: bool = False, kind: str = "deal") -> SimpleNamespac
     return SimpleNamespace(id=uuid.uuid4(), kind=kind, is_default=is_default)
 
 
-def _stage(*, is_default: bool = False) -> SimpleNamespace:
-    return SimpleNamespace(id=uuid.uuid4(), is_default=is_default)
+def _stage(*, is_default: bool = False, is_terminal: bool = False) -> SimpleNamespace:
+    return SimpleNamespace(
+        id=uuid.uuid4(), is_default=is_default, is_terminal=is_terminal
+    )
 
 
 # --- stage deletes ---------------------------------------------------------
@@ -46,6 +48,18 @@ async def test_delete_default_stage_blocked() -> None:
     svc = _service()
     svc._repo.get.return_value = _pipeline()
     svc._repo.get_stage.return_value = _stage(is_default=True)
+    with pytest.raises(AppError) as exc:
+        await svc.delete_stage(uuid.uuid4(), uuid.uuid4(), workspace_id=_WS)
+    assert exc.value.status_code == 409
+    svc._repo.soft_delete_stage.assert_not_called()
+
+
+async def test_delete_terminal_stage_blocked() -> None:
+    # Terminal stages (e.g. Closed Won/Lost, Done) are seeded and must not be
+    # deletable even though is_default may not be set on every code path.
+    svc = _service()
+    svc._repo.get.return_value = _pipeline()
+    svc._repo.get_stage.return_value = _stage(is_default=False, is_terminal=True)
     with pytest.raises(AppError) as exc:
         await svc.delete_stage(uuid.uuid4(), uuid.uuid4(), workspace_id=_WS)
     assert exc.value.status_code == 409

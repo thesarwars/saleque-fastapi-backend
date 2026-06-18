@@ -152,7 +152,7 @@ class PipelineService:
         stage = await self._repo.get_stage(stage_id, pipeline_id=pipeline_id)
         if stage is None:
             raise AppError("E_NOT_FOUND", "Pipeline stage not found", status_code=404)
-        if stage.is_default:
+        if stage.is_default or stage.is_terminal:
             raise AppError(
                 "E_CONFLICT", "Cannot delete the default stage", status_code=409
             )
@@ -176,7 +176,7 @@ class PipelineService:
     ) -> Pipeline:
         p = await self.get(pipeline_id, workspace_id=workspace_id)
         items = [(item.id, item.position) for item in payload.stages]
-        await self._repo.reorder_stages(pipeline_id, items)
+        await self._repo.reorder_stages(pipeline_id, workspace_id, items)
         return await self._repo.get(pipeline_id, workspace_id=workspace_id)  # type: ignore[return-value]
 
     @staticmethod
@@ -208,7 +208,7 @@ class PipelineService:
                 workspace_id=workspace_id,
                 name=name,
                 position=i,
-                is_default=(i == 0),
+                is_default=True,
                 is_terminal=is_terminal,
                 win=win,
             )
@@ -231,6 +231,6 @@ class PipelineService:
                 workspace_id=workspace_id,
                 name=name,
                 position=i,
-                is_default=(i == 0),
+                is_default=True,
                 is_terminal=is_terminal,
             )
