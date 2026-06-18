@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import uuid
 
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import AppError
@@ -20,6 +21,33 @@ from app.modules.pipeline.schemas import (
 class PipelineService:
     def __init__(self, session: AsyncSession) -> None:
         self._repo = PipelineRepository(session)
+        self._session = session
+
+    async def _count_records(
+        self,
+        *,
+        kind: str,
+        workspace_id: uuid.UUID,
+        column: str,
+        value: uuid.UUID,
+    ) -> int:
+        """Count live records (deals/tasks) referencing a pipeline or stage.
+
+        `kind` selects the table (deal→deals, task→tasks); `column` is
+        `pipeline_id` or `stage_id`. Used to block destructive deletes that
+        would orphan records (the FK is RESTRICT, but deletes here are soft so
+        the constraint never fires — we must check explicitly).
+        """
+        table = "deals" if kind == "deal" else "tasks"
+        result = await self._session.execute(
+            text(
+                f"SELECT count(*) FROM {table}"
+                f" WHERE {column} = :val AND workspace_id = :ws"
+                f" AND deleted_at IS NULL"
+            ),
+            {"val": str(value), "ws": str(workspace_id)},
+        )
+        return int(result.scalar() or 0)
 
     async def list(
         self, *, workspace_id: uuid.UUID, kind: str | None = None
@@ -62,6 +90,19 @@ class PipelineService:
 
     async def delete(self, pipeline_id: uuid.UUID, *, workspace_id: uuid.UUID) -> None:
         p = await self.get(pipeline_id, workspace_id=workspace_id)
+        if p.is_default:
+            raise AppError(
+                "E_CONFLICT", "Cannot delete the default pipeline", status_code=409
+            )
+        refs = await self._count_records(
+            kind=p.kind, workspace_id=workspace_id, column="pipeline_id", value=p.id
+        )
+        if refs:
+            raise AppError(
+                "E_CONFLICT",
+                f"Cannot delete a pipeline that {refs} record(s) still use",
+                status_code=409,
+            )
         await self._repo.soft_delete(p)
 
     async def create_stage(
@@ -107,13 +148,22 @@ class PipelineService:
         *,
         workspace_id: uuid.UUID,
     ) -> None:
-        await self.get(pipeline_id, workspace_id=workspace_id)
+        p = await self.get(pipeline_id, workspace_id=workspace_id)
         stage = await self._repo.get_stage(stage_id, pipeline_id=pipeline_id)
         if stage is None:
             raise AppError("E_NOT_FOUND", "Pipeline stage not found", status_code=404)
         if stage.is_default:
             raise AppError(
                 "E_CONFLICT", "Cannot delete the default stage", status_code=409
+            )
+        refs = await self._count_records(
+            kind=p.kind, workspace_id=workspace_id, column="stage_id", value=stage.id
+        )
+        if refs:
+            raise AppError(
+                "E_CONFLICT",
+                f"Cannot delete a stage that {refs} record(s) still use",
+                status_code=409,
             )
         await self._repo.soft_delete_stage(stage)
 
