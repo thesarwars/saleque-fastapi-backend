@@ -174,7 +174,8 @@ class PipelineService:
         *,
         workspace_id: uuid.UUID,
     ) -> Pipeline:
-        p = await self.get(pipeline_id, workspace_id=workspace_id)
+        # Existence/authorization check (raises 404 if not in this workspace).
+        await self.get(pipeline_id, workspace_id=workspace_id)
         items = [(item.id, item.position) for item in payload.stages]
         await self._repo.reorder_stages(pipeline_id, workspace_id, items)
         return await self._repo.get(pipeline_id, workspace_id=workspace_id)  # type: ignore[return-value]
