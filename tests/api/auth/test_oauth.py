@@ -30,7 +30,7 @@ def oauth_app():
     )
     mock_service.oauth_callback.return_value = OAuthCallbackInternalResult(
         access_token="oauth-access",
-        session_id=uuid.uuid4(),
+        session_id=uuid.uuid7(),
         raw_refresh_token="oauth-refresh",
     )
     app.dependency_overrides[get_auth_service] = lambda: mock_service

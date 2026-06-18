@@ -27,7 +27,7 @@ def verify_app():
     mock_service = AsyncMock(spec=AuthService)
     from app.modules.auth.service import VerifyEmailInternalResult
 
-    user_id = uuid.uuid4()
+    user_id = uuid.uuid7()
     mock_service.verify_email.return_value = VerifyEmailInternalResult(
         response=VerifyEmailOut(
             verified=True,
@@ -40,7 +40,7 @@ def verify_app():
                 status="active",
             ),
         ),
-        session_id=uuid.uuid4(),
+        session_id=uuid.uuid7(),
         raw_refresh_token="refresh.raw",
     )
     app.dependency_overrides[get_auth_service] = lambda: mock_service

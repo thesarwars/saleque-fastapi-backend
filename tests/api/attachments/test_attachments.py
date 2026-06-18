@@ -29,11 +29,11 @@ from app.modules.auth.models import User
 # Constants
 # ---------------------------------------------------------------------------
 
-_ORG_ID = uuid.uuid4()
-_WS_ID = uuid.uuid4()
-_USER_ID = uuid.uuid4()
-_ATT_ID = uuid.uuid4()
-_PARENT_ID = uuid.uuid4()
+_ORG_ID = uuid.uuid7()
+_WS_ID = uuid.uuid7()
+_USER_ID = uuid.uuid7()
+_ATT_ID = uuid.uuid7()
+_PARENT_ID = uuid.uuid7()
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -53,7 +53,7 @@ def _make_claims(roles: list[str] | None = None) -> AccessClaims:
         org_id=str(_ORG_ID),
         workspace_id=str(_WS_ID),
         roles=["owner"] if roles is None else roles,
-        jti=str(uuid.uuid4()),
+        jti=str(uuid.uuid7()),
     )
 
 
@@ -85,7 +85,7 @@ def _make_link_out(att_out: AttachmentOut | None = None) -> AttachmentLinkOut:
     if att_out is None:
         att_out = _make_att_out()
     return AttachmentLinkOut(
-        id=uuid.uuid4(),
+        id=uuid.uuid7(),
         attachment_id=att_out.id,
         parent_kind="deal",
         parent_id=_PARENT_ID,
@@ -357,7 +357,7 @@ async def test_download_not_found_404() -> None:
         )
         MockSvc.return_value = inst
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-            response = await client.get(f"/api/internal/attachments/{uuid.uuid4()}/download")
+            response = await client.get(f"/api/internal/attachments/{uuid.uuid7()}/download")
     assert response.status_code == 404
     assert response.json()["error"]["code"] == "E_NOT_FOUND"
 

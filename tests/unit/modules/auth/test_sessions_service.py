@@ -30,8 +30,8 @@ def auth_service(mock_session: AsyncMock, mock_redis: AsyncMock) -> AuthService:
 
 @pytest.fixture
 def active_context() -> ActiveContext:
-    org_id = uuid.uuid4()
-    ws_id = uuid.uuid4()
+    org_id = uuid.uuid7()
+    ws_id = uuid.uuid7()
     return ActiveContext(
         organization_id=org_id,
         organization_name="Org",
@@ -51,9 +51,9 @@ def _make_session(
     raw = raw_token or generate_opaque_token()
     now = datetime.now(UTC)
     row = UserSession(
-        id=uuid.uuid4(),
-        user_id=user_id or uuid.uuid4(),
-        family_id=uuid.uuid4(),
+        id=uuid.uuid7(),
+        user_id=user_id or uuid.uuid7(),
+        family_id=uuid.uuid7(),
         refresh_token_hash=hash_token(raw),
         expires_at=now + timedelta(days=30),
         created_at=now,
@@ -67,7 +67,7 @@ async def test_refresh_rotates_session(
     auth_service: AuthService, active_context: ActiveContext
 ) -> None:
     user = User(
-        id=uuid.uuid4(),
+        id=uuid.uuid7(),
         email="u@example.com",
         full_name="User",
         password_hash="x",
@@ -80,7 +80,7 @@ async def test_refresh_rotates_session(
     auth_service.audit.record = AsyncMock()
 
     async def _create(row: UserSession) -> UserSession:
-        row.id = uuid.uuid4()
+        row.id = uuid.uuid7()
         return row
 
     auth_service.sessions.create = AsyncMock(side_effect=_create)
@@ -115,7 +115,7 @@ async def test_refresh_reuse_revokes_family(auth_service: AuthService) -> None:
 
 @pytest.mark.asyncio
 async def test_logout_revokes_owned_session(auth_service: AuthService) -> None:
-    user_id = uuid.uuid4()
+    user_id = uuid.uuid7()
     session_row, _ = _make_session(user_id=user_id)
     auth_service.sessions.get_by_id = AsyncMock(return_value=session_row)
     auth_service.sessions.revoke = AsyncMock()
@@ -127,15 +127,15 @@ async def test_logout_revokes_owned_session(auth_service: AuthService) -> None:
 
 @pytest.mark.asyncio
 async def test_list_sessions_marks_current(auth_service: AuthService) -> None:
-    user_id = uuid.uuid4()
-    current_id = uuid.uuid4()
-    other_id = uuid.uuid4()
+    user_id = uuid.uuid7()
+    current_id = uuid.uuid7()
+    other_id = uuid.uuid7()
     now = datetime.now(UTC)
     sessions = [
         UserSession(
             id=current_id,
             user_id=user_id,
-            family_id=uuid.uuid4(),
+            family_id=uuid.uuid7(),
             refresh_token_hash="a",
             expires_at=now + timedelta(days=1),
             created_at=now,
@@ -145,7 +145,7 @@ async def test_list_sessions_marks_current(auth_service: AuthService) -> None:
         UserSession(
             id=other_id,
             user_id=user_id,
-            family_id=uuid.uuid4(),
+            family_id=uuid.uuid7(),
             refresh_token_hash="b",
             expires_at=now + timedelta(days=1),
             created_at=now,
@@ -161,8 +161,8 @@ async def test_list_sessions_marks_current(auth_service: AuthService) -> None:
 
 @pytest.mark.asyncio
 async def test_sign_out_others(auth_service: AuthService) -> None:
-    user_id = uuid.uuid4()
-    current_id = uuid.uuid4()
+    user_id = uuid.uuid7()
+    current_id = uuid.uuid7()
     other = _make_session(user_id=user_id)[0]
     auth_service.sessions.list_active_for_user = AsyncMock(return_value=[other])
     auth_service.sessions.revoke_all_for_user_except = AsyncMock()

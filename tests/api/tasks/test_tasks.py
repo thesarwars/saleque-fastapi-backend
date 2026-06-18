@@ -25,12 +25,12 @@ from unittest.mock import MagicMock
 # Helpers
 # ---------------------------------------------------------------------------
 
-_ORG_ID = uuid.uuid4()
-_WS_ID = uuid.uuid4()
-_USER_ID = uuid.uuid4()
-_TASK_ID = uuid.uuid4()
-_PIPELINE_ID = uuid.uuid4()
-_STAGE_ID = uuid.uuid4()
+_ORG_ID = uuid.uuid7()
+_WS_ID = uuid.uuid7()
+_USER_ID = uuid.uuid7()
+_TASK_ID = uuid.uuid7()
+_PIPELINE_ID = uuid.uuid7()
+_STAGE_ID = uuid.uuid7()
 
 
 def _make_user() -> User:
@@ -46,7 +46,7 @@ def _make_claims(roles: list[str] | None = None) -> AccessClaims:
         org_id=str(_ORG_ID),
         workspace_id=str(_WS_ID),
         roles=["owner"] if roles is None else roles,
-        jti=str(uuid.uuid4()),
+        jti=str(uuid.uuid7()),
     )
 
 
@@ -196,7 +196,7 @@ async def test_list_returns_items() -> None:
 @pytest.mark.asyncio
 async def test_list_forwards_filters() -> None:
     app = _task_app()
-    assignee = uuid.uuid4()
+    assignee = uuid.uuid7()
     with patch("app.modules.task.api.internal.TaskService") as MockSvc:
         inst = AsyncMock()
         inst.list.return_value = TaskListOut(items=[], next_cursor=None, total=0)
@@ -267,7 +267,7 @@ async def test_get_not_found_404() -> None:
         inst.get.side_effect = AppError("E_NOT_FOUND", "Task not found", status_code=404)
         MockSvc.return_value = inst
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-            response = await client.get(f"/api/internal/tasks/{uuid.uuid4()}")
+            response = await client.get(f"/api/internal/tasks/{uuid.uuid7()}")
     assert response.status_code == 404
     assert response.json()["error"]["code"] == "E_NOT_FOUND"
 
@@ -376,7 +376,7 @@ async def test_complete_timer_running_409() -> None:
 async def test_timer_start_returns_shape() -> None:
     app = _task_app()
     now = datetime.datetime.now(datetime.timezone.utc)
-    other = uuid.uuid4()
+    other = uuid.uuid7()
     with patch("app.modules.task.api.internal.TaskService") as MockSvc:
         inst = AsyncMock()
         inst.start_timer.return_value = TimerStartOut(
@@ -455,8 +455,8 @@ async def test_board_returns_stage_shape() -> None:
         inst = AsyncMock()
         inst.board.return_value = BoardOut(
             stages=[
-                BoardStageOut(id=uuid.uuid4(), name="To Do", color=None, tasks=[_make_task_out()], next_cursor=None),
-                BoardStageOut(id=uuid.uuid4(), name="Done", color=None, tasks=[], next_cursor=None),
+                BoardStageOut(id=uuid.uuid7(), name="To Do", color=None, tasks=[_make_task_out()], next_cursor=None),
+                BoardStageOut(id=uuid.uuid7(), name="Done", color=None, tasks=[], next_cursor=None),
             ]
         )
         MockSvc.return_value = inst

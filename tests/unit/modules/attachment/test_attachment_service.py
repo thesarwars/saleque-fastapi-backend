@@ -33,20 +33,20 @@ def mock_session() -> AsyncMock:
 
 
 def _ids(n: int = 1) -> list[uuid.UUID]:
-    return [uuid.uuid4() for _ in range(n)]
+    return [uuid.uuid7() for _ in range(n)]
 
 
 def _make_attachment(*, ws_id, org_id=None, uploaded_by=None, **over) -> SimpleNamespace:
     now = datetime.datetime.now(datetime.timezone.utc)
     base = dict(
-        id=uuid.uuid4(),
-        organization_id=org_id or uuid.uuid4(),
+        id=uuid.uuid7(),
+        organization_id=org_id or uuid.uuid7(),
         workspace_id=ws_id,
         uploaded_by=uploaded_by,
         name="test.pdf",
         mime_type="application/pdf",
         size_bytes=1024,
-        storage_key=f"{ws_id}/{uuid.uuid4()}-test.pdf",
+        storage_key=f"{ws_id}/{uuid.uuid7()}-test.pdf",
         storage_backend="local",
         source="user_upload",
         is_temporary=True,
@@ -66,7 +66,7 @@ class _MockStorage:
         self._store: dict[str, bytes] = {}
 
     def save(self, workspace_id, key_hint, fileobj, content_type) -> str:
-        key = f"{workspace_id}/{uuid.uuid4()}-{key_hint}"
+        key = f"{workspace_id}/{uuid.uuid7()}-{key_hint}"
         data = fileobj if isinstance(fileobj, bytes) else fileobj.read()
         self._store[key] = data
         return key
@@ -198,7 +198,7 @@ class TestAttach:
         svc._repo.get = AsyncMock(return_value=att)
 
         link = SimpleNamespace(
-            id=uuid.uuid4(),
+            id=uuid.uuid7(),
             attachment_id=att.id,
             parent_kind="deal",
             parent_id=parent_id,
@@ -236,7 +236,7 @@ class TestAttach:
         )
         svc._repo.get = AsyncMock(return_value=att)
         link = SimpleNamespace(
-            id=uuid.uuid4(),
+            id=uuid.uuid7(),
             attachment_id=att.id,
             parent_kind="task",
             parent_id=parent_id,
@@ -262,14 +262,14 @@ class TestAttach:
 
     @pytest.mark.asyncio
     async def test_attach_invalid_parent_kind_422(self, mock_session) -> None:
-        ws_id = uuid.uuid4()
+        ws_id = uuid.uuid7()
         svc = AttachmentService(mock_session)
         _wire(svc)
 
         payload = AttachIn(
-            attachment_ids=[uuid.uuid4()],
+            attachment_ids=[uuid.uuid7()],
             parent_kind="company",  # not a valid kind
-            parent_id=uuid.uuid4(),
+            parent_id=uuid.uuid7(),
         )
         with pytest.raises(AppError) as ei:
             await svc.attach(payload, workspace_id=ws_id)
@@ -284,7 +284,7 @@ class TestAttach:
         svc._repo.get = AsyncMock(return_value=None)
 
         payload = AttachIn(
-            attachment_ids=[uuid.uuid4()],
+            attachment_ids=[uuid.uuid7()],
             parent_kind="lead",
             parent_id=parent_id,
         )
@@ -343,13 +343,13 @@ class TestDelete:
 
     @pytest.mark.asyncio
     async def test_delete_not_found_404(self, mock_session) -> None:
-        ws_id = uuid.uuid4()
+        ws_id = uuid.uuid7()
         svc = AttachmentService(mock_session)
         _wire(svc)
         svc._repo.get = AsyncMock(return_value=None)
 
         with pytest.raises(AppError) as ei:
-            await svc.delete(uuid.uuid4(), workspace_id=ws_id)
+            await svc.delete(uuid.uuid7(), workspace_id=ws_id)
         assert ei.value.status_code == 404
 
 
@@ -361,7 +361,7 @@ class TestDelete:
 class TestOrphanPurge:
     @pytest.mark.asyncio
     async def test_purge_only_selects_stale_temporaries(self, mock_session) -> None:
-        ws_id = uuid.uuid4()
+        ws_id = uuid.uuid7()
         svc = AttachmentService(mock_session)
         _wire(svc)
 
@@ -394,7 +394,7 @@ class TestOrphanPurge:
 
     @pytest.mark.asyncio
     async def test_purge_calls_storage_delete(self, mock_session) -> None:
-        ws_id = uuid.uuid4()
+        ws_id = uuid.uuid7()
         svc = AttachmentService(mock_session)
         _wire(svc)
 

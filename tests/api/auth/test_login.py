@@ -25,9 +25,9 @@ def login_app():
     app.dependency_overrides[get_db] = _mock_get_db
     mock_service = AsyncMock(spec=AuthService)
 
-    org_id = uuid.uuid4()
-    ws_id = uuid.uuid4()
-    user_id = uuid.uuid4()
+    org_id = uuid.uuid7()
+    ws_id = uuid.uuid7()
+    user_id = uuid.uuid7()
     mock_service.login_from_body.return_value = LoginInternalResult(
         response=LoginOut(
             access_token="access-token",
@@ -46,7 +46,7 @@ def login_app():
             ),
             verification_required=False,
         ),
-        session_id=uuid.uuid4(),
+        session_id=uuid.uuid7(),
         raw_refresh_token="refresh-token",
     )
     app.dependency_overrides[get_auth_service] = lambda: mock_service

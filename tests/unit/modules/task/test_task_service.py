@@ -34,14 +34,14 @@ def mock_session() -> AsyncMock:
 
 
 def _ids(n: int = 1) -> list[uuid.UUID]:
-    return [uuid.uuid4() for _ in range(n)]
+    return [uuid.uuid7() for _ in range(n)]
 
 
 def _make_task(*, ws_id, owner_id, pipeline_id, stage_id, **over) -> SimpleNamespace:
     now = datetime.datetime.now(datetime.timezone.utc)
     base = dict(
-        id=uuid.uuid4(),
-        organization_id=uuid.uuid4(),
+        id=uuid.uuid7(),
+        organization_id=uuid.uuid7(),
         workspace_id=ws_id,
         owner_user_id=owner_id,
         assignee_user_id=None,
@@ -67,7 +67,7 @@ def _make_task(*, ws_id, owner_id, pipeline_id, stage_id, **over) -> SimpleNames
 
 def _stage(*, pipeline_id, stage_id=None, is_terminal=False, position=0) -> MagicMock:
     s = MagicMock()
-    s.id = stage_id or uuid.uuid4()
+    s.id = stage_id or uuid.uuid7()
     s.pipeline_id = pipeline_id
     s.is_terminal = is_terminal
     s.position = position
@@ -91,18 +91,18 @@ def _wire(svc: TaskService) -> None:
 class TestSchemas:
     def test_create_requires_pipeline_id(self) -> None:
         with pytest.raises(Exception):
-            TaskCreateIn(stage_id=uuid.uuid4(), name="T")
+            TaskCreateIn(stage_id=uuid.uuid7(), name="T")
 
     def test_create_requires_stage_id(self) -> None:
         with pytest.raises(Exception):
-            TaskCreateIn(pipeline_id=uuid.uuid4(), name="T")
+            TaskCreateIn(pipeline_id=uuid.uuid7(), name="T")
 
     def test_create_requires_name(self) -> None:
         with pytest.raises(Exception):
-            TaskCreateIn(pipeline_id=uuid.uuid4(), stage_id=uuid.uuid4())
+            TaskCreateIn(pipeline_id=uuid.uuid7(), stage_id=uuid.uuid7())
 
     def test_create_defaults(self) -> None:
-        p = TaskCreateIn(pipeline_id=uuid.uuid4(), stage_id=uuid.uuid4(), name="T")
+        p = TaskCreateIn(pipeline_id=uuid.uuid7(), stage_id=uuid.uuid7(), name="T")
         assert p.priority == "Medium"
         assert p.spent_seconds if hasattr(p, "spent_seconds") else True  # not on input
         assert p.assignee_user_id is None
@@ -125,11 +125,11 @@ class TestCreate:
         with pytest.raises(AppError) as ei:
             await svc.create(
                 TaskCreateIn(
-                    pipeline_id=uuid.uuid4(), stage_id=uuid.uuid4(), name="T", priority="Urgent"
+                    pipeline_id=uuid.uuid7(), stage_id=uuid.uuid7(), name="T", priority="Urgent"
                 ),
-                organization_id=uuid.uuid4(),
-                workspace_id=uuid.uuid4(),
-                owner_user_id=uuid.uuid4(),
+                organization_id=uuid.uuid7(),
+                workspace_id=uuid.uuid7(),
+                owner_user_id=uuid.uuid7(),
             )
         assert ei.value.status_code == 422
         assert ei.value.code == "E_INVALID_PRIORITY"
@@ -141,14 +141,14 @@ class TestCreate:
         with pytest.raises(AppError) as ei:
             await svc.create(
                 TaskCreateIn(
-                    pipeline_id=uuid.uuid4(),
-                    stage_id=uuid.uuid4(),
+                    pipeline_id=uuid.uuid7(),
+                    stage_id=uuid.uuid7(),
                     name="T",
                     parent_kind="company",
                 ),
-                organization_id=uuid.uuid4(),
-                workspace_id=uuid.uuid4(),
-                owner_user_id=uuid.uuid4(),
+                organization_id=uuid.uuid7(),
+                workspace_id=uuid.uuid7(),
+                owner_user_id=uuid.uuid7(),
             )
         assert ei.value.status_code == 422
         assert ei.value.code == "E_INVALID_PARENT_KIND"
@@ -169,7 +169,7 @@ class TestCreate:
 
         out = await svc.create(
             TaskCreateIn(pipeline_id=pipeline_id, stage_id=stage_id, name="T"),
-            organization_id=uuid.uuid4(),
+            organization_id=uuid.uuid7(),
             workspace_id=ws_id,
             owner_user_id=owner_id,
         )
@@ -401,7 +401,7 @@ class TestParentExists:
         from unittest.mock import patch as _patch
 
         ws_id, owner_id, pipeline_id, stage_id = _ids(4)
-        parent_id = uuid.uuid4()
+        parent_id = uuid.uuid7()
         svc = TaskService(mock_session)
         _wire(svc)
 
@@ -425,7 +425,7 @@ class TestParentExists:
                         parent_kind="lead",
                         parent_id=parent_id,
                     ),
-                    organization_id=uuid.uuid4(),
+                    organization_id=uuid.uuid7(),
                     workspace_id=ws_id,
                     owner_user_id=owner_id,
                 )
@@ -456,7 +456,7 @@ class TestParentExists:
                 parent_kind="deal",
                 parent_id=None,
             ),
-            organization_id=uuid.uuid4(),
+            organization_id=uuid.uuid7(),
             workspace_id=ws_id,
             owner_user_id=owner_id,
         )
@@ -465,7 +465,7 @@ class TestParentExists:
     @pytest.mark.asyncio
     async def test_update_with_unknown_parent_id_422(self, mock_session) -> None:
         ws_id, owner_id, pipeline_id, stage_id = _ids(4)
-        parent_id = uuid.uuid4()
+        parent_id = uuid.uuid7()
         svc = TaskService(mock_session)
         _wire(svc)
         task = _make_task(ws_id=ws_id, owner_id=owner_id, pipeline_id=pipeline_id, stage_id=stage_id)

@@ -22,10 +22,10 @@ from app.modules.lead.schemas import (
 # Helpers
 # ---------------------------------------------------------------------------
 
-_ORG_ID = uuid.uuid4()
-_WS_ID = uuid.uuid4()
-_USER_ID = uuid.uuid4()
-_LEAD_ID = uuid.uuid4()
+_ORG_ID = uuid.uuid7()
+_WS_ID = uuid.uuid7()
+_USER_ID = uuid.uuid7()
+_LEAD_ID = uuid.uuid7()
 
 
 def _make_user() -> User:
@@ -41,7 +41,7 @@ def _make_claims(roles: list[str] | None = None) -> AccessClaims:
         org_id=str(_ORG_ID),
         workspace_id=str(_WS_ID),
         roles=["admin"] if roles is None else roles,
-        jti=str(uuid.uuid4()),
+        jti=str(uuid.uuid7()),
     )
 
 
@@ -213,7 +213,7 @@ async def test_get_lead_not_found() -> None:
         MockSvc.return_value = instance
 
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-            response = await client.get(f"/api/internal/leads/{uuid.uuid4()}")
+            response = await client.get(f"/api/internal/leads/{uuid.uuid7()}")
 
     assert response.status_code == 404
     assert response.json()["error"]["code"] == "E_NOT_FOUND"
@@ -296,7 +296,7 @@ async def test_delete_lead_forbidden_for_member() -> None:
 @pytest.mark.asyncio
 async def test_bulk_delete_returns_200() -> None:
     app = _lead_app(roles=["admin"])
-    ids = [uuid.uuid4(), uuid.uuid4()]
+    ids = [uuid.uuid7(), uuid.uuid7()]
     bulk_out = BulkActionOut(
         results=[BulkResultItem(id=i, ok=True) for i in ids],
         succeeded=2,
@@ -328,7 +328,7 @@ async def test_bulk_delete_forbidden_without_delete_permission() -> None:
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         response = await client.post(
             "/api/internal/leads/bulk",
-            json={"action": "delete", "ids": [str(uuid.uuid4())]},
+            json={"action": "delete", "ids": [str(uuid.uuid7())]},
         )
 
     assert response.status_code == 403
@@ -342,8 +342,8 @@ async def test_bulk_delete_forbidden_without_delete_permission() -> None:
 @pytest.mark.asyncio
 async def test_bulk_assign_owner_returns_200() -> None:
     app = _lead_app(roles=["admin"])
-    ids = [uuid.uuid4()]
-    new_owner = uuid.uuid4()
+    ids = [uuid.uuid7()]
+    new_owner = uuid.uuid7()
     bulk_out = BulkActionOut(
         results=[BulkResultItem(id=ids[0], ok=True)],
         succeeded=1,
@@ -376,7 +376,7 @@ async def test_bulk_assign_owner_missing_owner_user_id_returns_422() -> None:
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         response = await client.post(
             "/api/internal/leads/bulk",
-            json={"action": "assign_owner", "ids": [str(uuid.uuid4())]},
+            json={"action": "assign_owner", "ids": [str(uuid.uuid7())]},
         )
 
     assert response.status_code == 422
@@ -390,7 +390,7 @@ async def test_bulk_assign_owner_missing_owner_user_id_returns_422() -> None:
 @pytest.mark.asyncio
 async def test_bulk_export_returns_csv() -> None:
     app = _lead_app(roles=["admin"])
-    ids = [uuid.uuid4()]
+    ids = [uuid.uuid7()]
     csv_body = "id,full_name\n" + f"{ids[0]},Alice\n"
 
     with patch("app.modules.lead.api.internal.LeadService") as MockSvc:

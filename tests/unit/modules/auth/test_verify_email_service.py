@@ -28,8 +28,8 @@ def auth_service(mock_session: AsyncMock, mock_redis: AsyncMock) -> AuthService:
 
 @pytest.fixture
 def active_context() -> ActiveContext:
-    org_id = uuid.uuid4()
-    workspace_id = uuid.uuid4()
+    org_id = uuid.uuid7()
+    workspace_id = uuid.uuid7()
     return ActiveContext(
         organization_id=org_id,
         organization_name="Org",
@@ -58,7 +58,7 @@ async def test_verify_email_success(
     mock_redis: AsyncMock,
     active_context: ActiveContext,
 ) -> None:
-    user_id = uuid.uuid4()
+    user_id = uuid.uuid7()
     user = User(
         id=user_id,
         email="u@example.com",
@@ -71,7 +71,7 @@ async def test_verify_email_success(
     auth_service.audit.record = AsyncMock()
 
     async def _create_session(row: object) -> object:
-        row.id = uuid.uuid4()  # type: ignore[attr-defined]
+        row.id = uuid.uuid7()  # type: ignore[attr-defined]
         return row
 
     auth_service.sessions.create = AsyncMock(side_effect=_create_session)
@@ -109,7 +109,7 @@ async def test_verify_email_idempotent_already_verified(
     mock_redis: AsyncMock,
     active_context: ActiveContext,
 ) -> None:
-    user_id = uuid.uuid4()
+    user_id = uuid.uuid7()
     user = User(
         id=user_id,
         email="u@example.com",
@@ -123,7 +123,7 @@ async def test_verify_email_idempotent_already_verified(
     auth_service.audit.record = AsyncMock()
 
     async def _create_session(row: object) -> object:
-        row.id = uuid.uuid4()  # type: ignore[attr-defined]
+        row.id = uuid.uuid7()  # type: ignore[attr-defined]
         return row
 
     auth_service.sessions.create = AsyncMock(side_effect=_create_session)

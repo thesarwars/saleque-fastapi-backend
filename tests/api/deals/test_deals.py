@@ -22,12 +22,12 @@ from app.modules.deal.schemas import (
 # Helpers
 # ---------------------------------------------------------------------------
 
-_ORG_ID = uuid.uuid4()
-_WS_ID = uuid.uuid4()
-_USER_ID = uuid.uuid4()
-_DEAL_ID = uuid.uuid4()
-_PIPELINE_ID = uuid.uuid4()
-_STAGE_ID = uuid.uuid4()
+_ORG_ID = uuid.uuid7()
+_WS_ID = uuid.uuid7()
+_USER_ID = uuid.uuid7()
+_DEAL_ID = uuid.uuid7()
+_PIPELINE_ID = uuid.uuid7()
+_STAGE_ID = uuid.uuid7()
 
 
 def _make_user() -> User:
@@ -43,7 +43,7 @@ def _make_claims(roles: list[str] | None = None) -> AccessClaims:
         org_id=str(_ORG_ID),
         workspace_id=str(_WS_ID),
         roles=["owner"] if roles is None else roles,
-        jti=str(uuid.uuid4()),
+        jti=str(uuid.uuid7()),
     )
 
 
@@ -271,7 +271,7 @@ async def test_list_deals_returns_200() -> None:
 async def test_list_deals_passes_stage_id_filter() -> None:
     app = _deal_app()
     mock_list_out = DealListOut(items=[], next_cursor=None, total=0)
-    stage_id = uuid.uuid4()
+    stage_id = uuid.uuid7()
 
     with patch("app.modules.deal.api.internal.DealService") as MockSvc:
         instance = AsyncMock()
@@ -315,7 +315,7 @@ async def test_list_deals_passes_pipeline_id_filter() -> None:
 async def test_list_deals_passes_owner_user_id_filter() -> None:
     app = _deal_app()
     mock_list_out = DealListOut(items=[], next_cursor=None, total=0)
-    owner_id = uuid.uuid4()
+    owner_id = uuid.uuid7()
 
     with patch("app.modules.deal.api.internal.DealService") as MockSvc:
         instance = AsyncMock()
@@ -502,7 +502,7 @@ async def test_create_deal_stage_from_other_pipeline_returns_422() -> None:
                 "/api/internal/deals",
                 json={
                     "pipeline_id": str(_PIPELINE_ID),
-                    "stage_id": str(uuid.uuid4()),
+                    "stage_id": str(uuid.uuid7()),
                     "name": "Cross Pipeline Deal",
                 },
             )
@@ -544,7 +544,7 @@ async def test_get_deal_not_found_returns_404() -> None:
         MockSvc.return_value = instance
 
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-            response = await client.get(f"/api/internal/deals/{uuid.uuid4()}")
+            response = await client.get(f"/api/internal/deals/{uuid.uuid7()}")
 
     assert response.status_code == 404
     assert response.json()["error"]["code"] == "E_NOT_FOUND"
@@ -556,7 +556,7 @@ async def test_get_deal_tenancy_isolation() -> None:
     from app.core.exceptions import AppError
 
     # Workspace B app — different WS_ID in claims
-    ws_b_id = uuid.uuid4()
+    ws_b_id = uuid.uuid7()
     app = create_app()
     user = _make_user()
     claims_b = AccessClaims(
@@ -564,7 +564,7 @@ async def test_get_deal_tenancy_isolation() -> None:
         org_id=str(_ORG_ID),
         workspace_id=str(ws_b_id),
         roles=["owner"],
-        jti=str(uuid.uuid4()),
+        jti=str(uuid.uuid7()),
     )
     app.dependency_overrides[get_db] = _mock_get_db
     app.dependency_overrides[get_current_user] = lambda: user
@@ -691,7 +691,7 @@ async def test_update_deal_not_found_returns_404() -> None:
 
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             response = await client.patch(
-                f"/api/internal/deals/{uuid.uuid4()}",
+                f"/api/internal/deals/{uuid.uuid7()}",
                 json={"name": "Ghost"},
             )
 
@@ -703,7 +703,7 @@ async def test_update_deal_tenancy_isolation() -> None:
     """PATCH on a deal from another workspace returns 404."""
     from app.core.exceptions import AppError
 
-    ws_b_id = uuid.uuid4()
+    ws_b_id = uuid.uuid7()
     app = create_app()
     user = _make_user()
     claims_b = AccessClaims(
@@ -711,7 +711,7 @@ async def test_update_deal_tenancy_isolation() -> None:
         org_id=str(_ORG_ID),
         workspace_id=str(ws_b_id),
         roles=["owner"],
-        jti=str(uuid.uuid4()),
+        jti=str(uuid.uuid7()),
     )
     app.dependency_overrides[get_db] = _mock_get_db
     app.dependency_overrides[get_current_user] = lambda: user
@@ -763,7 +763,7 @@ async def test_delete_deal_not_found_returns_404() -> None:
         MockSvc.return_value = instance
 
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-            response = await client.delete(f"/api/internal/deals/{uuid.uuid4()}")
+            response = await client.delete(f"/api/internal/deals/{uuid.uuid7()}")
 
     assert response.status_code == 404
 
@@ -1028,8 +1028,8 @@ async def test_lose_deal_no_terminal_stage_returns_422() -> None:
 async def test_get_board_returns_200_with_stages_shape() -> None:
     app = _deal_app()
     deal_out = _make_deal_out()
-    stage1_id = uuid.uuid4()
-    stage2_id = uuid.uuid4()
+    stage1_id = uuid.uuid7()
+    stage2_id = uuid.uuid7()
     board_out = BoardOut(
         stages=[
             BoardStageOut(
@@ -1112,7 +1112,7 @@ async def test_get_board_pipeline_not_found_returns_404() -> None:
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             response = await client.get(
                 "/api/internal/deals/board",
-                params={"pipeline_id": str(uuid.uuid4())},
+                params={"pipeline_id": str(uuid.uuid7())},
             )
 
     assert response.status_code == 404
@@ -1123,7 +1123,7 @@ async def test_get_board_pipeline_not_found_returns_404() -> None:
 async def test_get_board_stage_next_cursor_in_response() -> None:
     """Board stages with >50 deals expose next_cursor per stage."""
     app = _deal_app()
-    stage_id = uuid.uuid4()
+    stage_id = uuid.uuid7()
     fake_cursor = "eyJjdXJzb3IiOiJ4eXoifQ=="
     board_out = BoardOut(
         stages=[
@@ -1158,7 +1158,7 @@ async def test_get_board_stage_next_cursor_in_response() -> None:
 @pytest.mark.asyncio
 async def test_list_deals_tenancy_workspace_b_sees_empty() -> None:
     """Workspace B's list returns empty even though workspace A has a deal."""
-    ws_b_id = uuid.uuid4()
+    ws_b_id = uuid.uuid7()
     app = create_app()
     user = _make_user()
     claims_b = AccessClaims(
@@ -1166,7 +1166,7 @@ async def test_list_deals_tenancy_workspace_b_sees_empty() -> None:
         org_id=str(_ORG_ID),
         workspace_id=str(ws_b_id),
         roles=["owner"],
-        jti=str(uuid.uuid4()),
+        jti=str(uuid.uuid7()),
     )
     app.dependency_overrides[get_db] = _mock_get_db
     app.dependency_overrides[get_current_user] = lambda: user
