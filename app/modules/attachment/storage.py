@@ -89,7 +89,7 @@ class LocalStorage:
         content_type: str,
     ) -> str:
         safe = _safe_filename(key_hint)
-        key = f"{workspace_id}/{uuid.uuid4()}-{safe}"
+        key = f"{workspace_id}/{uuid.uuid7()}-{safe}"
         dest = self._abs(key)
         self._ensure_dir(dest)
         data = fileobj if isinstance(fileobj, bytes) else fileobj.read()
@@ -204,7 +204,7 @@ class S3Storage:
         content_type: str,
     ) -> str:
         safe = _safe_filename(key_hint)
-        key = f"{workspace_id}/{uuid.uuid4()}-{safe}"
+        key = f"{workspace_id}/{uuid.uuid7()}-{safe}"
         data = fileobj if isinstance(fileobj, bytes) else fileobj.read()
         self._client.put_object(
             Bucket=self._bucket,
