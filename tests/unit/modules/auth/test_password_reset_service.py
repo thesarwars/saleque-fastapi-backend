@@ -43,7 +43,7 @@ async def test_forgot_password_sends_email(
     auth_service: AuthService, mock_redis: AsyncMock
 ) -> None:
     user = User(
-        id=uuid.uuid4(),
+        id=uuid.uuid7(),
         email="user@example.com",
         full_name="User",
         password_hash=hash_password("old"),
@@ -87,7 +87,7 @@ async def test_reset_password_expired_token(
 
 @pytest.mark.asyncio
 async def test_reset_password_success(auth_service: AuthService, mock_redis: AsyncMock) -> None:
-    user_id = uuid.uuid4()
+    user_id = uuid.uuid7()
     user = User(
         id=user_id,
         email="user@example.com",

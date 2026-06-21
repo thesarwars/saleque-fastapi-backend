@@ -4,7 +4,7 @@ import datetime
 import uuid
 from typing import Optional
 
-from sqlalchemy import select, update
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -121,12 +121,49 @@ class PipelineRepository:
         await self._session.flush()
 
     async def reorder_stages(
-        self, pipeline_id: uuid.UUID, items: list[tuple[uuid.UUID, int]]
+        self,
+        pipeline_id: uuid.UUID,
+        workspace_id: uuid.UUID,
+        items: list[tuple[uuid.UUID, int]],
     ) -> None:
-        for stage_id, position in items:
-            await self._session.execute(
-                update(PipelineStage)
-                .where(PipelineStage.id == stage_id, PipelineStage.pipeline_id == pipeline_id)
-                .values(position=position)
-            )
+        """Reorder a pipeline's stages in one transaction.
+
+        Serializes concurrent reorders by taking a row lock on the pipeline's
+        stages (`SELECT ... FOR UPDATE`) before applying the new positions via a
+        single bulk `UPDATE ... FROM (VALUES ...)`. Both statements are
+        workspace-scoped (RLS defense-in-depth) so a caller cannot touch another
+        tenant's rows even if a stage id is spoofed.
+        """
+        if not items:
+            return
+        # Lock this pipeline's live stages to serialize concurrent reorders.
+        await self._session.execute(
+            text(
+                "SELECT id FROM pipeline_stages"
+                " WHERE pipeline_id = :p AND workspace_id = :ws"
+                " AND deleted_at IS NULL"
+                " ORDER BY id"
+                " FOR UPDATE"
+            ),
+            {"p": str(pipeline_id), "ws": str(workspace_id)},
+        )
+        values_sql = ", ".join(
+            f"(:id{i}::uuid, :pos{i}::int)" for i in range(len(items))
+        )
+        params: dict[str, object] = {
+            "p": str(pipeline_id),
+            "ws": str(workspace_id),
+        }
+        for i, (stage_id, position) in enumerate(items):
+            params[f"id{i}"] = str(stage_id)
+            params[f"pos{i}"] = position
+        await self._session.execute(
+            text(
+                "UPDATE pipeline_stages AS s SET position = v.position"
+                f" FROM (VALUES {values_sql}) AS v(id, position)"
+                " WHERE s.id = v.id AND s.pipeline_id = :p"
+                " AND s.workspace_id = :ws"
+            ),
+            params,
+        )
         await self._session.flush()

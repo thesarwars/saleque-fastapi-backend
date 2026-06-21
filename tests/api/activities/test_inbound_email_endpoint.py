@@ -24,8 +24,8 @@ from app.main import create_app
 from httpx import ASGITransport, AsyncClient
 
 _WEBHOOK_SECRET = "dev-webhook-secret"
-_WS_ID = uuid.uuid4()
-_ORG_ID = uuid.uuid4()
+_WS_ID = uuid.uuid7()
+_ORG_ID = uuid.uuid7()
 
 
 # ---------------------------------------------------------------------------
@@ -141,7 +141,7 @@ async def test_missing_org_header_returns_422() -> None:
 @pytest.mark.asyncio
 async def test_valid_payload_returns_200_ok() -> None:
     app = _make_app()
-    activity_id = uuid.uuid4()
+    activity_id = uuid.uuid7()
 
     with patch("app.modules.activity.api.internal.ActivityService") as MockSvc:
         instance = AsyncMock()
@@ -268,7 +268,7 @@ async def test_rate_limit_returns_200_rejected() -> None:
 async def test_to_field_workspace_mismatch_returns_200_rejected() -> None:
     """wsp-<different-id>@... in to field → workspace_mismatch rejection."""
     app = _make_app()
-    different_ws = uuid.uuid4()
+    different_ws = uuid.uuid7()
 
     with patch("app.modules.activity.api.internal.apply_session_rls", new=AsyncMock()):
         async with AsyncClient(
@@ -292,7 +292,7 @@ async def test_to_field_workspace_mismatch_returns_200_rejected() -> None:
 async def test_matching_to_field_workspace_passes() -> None:
     """wsp-<matching-id>@... in to field should NOT be rejected."""
     app = _make_app()
-    activity_id = uuid.uuid4()
+    activity_id = uuid.uuid7()
 
     with patch("app.modules.activity.api.internal.ActivityService") as MockSvc:
         instance = AsyncMock()
@@ -330,7 +330,7 @@ async def test_rls_context_applied_before_service_call() -> None:
     async def fake_apply_rls(session, ctx=None):
         call_order.append("rls")
 
-    activity_id = uuid.uuid4()
+    activity_id = uuid.uuid7()
 
     with patch("app.modules.activity.api.internal.ActivityService") as MockSvc:
         instance = AsyncMock()

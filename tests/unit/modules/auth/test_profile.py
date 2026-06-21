@@ -5,7 +5,7 @@ from app.modules.auth.profile import build_user_profile
 
 
 def test_build_user_profile_maps_user_fields() -> None:
-    user_id = uuid.uuid4()
+    user_id = uuid.uuid7()
     user = User(
         id=user_id,
         email="user@example.com",

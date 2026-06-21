@@ -25,13 +25,13 @@ def session_app():
     app.dependency_overrides[get_db] = _mock_get_db
     mock_service = AsyncMock(spec=AuthService)
     user = User(
-        id=uuid.uuid4(),
+        id=uuid.uuid7(),
         email="user@example.com",
         full_name="Test",
         password_hash="x",
         status="active",
     )
-    session_id = uuid.uuid4()
+    session_id = uuid.uuid7()
     mock_service.refresh.return_value = RefreshInternalResult(
         response=RefreshOut(access_token="new-access"),
         session_id=session_id,
@@ -53,7 +53,7 @@ async def test_refresh_endpoint(session_app) -> None:
     async with AsyncClient(transport=transport, base_url="http://test") as client:
         response = await client.post(
             "/api/internal/auth/refresh",
-            cookies={"__Host-refresh": f"{uuid.uuid4()}.refresh-token"},
+            cookies={"__Host-refresh": f"{uuid.uuid7()}.refresh-token"},
         )
 
     assert response.status_code == 200
@@ -69,7 +69,7 @@ async def test_logout_clears_cookie(session_app) -> None:
         response = await client.post(
             "/api/internal/auth/logout",
             headers={"Authorization": "Bearer fake-token"},
-            cookies={"__Host-refresh": f"{uuid.uuid4()}.token"},
+            cookies={"__Host-refresh": f"{uuid.uuid7()}.token"},
         )
 
     assert response.status_code == 204
@@ -86,7 +86,7 @@ async def test_list_sessions(session_app) -> None:
         response = await client.get(
             "/api/internal/auth/sessions",
             headers={"Authorization": "Bearer fake-token"},
-            cookies={"__Host-refresh": f"{uuid.uuid4()}.token"},
+            cookies={"__Host-refresh": f"{uuid.uuid7()}.token"},
         )
 
     assert response.status_code == 200
@@ -101,7 +101,7 @@ async def test_sign_out_others(session_app) -> None:
         response = await client.post(
             "/api/internal/auth/sessions/sign-out-others",
             headers={"Authorization": "Bearer fake-token"},
-            cookies={"__Host-refresh": f"{uuid.uuid4()}.token"},
+            cookies={"__Host-refresh": f"{uuid.uuid7()}.token"},
         )
 
     assert response.status_code == 200

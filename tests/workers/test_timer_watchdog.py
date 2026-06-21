@@ -24,10 +24,10 @@ import pytest
 def _make_entry(*, started_at: datetime.datetime) -> SimpleNamespace:
     """Build a fake TaskTimeEntry with just the fields _run_watchdog touches."""
     return SimpleNamespace(
-        id=uuid.uuid4(),
-        task_id=uuid.uuid4(),
-        user_id=uuid.uuid4(),
-        workspace_id=uuid.uuid4(),
+        id=uuid.uuid7(),
+        task_id=uuid.uuid7(),
+        user_id=uuid.uuid7(),
+        workspace_id=uuid.uuid7(),
         started_at=started_at,
         ended_at=None,
         seconds=None,

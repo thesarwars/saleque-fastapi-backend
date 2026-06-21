@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.dependencies import get_access_claims, get_current_user, get_db
 from app.core.permissions import require
 from app.core.security import AccessClaims
+from app.modules.audit_log.service import AuditLogService
 from app.modules.auth.models import User
 from app.modules.pipeline.schemas import (
     PipelineCreateIn,
@@ -22,6 +23,25 @@ from app.modules.pipeline.schemas import (
 from app.modules.pipeline.service import PipelineService
 
 router = APIRouter(prefix="/pipelines", tags=["pipelines"])
+
+
+async def _audit(
+    session: AsyncSession,
+    claims: AccessClaims,
+    user: User,
+    action: str,
+    resource_type: str,
+    resource_id: uuid.UUID | str,
+    metadata: dict | None = None,
+) -> None:
+    await AuditLogService(session).record(
+        action=action,
+        organization_id=uuid.UUID(claims.org_id),
+        user_id=user.id,
+        resource_type=resource_type,
+        resource_id=str(resource_id),
+        metadata=metadata,
+    )
 
 
 @router.get(
@@ -58,6 +78,10 @@ async def create_pipeline(
         organization_id=uuid.UUID(claims.org_id),
         workspace_id=uuid.UUID(claims.workspace_id),
     )
+    await _audit(
+        session, claims, user, "pipeline.created", "pipeline", p.id,
+        {"name": p.name, "kind": p.kind},
+    )
     await session.commit()
     p = await svc.get(p.id, workspace_id=uuid.UUID(claims.workspace_id))
     return PipelineOut.model_validate(p)
@@ -77,6 +101,10 @@ async def update_pipeline(
 ) -> PipelineOut:
     svc = PipelineService(session)
     p = await svc.update(pipeline_id, payload, workspace_id=uuid.UUID(claims.workspace_id))
+    await _audit(
+        session, claims, user, "pipeline.updated", "pipeline", pipeline_id,
+        payload.model_dump(exclude_unset=True),
+    )
     await session.commit()
     return PipelineOut.model_validate(p)
 
@@ -94,6 +122,7 @@ async def delete_pipeline(
 ) -> None:
     svc = PipelineService(session)
     await svc.delete(pipeline_id, workspace_id=uuid.UUID(claims.workspace_id))
+    await _audit(session, claims, user, "pipeline.deleted", "pipeline", pipeline_id)
     await session.commit()
 
 
@@ -113,6 +142,10 @@ async def create_stage(
     svc = PipelineService(session)
     stage = await svc.create_stage(
         pipeline_id, payload, workspace_id=uuid.UUID(claims.workspace_id)
+    )
+    await _audit(
+        session, claims, user, "pipeline_stage.created", "pipeline_stage", stage.id,
+        {"pipeline_id": str(pipeline_id), "name": stage.name},
     )
     await session.commit()
     return PipelineStageOut.model_validate(stage)
@@ -135,6 +168,10 @@ async def update_stage(
     stage = await svc.update_stage(
         pipeline_id, stage_id, payload, workspace_id=uuid.UUID(claims.workspace_id)
     )
+    await _audit(
+        session, claims, user, "pipeline_stage.updated", "pipeline_stage", stage_id,
+        payload.model_dump(exclude_unset=True),
+    )
     await session.commit()
     return PipelineStageOut.model_validate(stage)
 
@@ -155,6 +192,10 @@ async def delete_stage(
     await svc.delete_stage(
         pipeline_id, stage_id, workspace_id=uuid.UUID(claims.workspace_id)
     )
+    await _audit(
+        session, claims, user, "pipeline_stage.deleted", "pipeline_stage", stage_id,
+        {"pipeline_id": str(pipeline_id)},
+    )
     await session.commit()
 
 
@@ -173,6 +214,10 @@ async def reorder_stages(
     svc = PipelineService(session)
     p = await svc.reorder_stages(
         pipeline_id, payload, workspace_id=uuid.UUID(claims.workspace_id)
+    )
+    await _audit(
+        session, claims, user, "pipeline_stage.reordered", "pipeline", pipeline_id,
+        {"order": [{"id": str(s.id), "position": s.position} for s in payload.stages]},
     )
     await session.commit()
     return PipelineOut.model_validate(p)

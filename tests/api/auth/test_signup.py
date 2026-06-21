@@ -24,9 +24,9 @@ def signup_app():
     app = create_app()
     app.dependency_overrides[get_db] = _mock_get_db
     mock_service = AsyncMock(spec=AuthService)
-    org_id = uuid.uuid4()
-    workspace_id = uuid.uuid4()
-    user_id = uuid.uuid4()
+    org_id = uuid.uuid7()
+    workspace_id = uuid.uuid7()
+    user_id = uuid.uuid7()
     mock_service.signup.return_value = SignupInternalResult(
         response=SignupOut(
             user_id=user_id,

@@ -80,6 +80,58 @@ class CustomFieldRepository:
         field.deleted_at = datetime.datetime.now(datetime.timezone.utc)
         await self._session.flush()
 
+    async def list_required(
+        self, *, workspace_id: uuid.UUID, applies_to: str
+    ) -> list[CustomField]:
+        result = await self._session.execute(
+            select(CustomField).where(
+                CustomField.workspace_id == workspace_id,
+                CustomField.deleted_at.is_(None),
+                CustomField.is_required.is_(True),
+                CustomField.applies_to.contains([applies_to]),
+            )
+        )
+        return list(result.scalars().all())
+
+    async def null_values_for_removed_options(
+        self,
+        *,
+        field_id: uuid.UUID,
+        workspace_id: uuid.UUID,
+        removed: set[str],
+        is_multi: bool,
+    ) -> int:
+        """Reassign stored values that reference a removed select option.
+
+        Workspace-scoped (RLS defense-in-depth). single_select values that equal
+        a removed option are nulled; multi_select values have the removed
+        option(s) pruned from the array (becoming NULL when the array empties).
+        Returns the number of affected value rows.
+        """
+        if not removed:
+            return 0
+        result = await self._session.execute(
+            select(CustomFieldValue).where(
+                CustomFieldValue.custom_field_id == field_id,
+                CustomFieldValue.workspace_id == workspace_id,
+            )
+        )
+        rows = list(result.scalars().all())
+        affected = 0
+        for cfv in rows:
+            if is_multi:
+                current = cfv.value if isinstance(cfv.value, list) else []
+                pruned = [v for v in current if v not in removed]
+                if len(pruned) != len(current):
+                    cfv.value = pruned or None
+                    affected += 1
+            elif cfv.value in removed:
+                cfv.value = None
+                affected += 1
+        if affected:
+            await self._session.flush()
+        return affected
+
     async def has_values(self, field_id: uuid.UUID) -> bool:
         result = await self._session.execute(
             select(CustomFieldValue.id).where(

@@ -63,13 +63,13 @@ async def test_signup_success(auth_service: AuthService, mock_redis: AsyncMock) 
     auth_service.users.get_by_email_any = AsyncMock(return_value=None)
 
     async def _create_user(u: User) -> User:
-        u.id = uuid.uuid4()
+        u.id = uuid.uuid7()
         return u
 
     auth_service.users.create = AsyncMock(side_effect=_create_user)
 
-    org_id = uuid.uuid4()
-    workspace_id = uuid.uuid4()
+    org_id = uuid.uuid7()
+    workspace_id = uuid.uuid7()
     auth_service.organizations.bootstrap_for_user = AsyncMock(
         return_value=BootstrapResult(organization_id=org_id, workspace_id=workspace_id)
     )

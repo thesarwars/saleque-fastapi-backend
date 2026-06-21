@@ -39,27 +39,27 @@ def mock_session() -> AsyncMock:
 
 @pytest.fixture
 def org_id() -> uuid.UUID:
-    return uuid.uuid4()
+    return uuid.uuid7()
 
 
 @pytest.fixture
 def ws_id() -> uuid.UUID:
-    return uuid.uuid4()
+    return uuid.uuid7()
 
 
 @pytest.fixture
 def owner_id() -> uuid.UUID:
-    return uuid.uuid4()
+    return uuid.uuid7()
 
 
 @pytest.fixture
 def pipeline_id() -> uuid.UUID:
-    return uuid.uuid4()
+    return uuid.uuid7()
 
 
 @pytest.fixture
 def stage_id() -> uuid.UUID:
-    return uuid.uuid4()
+    return uuid.uuid7()
 
 
 def _make_deal(
@@ -85,7 +85,7 @@ def _make_deal(
         currency="USD",
         priority=priority,
     )
-    deal.id = uuid.uuid4()
+    deal.id = uuid.uuid7()
     now = updated_at or datetime.datetime.now(datetime.timezone.utc)
     deal.updated_at = now
     deal.created_at = now
@@ -113,7 +113,7 @@ def _make_stage(
     win: bool = False,
 ) -> MagicMock:
     stage = MagicMock()
-    stage.id = stage_id or uuid.uuid4()
+    stage.id = stage_id or uuid.uuid7()
     stage.pipeline_id = pipeline_id
     stage.name = name
     stage.color = "#94A3B8"
@@ -168,20 +168,20 @@ def _make_pipeline_repo_mock(
 class TestSchemas:
     def test_deal_create_requires_pipeline_id(self) -> None:
         with pytest.raises(Exception):
-            DealCreateIn(stage_id=uuid.uuid4(), name="Deal")
+            DealCreateIn(stage_id=uuid.uuid7(), name="Deal")
 
     def test_deal_create_requires_stage_id(self) -> None:
         with pytest.raises(Exception):
-            DealCreateIn(pipeline_id=uuid.uuid4(), name="Deal")
+            DealCreateIn(pipeline_id=uuid.uuid7(), name="Deal")
 
     def test_deal_create_requires_name(self) -> None:
         with pytest.raises(Exception):
-            DealCreateIn(pipeline_id=uuid.uuid4(), stage_id=uuid.uuid4())
+            DealCreateIn(pipeline_id=uuid.uuid7(), stage_id=uuid.uuid7())
 
     def test_deal_create_defaults(self) -> None:
         payload = DealCreateIn(
-            pipeline_id=uuid.uuid4(),
-            stage_id=uuid.uuid4(),
+            pipeline_id=uuid.uuid7(),
+            stage_id=uuid.uuid7(),
             name="My Deal",
         )
         assert payload.amount_cents == 0
@@ -279,7 +279,7 @@ class TestDealServiceCreate:
 
         payload = DealCreateIn(
             pipeline_id=pipeline_id,
-            stage_id=uuid.uuid4(),  # different, not in pipeline
+            stage_id=uuid.uuid7(),  # different, not in pipeline
             name="Bad Deal",
         )
         with pytest.raises(AppError) as exc_info:
@@ -355,7 +355,7 @@ class TestDealServiceUpdate:
 
         # _check_not_terminal_for_non_manager also calls get_stage for the current stage
         # We set up: current stage_id → non_terminal_stage, new stage_id → None
-        new_stage_id = uuid.uuid4()
+        new_stage_id = uuid.uuid7()
 
         async def _stage_get_side_effect(sid, *, pipeline_id):
             if sid == stage_id:
@@ -521,7 +521,7 @@ class TestDealServiceWinLose:
             organization_id=org_id,
             owner_user_id=owner_id,
         )
-        won_stage_id = uuid.uuid4()
+        won_stage_id = uuid.uuid7()
         won_stage = _make_stage(
             stage_id=won_stage_id,
             pipeline_id=pipeline_id,
@@ -575,7 +575,7 @@ class TestDealServiceWinLose:
             organization_id=org_id,
             owner_user_id=owner_id,
         )
-        lost_stage_id = uuid.uuid4()
+        lost_stage_id = uuid.uuid7()
         lost_stage = _make_stage(
             stage_id=lost_stage_id,
             pipeline_id=pipeline_id,
@@ -694,8 +694,8 @@ class TestDealServiceBoard:
     ) -> None:
         svc = DealService(mock_session)
 
-        stage1_id = uuid.uuid4()
-        stage2_id = uuid.uuid4()
+        stage1_id = uuid.uuid7()
+        stage2_id = uuid.uuid7()
         stage1 = _make_stage(stage_id=stage1_id, pipeline_id=pipeline_id, name="Discovery", position=0)
         stage2 = _make_stage(stage_id=stage2_id, pipeline_id=pipeline_id, name="Proposal", position=1)
         pipeline = _make_pipeline(
@@ -713,7 +713,7 @@ class TestDealServiceBoard:
             stage_id=stage1_id,
             workspace_id=ws_id,
             organization_id=org_id,
-            owner_user_id=uuid.uuid4(),
+            owner_user_id=uuid.uuid7(),
         )
 
         async def mock_board_deals(*, workspace_id, pipeline_id, stage_id, cursor=None, limit=50):
@@ -897,7 +897,7 @@ class TestWinLoseOnTerminalDeal:
         """Calling win() on a deal already in a terminal stage raises 409."""
         svc = DealService(mock_session)
 
-        terminal_stage_id = uuid.uuid4()
+        terminal_stage_id = uuid.uuid7()
         deal = _make_deal(
             pipeline_id=pipeline_id,
             stage_id=terminal_stage_id,
@@ -942,7 +942,7 @@ class TestWinLoseOnTerminalDeal:
         """Calling lose() on a deal already in a terminal stage raises 409."""
         svc = DealService(mock_session)
 
-        terminal_stage_id = uuid.uuid4()
+        terminal_stage_id = uuid.uuid7()
         deal = _make_deal(
             pipeline_id=pipeline_id,
             stage_id=terminal_stage_id,
@@ -996,7 +996,7 @@ class TestWinLoseOnTerminalDeal:
         svc._repo.get = AsyncMock(return_value=deal)
         svc._tag_repo.get_for_record = AsyncMock(return_value=[])
 
-        other_user_id = uuid.uuid4()  # different user
+        other_user_id = uuid.uuid7()  # different user
         payload = WinIn()
         with pytest.raises(AppError) as exc_info:
             await svc.win(
@@ -1039,7 +1039,7 @@ class TestOwnershipGate:
         svc._repo.get = AsyncMock(return_value=deal)
         svc._tag_repo.get_for_record = AsyncMock(return_value=[])
 
-        other_user_id = uuid.uuid4()
+        other_user_id = uuid.uuid7()
         payload = DealUpdateIn(name="Hijacked")
         with pytest.raises(AppError) as exc_info:
             await svc.update(
@@ -1080,7 +1080,7 @@ class TestOwnershipGate:
         pipeline_repo = _make_pipeline_repo_mock(stage=non_terminal_stage)
         svc._pipeline_repo = MagicMock(return_value=pipeline_repo)
 
-        manager_id = uuid.uuid4()  # different from owner_id
+        manager_id = uuid.uuid7()  # different from owner_id
         payload = DealUpdateIn(name="Manager Update")
         result = await svc.update(
             deal.id,
@@ -1113,7 +1113,7 @@ class TestOwnershipGate:
         )
         svc._repo.get = AsyncMock(return_value=deal)
 
-        other_user_id = uuid.uuid4()
+        other_user_id = uuid.uuid7()
         with pytest.raises(AppError) as exc_info:
             await svc.delete(
                 deal.id,
@@ -1181,8 +1181,8 @@ class TestBoardNextCursor:
         """BoardStageOut.next_cursor is set when there are more deals beyond the page."""
         svc = DealService(mock_session)
 
-        stage1_id = uuid.uuid4()
-        stage2_id = uuid.uuid4()
+        stage1_id = uuid.uuid7()
+        stage2_id = uuid.uuid7()
         stage1 = _make_stage(stage_id=stage1_id, pipeline_id=pipeline_id, name="Discovery", position=0)
         stage2 = _make_stage(stage_id=stage2_id, pipeline_id=pipeline_id, name="Proposal", position=1)
         pipeline = _make_pipeline(
@@ -1200,7 +1200,7 @@ class TestBoardNextCursor:
             stage_id=stage1_id,
             workspace_id=ws_id,
             organization_id=org_id,
-            owner_user_id=uuid.uuid4(),
+            owner_user_id=uuid.uuid7(),
         )
 
         fake_cursor = "abc123cursor"
@@ -1234,7 +1234,7 @@ class TestBoardNextCursor:
         """BoardStageOut.next_cursor is None when there are less than or equal to 50 deals."""
         svc = DealService(mock_session)
 
-        stage_id_val = uuid.uuid4()
+        stage_id_val = uuid.uuid7()
         stage = _make_stage(stage_id=stage_id_val, pipeline_id=pipeline_id, name="Discovery", position=0)
         pipeline = _make_pipeline(
             pipeline_id=pipeline_id,
@@ -1251,7 +1251,7 @@ class TestBoardNextCursor:
             stage_id=stage_id_val,
             workspace_id=ws_id,
             organization_id=org_id,
-            owner_user_id=uuid.uuid4(),
+            owner_user_id=uuid.uuid7(),
         )
 
         async def mock_board_deals(*, workspace_id, pipeline_id, stage_id, cursor=None, limit=50):

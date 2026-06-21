@@ -35,7 +35,7 @@ def mock_session() -> AsyncMock:
 @pytest.fixture
 def active_user() -> User:
     return User(
-        id=uuid.uuid4(),
+        id=uuid.uuid7(),
         email="user@example.com",
         password_hash=hash_password("correct-password"),
         full_name="Test User",
@@ -46,8 +46,8 @@ def active_user() -> User:
 
 @pytest.fixture
 def active_context() -> ActiveContext:
-    org_id = uuid.uuid4()
-    ws_id = uuid.uuid4()
+    org_id = uuid.uuid7()
+    ws_id = uuid.uuid7()
     return ActiveContext(
         organization_id=org_id,
         organization_name="Org",
@@ -136,7 +136,7 @@ async def test_login_success(
     auth_service.users.get_by_email = AsyncMock(return_value=active_user)
 
     async def _create_session(row: object) -> object:
-        row.id = uuid.uuid4()  # type: ignore[attr-defined]
+        row.id = uuid.uuid7()  # type: ignore[attr-defined]
         return row
 
     auth_service.sessions.create = AsyncMock(side_effect=_create_session)

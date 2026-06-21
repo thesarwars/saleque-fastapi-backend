@@ -193,7 +193,9 @@ class TaskService:
         )
 
         effective_owner = payload.owner_user_id or owner_user_id
-        data = payload.model_dump(exclude_none=True, exclude={"owner_user_id"})
+        data = payload.model_dump(
+            exclude_none=True, exclude={"owner_user_id", "custom_fields"}
+        )
         task = await self._repo.create(
             organization_id=organization_id,
             workspace_id=workspace_id,

@@ -20,6 +20,7 @@ from app.modules.account.schemas import (
 )
 from app.modules.account.service import AccountService
 from app.modules.audit_log.service import AuditLogService
+from app.modules.custom_field.service import CustomFieldService
 from app.modules.auth.models import User
 
 router = APIRouter(prefix="/accounts", tags=["accounts"])
@@ -91,6 +92,12 @@ async def create_account(
         organization_id=uuid.UUID(claims.org_id),
         workspace_id=uuid.UUID(claims.workspace_id),
         owner_user_id=user.id,
+    )
+    await CustomFieldService(session).apply_for_create(
+        workspace_id=uuid.UUID(claims.workspace_id),
+        record_kind="account",
+        record_id=account.id,
+        supplied=payload.custom_fields,
     )
     await _audit(session, claims, user, "account.created", account.id, {"name": account.name})
     await session.commit()

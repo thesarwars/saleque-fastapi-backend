@@ -67,16 +67,16 @@ async def test_oauth_callback_new_user(auth_service: AuthService, mock_redis: As
     auth_service.oauth_accounts.create = AsyncMock()
 
     async def _create_user(u: User) -> User:
-        u.id = uuid.uuid4()
+        u.id = uuid.uuid7()
         return u
 
     auth_service.users.create = AsyncMock(side_effect=_create_user)
     auth_service.organizations.bootstrap_for_user = AsyncMock(
-        return_value=BootstrapResult(organization_id=uuid.uuid4(), workspace_id=uuid.uuid4())
+        return_value=BootstrapResult(organization_id=uuid.uuid7(), workspace_id=uuid.uuid7())
     )
 
     async def _create_session(row: object) -> object:
-        row.id = uuid.uuid4()  # type: ignore[attr-defined]
+        row.id = uuid.uuid7()  # type: ignore[attr-defined]
         return row
 
     auth_service.sessions.create = AsyncMock(side_effect=_create_session)
@@ -113,8 +113,8 @@ async def test_oauth_callback_new_user(auth_service: AuthService, mock_redis: As
         mock_client.exchange_code = AsyncMock(return_value=token_response)
         mock_client.fetch_userinfo = AsyncMock(return_value=profile)
         mock_client_factory.return_value = mock_client
-        org_id = uuid.uuid4()
-        ws_id = uuid.uuid4()
+        org_id = uuid.uuid7()
+        ws_id = uuid.uuid7()
         mock_context.return_value = ActiveContext(
             organization_id=org_id,
             organization_name="Org",

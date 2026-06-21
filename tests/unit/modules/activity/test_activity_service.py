@@ -38,18 +38,18 @@ def mock_session() -> AsyncMock:
 
 
 def _ids(n: int = 1) -> list[uuid.UUID]:
-    return [uuid.uuid4() for _ in range(n)]
+    return [uuid.uuid7() for _ in range(n)]
 
 
 def _make_activity(**over) -> SimpleNamespace:
     now = datetime.datetime.now(datetime.UTC)
     base = dict(
-        id=uuid.uuid4(),
-        organization_id=uuid.uuid4(),
-        workspace_id=uuid.uuid4(),
-        actor_user_id=uuid.uuid4(),
+        id=uuid.uuid7(),
+        organization_id=uuid.uuid7(),
+        workspace_id=uuid.uuid7(),
+        actor_user_id=uuid.uuid7(),
         parent_kind="lead",
-        parent_id=uuid.uuid4(),
+        parent_id=uuid.uuid7(),
         kind="note",
         direction=None,
         subject=None,
@@ -66,11 +66,11 @@ def _make_activity(**over) -> SimpleNamespace:
 
 def _member(email: str) -> MemberOut:
     return MemberOut(
-        membership_id=uuid.uuid4(),
-        user_id=uuid.uuid4(),
+        membership_id=uuid.uuid7(),
+        user_id=uuid.uuid7(),
         email=email,
         full_name="Test User",
-        role_id=uuid.uuid4(),
+        role_id=uuid.uuid7(),
         role_name="member",
         status="active",
         joined_at=datetime.datetime.now(datetime.UTC),
@@ -713,7 +713,7 @@ class TestMentionResolution:
 class TestSoftDelete:
     @pytest.mark.asyncio
     async def test_delete_activity_marks_deleted_at(self, mock_session) -> None:
-        ws_id = uuid.uuid4()
+        ws_id = uuid.uuid7()
         svc = ActivityService(mock_session)
         _wire(svc)
         activity = _make_activity(workspace_id=ws_id)
@@ -725,12 +725,12 @@ class TestSoftDelete:
 
     @pytest.mark.asyncio
     async def test_delete_missing_activity_raises_404(self, mock_session) -> None:
-        ws_id = uuid.uuid4()
+        ws_id = uuid.uuid7()
         svc = ActivityService(mock_session)
         _wire(svc)
         svc._repo.get = AsyncMock(return_value=None)
 
         with pytest.raises(AppError) as ei:
-            await svc.delete_activity(uuid.uuid4(), workspace_id=ws_id)
+            await svc.delete_activity(uuid.uuid7(), workspace_id=ws_id)
         assert ei.value.status_code == 404
         assert ei.value.code == "E_NOT_FOUND"
