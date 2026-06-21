@@ -26,6 +26,8 @@ from app.core.security import (
     verify_oauth_state,
     verify_password,
 )
+from app.db.rls import apply_session_rls, set_rls_bypass, set_tenant_context
+from app.db.uuid import generate_uuid7
 from app.integrations.google_oauth import GoogleTokenResponse, get_google_oauth_client
 from app.integrations.token_crypto import TokenCrypto, get_token_crypto
 from app.modules.audit_log.service import AuditLogService
@@ -40,6 +42,7 @@ from app.modules.auth.events import (
     AUTH_TOKEN_REUSE,
 )
 from app.modules.auth.models import OAuthAccount, User, UserSession
+from app.modules.auth.profile import build_user_profile
 from app.modules.auth.redis_keys import (
     FORGOT_EMAIL_MAX_PER_HOUR,
     FORGOT_IP_MAX_PER_HOUR,
@@ -64,7 +67,6 @@ from app.modules.auth.redis_keys import (
     verify_token_key,
 )
 from app.modules.auth.repository import OAuthAccountRepository, SessionRepository, UserRepository
-from app.modules.auth.profile import build_user_profile
 from app.modules.auth.schemas import (
     ChangePasswordOut,
     ForgotPasswordIn,
@@ -85,8 +87,6 @@ from app.modules.auth.schemas import (
     WorkspaceOut,
 )
 from app.modules.auth.validation import normalize_email, validate_phone_e164
-from app.db.rls import apply_session_rls, set_rls_bypass, set_tenant_context
-from app.db.uuid import generate_uuid7
 from app.modules.organization.context import ActiveContext, resolve_active_context
 from app.modules.organization.service import OrganizationService
 
@@ -152,6 +152,31 @@ class AuthService:
         self.oauth_accounts = OAuthAccountRepository(session)
         self.organizations = OrganizationService(session)
         self.audit = AuditLogService(session)
+
+    # ------------------------------------------------------------------
+    # Notification accessors (called by notification worker via service surface)
+    # ------------------------------------------------------------------
+
+    async def get_sms_opt_in(self, user_id: uuid.UUID) -> bool:
+        """Return the sms_opt_in flag for a user (False if user not found)."""
+        user = await self.users.get_by_id(user_id)
+        if user is None:
+            return False
+        return user.sms_opt_in
+
+    async def get_user_email(self, user_id: uuid.UUID) -> str | None:
+        """Return the email address for a user, or None if not found."""
+        user = await self.users.get_by_id(user_id)
+        if user is None:
+            return None
+        return user.email
+
+    async def get_user_phone(self, user_id: uuid.UUID) -> str | None:
+        """Return the E.164 phone for a user, or None if absent/not found."""
+        user = await self.users.get_by_id(user_id)
+        if user is None:
+            return None
+        return user.phone
 
     async def _apply_auth_bootstrap_rls(self) -> None:
         """Allow auth flows (signup/login) before tenant JWT context exists."""

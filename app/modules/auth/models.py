@@ -27,6 +27,9 @@ class User(Base, UUIDPrimaryKey, Timestamped):
     last_active_workspace_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), nullable=True
     )
+    sms_opt_in: Mapped[bool] = mapped_column(
+        nullable=False, default=False, server_default="false"
+    )
 
     oauth_accounts: Mapped[list[OAuthAccount]] = relationship(back_populates="user")
     sessions: Mapped[list[UserSession]] = relationship(back_populates="user")

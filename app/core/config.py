@@ -130,6 +130,11 @@ class Settings(BaseSettings):
         alias="ATTACHMENT_ALLOWED_MIME",
     )
 
+    # Twilio SMS
+    twilio_account_sid: str | None = Field(default=None, alias="TWILIO_ACCOUNT_SID")
+    twilio_auth_token: str | None = Field(default=None, alias="TWILIO_AUTH_TOKEN")
+    twilio_from_number: str | None = Field(default=None, alias="TWILIO_FROM_NUMBER")
+
     # Task timer watchdog — auto-stop timers running longer than this threshold.
     timer_watchdog_max_hours: int = Field(
         default=12, alias="TIMER_WATCHDOG_MAX_HOURS"

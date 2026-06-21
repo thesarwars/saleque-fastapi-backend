@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import datetime
 import uuid
-from typing import Annotated, Optional
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, Header, Query, status
 from sqlalchemy.exc import IntegrityError
@@ -13,8 +13,9 @@ from app.core.exceptions import AppError
 from app.core.permissions import has_permission, require
 from app.core.security import AccessClaims
 from app.modules.audit_log.service import AuditLogService
-from app.modules.custom_field.service import CustomFieldService
 from app.modules.auth.models import User
+from app.modules.custom_field.service import CustomFieldService
+from app.modules.notification.service import enqueue_fanout
 from app.modules.task.events import (
     TASK_ASSIGNED,
     TASK_COMPLETED,
@@ -83,17 +84,17 @@ async def list_tasks(
     user: Annotated[User, Depends(get_current_user)],
     claims: Annotated[AccessClaims, Depends(get_access_claims)],
     session: Annotated[AsyncSession, Depends(get_db)],
-    stage_id: Optional[uuid.UUID] = Query(default=None),
-    pipeline_id: Optional[uuid.UUID] = Query(default=None),
-    assignee_user_id: Optional[uuid.UUID] = Query(default=None),
-    owner_user_id: Optional[uuid.UUID] = Query(default=None),
-    priority: Optional[str] = Query(default=None),
-    parent_kind: Optional[str] = Query(default=None),
-    parent_id: Optional[uuid.UUID] = Query(default=None),
-    tag_id: Optional[uuid.UUID] = Query(default=None),
-    due_at_from: Optional[datetime.datetime] = Query(default=None),
-    due_at_to: Optional[datetime.datetime] = Query(default=None),
-    cursor: Optional[str] = Query(default=None),
+    stage_id: uuid.UUID | None = Query(default=None),
+    pipeline_id: uuid.UUID | None = Query(default=None),
+    assignee_user_id: uuid.UUID | None = Query(default=None),
+    owner_user_id: uuid.UUID | None = Query(default=None),
+    priority: str | None = Query(default=None),
+    parent_kind: str | None = Query(default=None),
+    parent_id: uuid.UUID | None = Query(default=None),
+    tag_id: uuid.UUID | None = Query(default=None),
+    due_at_from: datetime.datetime | None = Query(default=None),
+    due_at_to: datetime.datetime | None = Query(default=None),
+    cursor: str | None = Query(default=None),
     limit: int = Query(default=20, ge=1, le=100),
 ) -> TaskListOut:
     svc = TaskService(session)
@@ -127,7 +128,7 @@ async def create_task(
     session: Annotated[AsyncSession, Depends(get_db)],
 ) -> TaskOut:
     svc = TaskService(session)
-    task = await svc.create(
+    task, new_notif_ids = await svc.create(
         payload,
         organization_id=uuid.UUID(claims.org_id),
         workspace_id=uuid.UUID(claims.workspace_id),
@@ -146,6 +147,8 @@ async def create_task(
             {"assignee_user_id": str(task.assignee_user_id)},
         )
     await session.commit()
+    # Enqueue fan-out AFTER commit so the worker sees the committed rows.
+    enqueue_fanout(new_notif_ids)
     return TaskOut.model_validate(task)
 
 
@@ -158,7 +161,7 @@ async def get_board(
     user: Annotated[User, Depends(get_current_user)],
     claims: Annotated[AccessClaims, Depends(get_access_claims)],
     session: Annotated[AsyncSession, Depends(get_db)],
-    pipeline_id: Optional[uuid.UUID] = Query(default=None),
+    pipeline_id: uuid.UUID | None = Query(default=None),
 ) -> BoardOut:
     svc = TaskService(session)
     return await svc.board(
@@ -176,7 +179,7 @@ async def my_today(
     user: Annotated[User, Depends(get_current_user)],
     claims: Annotated[AccessClaims, Depends(get_access_claims)],
     session: Annotated[AsyncSession, Depends(get_db)],
-    cursor: Optional[str] = Query(default=None),
+    cursor: str | None = Query(default=None),
     limit: int = Query(default=50, ge=1, le=100),
 ) -> TaskListOut:
     svc = TaskService(session)
@@ -220,7 +223,7 @@ async def update_task(
     user: Annotated[User, Depends(get_current_user)],
     claims: Annotated[AccessClaims, Depends(get_access_claims)],
     session: Annotated[AsyncSession, Depends(get_db)],
-    if_match: Annotated[Optional[str], Header(alias="If-Match")] = None,
+    if_match: Annotated[str | None, Header(alias="If-Match")] = None,
 ) -> TaskOut:
     ws = uuid.UUID(claims.workspace_id)
     svc = TaskService(session)
@@ -231,12 +234,12 @@ async def update_task(
     assignee_changing = "assignee_user_id" in updates
 
     # Capture the old assignee before the update so we can detect a real change.
-    old_assignee_id: Optional[uuid.UUID] = None
+    old_assignee_id: uuid.UUID | None = None
     if assignee_changing:
         existing = await svc.get(task_id, workspace_id=ws)
         old_assignee_id = existing.assignee_user_id
 
-    task = await svc.update(
+    task, new_notif_ids = await svc.update(
         task_id,
         payload,
         workspace_id=ws,
@@ -255,6 +258,8 @@ async def update_task(
                 {"assignee_user_id": str(new_assignee) if new_assignee is not None else None},
             )
     await session.commit()
+    # Enqueue fan-out AFTER commit so the worker sees the committed rows.
+    enqueue_fanout(new_notif_ids)
     return TaskOut.model_validate(task)
 
 
@@ -291,7 +296,7 @@ async def complete_task(
     user: Annotated[User, Depends(get_current_user)],
     claims: Annotated[AccessClaims, Depends(get_access_claims)],
     session: Annotated[AsyncSession, Depends(get_db)],
-    if_match: Annotated[Optional[str], Header(alias="If-Match")] = None,
+    if_match: Annotated[str | None, Header(alias="If-Match")] = None,
 ) -> TaskOut:
     ws = uuid.UUID(claims.workspace_id)
     svc = TaskService(session)
