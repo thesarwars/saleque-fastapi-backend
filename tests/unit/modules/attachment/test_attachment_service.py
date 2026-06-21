@@ -354,6 +354,86 @@ class TestDelete:
 
 
 # ---------------------------------------------------------------------------
+# Detach-from-parent tests (remove a link, keep the universal file)
+# ---------------------------------------------------------------------------
+
+
+class TestDetachFromParent:
+    @pytest.mark.asyncio
+    async def test_detach_removes_link_only_not_attachment(self, mock_session) -> None:
+        ws_id, parent_id = _ids(2)
+        svc = AttachmentService(mock_session)
+        _wire(svc)
+
+        att = _make_attachment(ws_id=ws_id, is_temporary=False)
+        svc._repo.get = AsyncMock(return_value=att)
+        svc._repo.soft_delete = AsyncMock()
+        svc._link_repo.delete_by_parent = AsyncMock(return_value=1)
+
+        await svc.detach_from_parent(
+            att.id, parent_kind="task", parent_id=parent_id, workspace_id=ws_id
+        )
+
+        svc._link_repo.delete_by_parent.assert_awaited_once_with(
+            attachment_id=att.id,
+            parent_kind="task",
+            parent_id=parent_id,
+            workspace_id=ws_id,
+            usage=None,
+        )
+        # The universal workspace file must NOT be deleted.
+        svc._repo.soft_delete.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_detach_is_idempotent_when_no_link(self, mock_session) -> None:
+        ws_id, parent_id = _ids(2)
+        svc = AttachmentService(mock_session)
+        _wire(svc)
+
+        att = _make_attachment(ws_id=ws_id, is_temporary=False)
+        svc._repo.get = AsyncMock(return_value=att)
+        svc._link_repo.delete_by_parent = AsyncMock(return_value=0)
+
+        # No matching link → no error (DELETE stays idempotent).
+        await svc.detach_from_parent(
+            att.id, parent_kind="deal", parent_id=parent_id, workspace_id=ws_id
+        )
+        svc._link_repo.delete_by_parent.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_detach_invalid_parent_kind_422(self, mock_session) -> None:
+        ws_id, parent_id = _ids(2)
+        svc = AttachmentService(mock_session)
+        _wire(svc)
+
+        with pytest.raises(AppError) as ei:
+            await svc.detach_from_parent(
+                uuid.uuid7(),
+                parent_kind="nope",
+                parent_id=parent_id,
+                workspace_id=ws_id,
+            )
+        assert ei.value.status_code == 422
+        assert ei.value.code == "E_INVALID_PARENT_KIND"
+
+    @pytest.mark.asyncio
+    async def test_detach_missing_attachment_404(self, mock_session) -> None:
+        ws_id, parent_id = _ids(2)
+        svc = AttachmentService(mock_session)
+        _wire(svc)
+        svc._repo.get = AsyncMock(return_value=None)
+
+        with pytest.raises(AppError) as ei:
+            await svc.detach_from_parent(
+                uuid.uuid7(),
+                parent_kind="task",
+                parent_id=parent_id,
+                workspace_id=ws_id,
+            )
+        assert ei.value.status_code == 404
+
+
+# ---------------------------------------------------------------------------
 # Orphan purge tests
 # ---------------------------------------------------------------------------
 
