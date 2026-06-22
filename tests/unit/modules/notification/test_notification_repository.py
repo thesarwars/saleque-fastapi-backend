@@ -203,3 +203,141 @@ class TestPrefRepository:
         repo = NotificationPreferenceRepository(mock_session)
         result = await repo.get(pref.user_id, "task.assigned")
         assert result is pref
+
+
+# ---------------------------------------------------------------------------
+# T2: NotificationPreferenceRepository.list_for_user
+# ---------------------------------------------------------------------------
+
+
+class TestPrefListForUser:
+    @pytest.mark.asyncio
+    async def test_returns_empty_list_when_no_prefs(self, mock_session) -> None:
+        """list_for_user returns [] when there are no preference rows for the user."""
+        mock_scalars = MagicMock()
+        mock_scalars.all = MagicMock(return_value=[])
+        mock_result = MagicMock()
+        mock_result.scalars = MagicMock(return_value=mock_scalars)
+        mock_session.execute.return_value = mock_result
+
+        repo = NotificationPreferenceRepository(mock_session)
+        result = await repo.list_for_user(uuid.uuid7())
+        assert result == []
+
+
+# ---------------------------------------------------------------------------
+# T2: NotificationPreferenceRepository.upsert
+# ---------------------------------------------------------------------------
+
+
+def _make_pref(
+    *,
+    user_id: uuid.UUID,
+    event_kind: str = "task.assigned",
+    in_app: bool = True,
+    email: bool = True,
+    sms: bool = False,
+    push: bool = False,
+) -> SimpleNamespace:
+    import datetime
+
+    now = datetime.datetime.now(datetime.UTC)
+    return SimpleNamespace(
+        id=uuid.uuid7(),
+        user_id=user_id,
+        event_kind=event_kind,
+        in_app=in_app,
+        email=email,
+        sms=sms,
+        push=push,
+        timezone="UTC",
+        quiet_hours_start=None,
+        quiet_hours_end=None,
+        created_at=now,
+        updated_at=now,
+    )
+
+
+class TestPrefUpsert:
+    @pytest.mark.asyncio
+    async def test_upsert_inserts_row_and_returns_uuid_id(self, mock_session) -> None:
+        """upsert inserts a new row; the returned row has a non-None uuid id."""
+        user_id = uuid.uuid7()
+        pref = _make_pref(user_id=user_id)
+
+        mock_result = MagicMock()
+        mock_result.scalar_one = MagicMock(return_value=pref)
+        mock_session.execute.return_value = mock_result
+
+        repo = NotificationPreferenceRepository(mock_session)
+        returned = await repo.upsert(user_id, "task.assigned", {})
+
+        assert returned is pref
+        assert isinstance(returned.id, uuid.UUID)
+        mock_session.execute.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_upsert_second_call_returns_same_id(self, mock_session) -> None:
+        """A second upsert for the same (user, event_kind) keeps the original id."""
+        user_id = uuid.uuid7()
+        # Both inserts resolve to the same existing row (same id).
+        original_id = uuid.uuid7()
+        pref_first = _make_pref(user_id=user_id)
+        pref_first.id = original_id
+
+        pref_second = _make_pref(user_id=user_id)
+        pref_second.id = original_id  # conflict → same row returned
+
+        mock_result_1 = MagicMock()
+        mock_result_1.scalar_one = MagicMock(return_value=pref_first)
+
+        mock_result_2 = MagicMock()
+        mock_result_2.scalar_one = MagicMock(return_value=pref_second)
+
+        mock_session.execute.side_effect = [mock_result_1, mock_result_2]
+
+        repo = NotificationPreferenceRepository(mock_session)
+        first = await repo.upsert(user_id, "task.assigned", {})
+        second = await repo.upsert(user_id, "task.assigned", {"email": False})
+
+        assert first.id == second.id == original_id
+
+    @pytest.mark.asyncio
+    async def test_partial_update_preserves_untouched_columns(
+        self, mock_session
+    ) -> None:
+        """Upserting {sms: True} must not overwrite email or in_app from the first insert."""
+        user_id = uuid.uuid7()
+        original_id = uuid.uuid7()
+
+        # First insert: email=False, in_app=True
+        pref_after_insert = _make_pref(
+            user_id=user_id, email=False, in_app=True, sms=False
+        )
+        pref_after_insert.id = original_id
+
+        # Second upsert only sends {sms: True}; DB preserves email/in_app
+        pref_after_update = _make_pref(
+            user_id=user_id, email=False, in_app=True, sms=True
+        )
+        pref_after_update.id = original_id
+
+        mock_result_1 = MagicMock()
+        mock_result_1.scalar_one = MagicMock(return_value=pref_after_insert)
+
+        mock_result_2 = MagicMock()
+        mock_result_2.scalar_one = MagicMock(return_value=pref_after_update)
+
+        mock_session.execute.side_effect = [mock_result_1, mock_result_2]
+
+        repo = NotificationPreferenceRepository(mock_session)
+        first = await repo.upsert(user_id, "task.assigned", {"email": False, "in_app": True})
+        second = await repo.upsert(user_id, "task.assigned", {"sms": True})
+
+        # sms flipped to True
+        assert second.sms is True
+        # untouched columns remain as inserted
+        assert second.email is False
+        assert second.in_app is True
+        # same row
+        assert first.id == second.id

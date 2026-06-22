@@ -13,20 +13,35 @@ from __future__ import annotations
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.dependencies import get_access_claims, get_current_user, get_db
+from app.core.dependencies import (
+    get_access_claims,
+    get_client_ip,
+    get_current_user,
+    get_db,
+)
 from app.core.security import AccessClaims
 from app.modules.auth.models import User
+from app.modules.auth.service import AuthService
 from app.modules.notification.schemas import (
     NotificationFeedOut,
     NotificationOut,
+    PreferenceMatrixOut,
+    PreferenceOut,
+    PreferenceUpdateIn,
     UnreadCountOut,
 )
-from app.modules.notification.service import NotificationService
+from app.modules.notification.service import (
+    NotificationPreferenceService,
+    NotificationService,
+)
 
 router = APIRouter(prefix="/notifications", tags=["notifications"])
+preferences_router = APIRouter(
+    prefix="/notification-preferences", tags=["notification-preferences"]
+)
 
 
 @router.get(
@@ -68,5 +83,42 @@ async def mark_read(
 ) -> NotificationOut:
     svc = NotificationService(session)
     result = await svc.mark_read(notification_id, user.id)
+    await session.commit()
+    return result
+
+
+# ── Preference matrix (STORY-045) ─────────────────────────────────────────────
+
+
+@preferences_router.get("", response_model=PreferenceMatrixOut)
+async def get_preferences(
+    user: Annotated[User, Depends(get_current_user)],
+    _claims: Annotated[AccessClaims, Depends(get_access_claims)],
+    session: Annotated[AsyncSession, Depends(get_db)],
+) -> PreferenceMatrixOut:
+    sms_opt_in = await AuthService(session).get_sms_opt_in(user.id)
+    svc = NotificationPreferenceService(session)
+    return await svc.get_matrix(user.id, sms_opt_in=sms_opt_in)
+
+
+@preferences_router.patch("/{event_kind}", response_model=PreferenceOut)
+async def update_preference(
+    event_kind: str,
+    body: PreferenceUpdateIn,
+    request: Request,
+    user: Annotated[User, Depends(get_current_user)],
+    claims: Annotated[AccessClaims, Depends(get_access_claims)],
+    session: Annotated[AsyncSession, Depends(get_db)],
+) -> PreferenceOut:
+    sms_opt_in = await AuthService(session).get_sms_opt_in(user.id)
+    svc = NotificationPreferenceService(session)
+    result = await svc.update(
+        user.id,
+        event_kind,
+        body,
+        sms_opt_in=sms_opt_in,
+        organization_id=uuid.UUID(claims.org_id) if claims.org_id else None,
+        ip_address=get_client_ip(request),
+    )
     await session.commit()
     return result

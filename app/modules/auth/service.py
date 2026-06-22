@@ -164,6 +164,28 @@ class AuthService:
             return False
         return user.sms_opt_in
 
+    async def set_sms_opt_in(
+        self,
+        user_id: uuid.UUID,
+        value: bool,
+        *,
+        ip_address: str | None = None,
+    ) -> None:
+        """Set the sms_opt_in flag for a user and write an audit record."""
+        user = await self.users.get_by_id(user_id)
+        if user is None:
+            raise AppError("E_NOT_FOUND", "User not found", status_code=404)
+        user.sms_opt_in = value
+        await self._session.flush()
+        action = "notification.sms_opt_in" if value else "notification.sms_opt_out"
+        await self.audit.record(
+            action=action,
+            resource_type="user",
+            resource_id=str(user.id),
+            user_id=user.id,
+            ip_address=ip_address,
+        )
+
     async def get_user_email(self, user_id: uuid.UUID) -> str | None:
         """Return the email address for a user, or None if not found."""
         user = await self.users.get_by_id(user_id)

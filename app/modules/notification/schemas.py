@@ -44,3 +44,46 @@ class NotificationFeedOut(BaseModel):
     """A page of recent notifications."""
 
     items: list[NotificationOut]
+
+
+# ── Preference matrix (STORY-045) ─────────────────────────────────────────────
+
+
+class PreferenceOut(BaseModel):
+    """Effective per-event-kind channel preference for one user."""
+
+    event_kind: str
+    label: str
+    in_app: bool
+    email: bool
+    sms: bool
+    push: bool
+    quiet_hours_start: datetime.time | None
+    quiet_hours_end: datetime.time | None
+    timezone: str
+    produces_notifications: bool
+    push_available: bool = False
+
+
+class PreferenceMatrixOut(BaseModel):
+    """The full preference matrix plus the user-level SMS opt-in flag."""
+
+    items: list[PreferenceOut]
+    sms_opt_in: bool
+
+
+class PreferenceUpdateIn(BaseModel):
+    """Partial PATCH of a single event-kind preference.
+
+    All fields optional; only fields explicitly sent are applied (use
+    model_dump(exclude_unset=True) so clearing quiet hours to null is
+    distinguishable from omitting them).
+    """
+
+    in_app: bool | None = None
+    email: bool | None = None
+    sms: bool | None = None
+    push: bool | None = None
+    quiet_hours_start: datetime.time | None = None
+    quiet_hours_end: datetime.time | None = None
+    timezone: str | None = None

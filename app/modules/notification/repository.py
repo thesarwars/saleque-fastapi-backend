@@ -104,3 +104,42 @@ class NotificationPreferenceRepository:
             )
         )
         return result.scalar_one_or_none()
+
+    async def list_for_user(
+        self, user_id: uuid.UUID
+    ) -> list[NotificationPreference]:
+        """Return all preference rows for the user, ordered by event_kind."""
+        result = await self._session.execute(
+            select(NotificationPreference)
+            .where(NotificationPreference.user_id == user_id)
+            .order_by(NotificationPreference.event_kind)
+        )
+        return list(result.scalars().all())
+
+    async def upsert(
+        self, user_id: uuid.UUID, event_kind: str, fields: dict
+    ) -> NotificationPreference:
+        """Insert or update preference row for (user_id, event_kind).
+
+        On conflict on uq_notification_preferences_user_event, only the
+        caller-supplied fields and updated_at are overwritten; id/user_id/
+        event_kind are left untouched. The insert path uses uuid.uuid7() for id.
+        """
+        now = datetime.now(UTC)
+        set_ = {**fields, "updated_at": now}
+        stmt = (
+            pg_insert(NotificationPreference)
+            .values(
+                id=uuid.uuid7(),
+                user_id=user_id,
+                event_kind=event_kind,
+                **fields,
+            )
+            .on_conflict_do_update(
+                constraint="uq_notification_preferences_user_event",
+                set_=set_,
+            )
+            .returning(NotificationPreference)
+        )
+        result = await self._session.execute(stmt)
+        return result.scalar_one()

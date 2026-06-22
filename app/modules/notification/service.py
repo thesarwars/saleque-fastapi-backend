@@ -2,16 +2,26 @@
 
 from __future__ import annotations
 
+import datetime
 import uuid
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import AppError
+from app.modules.audit_log.service import AuditLogService
+from app.modules.notification.event_kinds import DEFAULTS, EVENT_KINDS
 from app.modules.notification.repository import (
     NotificationPreferenceRepository,
     NotificationRepository,
 )
-from app.modules.notification.schemas import NotificationFeedOut, NotificationOut, UnreadCountOut
+from app.modules.notification.schemas import (
+    NotificationFeedOut,
+    NotificationOut,
+    PreferenceMatrixOut,
+    PreferenceOut,
+    PreferenceUpdateIn,
+    UnreadCountOut,
+)
 
 
 class NotificationService:
@@ -71,6 +81,124 @@ class NotificationService:
         if row is None:
             raise AppError("E_NOT_FOUND", "Notification not found", status_code=404)
         return NotificationOut.model_validate(row)
+
+
+def _jsonable(fields: dict) -> dict:
+    """Make patched fields safe for the audit-log JSONB metadata column."""
+    out: dict = {}
+    for key, value in fields.items():
+        out[key] = value.isoformat() if isinstance(value, datetime.time) else value
+    return out
+
+
+class NotificationPreferenceService:
+    """Read/write the per-event channel matrix (STORY-045)."""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self._session = session
+        self._pref_repo = NotificationPreferenceRepository(session)
+        self._audit = AuditLogService(session)
+
+    @staticmethod
+    def _to_out(event_kind: str, meta: dict, row) -> PreferenceOut:
+        """Build a PreferenceOut from a stored row, or registry defaults if None."""
+        if row is None:
+            eff = DEFAULTS
+        else:
+            eff = {
+                "in_app": row.in_app,
+                "email": row.email,
+                "sms": row.sms,
+                "push": row.push,
+                "quiet_hours_start": row.quiet_hours_start,
+                "quiet_hours_end": row.quiet_hours_end,
+                "timezone": row.timezone,
+            }
+        return PreferenceOut(
+            event_kind=event_kind,
+            label=meta["label"],
+            in_app=eff["in_app"],
+            email=eff["email"],
+            sms=eff["sms"],
+            push=eff["push"],
+            quiet_hours_start=eff["quiet_hours_start"],
+            quiet_hours_end=eff["quiet_hours_end"],
+            timezone=eff["timezone"],
+            produces_notifications=meta["produces_notifications"],
+            push_available=False,
+        )
+
+    async def get_matrix(
+        self, user_id: uuid.UUID, *, sms_opt_in: bool
+    ) -> PreferenceMatrixOut:
+        """Return all registry kinds (defaults merged with any stored row).
+
+        Stored kinds not in the registry are appended after, for forward-compat.
+        """
+        stored = {p.event_kind: p for p in await self._pref_repo.list_for_user(user_id)}
+        items = [
+            self._to_out(kind, meta, stored.get(kind))
+            for kind, meta in EVENT_KINDS.items()
+        ]
+        for kind, row in stored.items():
+            if kind not in EVENT_KINDS:
+                items.append(
+                    self._to_out(
+                        kind,
+                        {"label": kind, "produces_notifications": False},
+                        row,
+                    )
+                )
+        return PreferenceMatrixOut(items=items, sms_opt_in=sms_opt_in)
+
+    async def update(
+        self,
+        user_id: uuid.UUID,
+        event_kind: str,
+        patch: PreferenceUpdateIn,
+        *,
+        sms_opt_in: bool,
+        organization_id: uuid.UUID | None = None,
+        ip_address: str | None = None,
+    ) -> PreferenceOut:
+        if event_kind not in EVENT_KINDS:
+            raise AppError(
+                "E_NOT_FOUND", f"Unknown event_kind: {event_kind!r}", status_code=404
+            )
+
+        fields = patch.model_dump(exclude_unset=True)
+
+        # SMS requires explicit global opt-in (TCPA); push is not available yet.
+        if fields.get("sms") is True and not sms_opt_in:
+            raise AppError(
+                "E_SMS_OPT_IN_REQUIRED",
+                "Enable SMS opt-in before turning on SMS notifications.",
+                status_code=409,
+            )
+        if fields.get("push") is True:
+            raise AppError(
+                "E_PUSH_UNAVAILABLE",
+                "Push notifications are not available yet.",
+                status_code=422,
+            )
+
+        meta = EVENT_KINDS[event_kind]
+        if not fields:
+            # No-op patch — return the current effective preference unchanged.
+            row = await self._pref_repo.get(user_id, event_kind)
+            return self._to_out(event_kind, meta, row)
+
+        row = await self._pref_repo.upsert(user_id, event_kind, fields)
+        await self._audit.record(
+            action="notification.preference_updated",
+            organization_id=organization_id,
+            user_id=user_id,
+            resource_type="notification_preference",
+            resource_id=event_kind,
+            metadata={"event_kind": event_kind, "changed": _jsonable(fields)},
+            ip_address=ip_address,
+        )
+        return self._to_out(event_kind, meta, row)
 
 
 def enqueue_fanout(new_ids: list[uuid.UUID]) -> None:
