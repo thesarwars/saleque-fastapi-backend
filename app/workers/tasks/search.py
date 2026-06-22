@@ -26,7 +26,7 @@ import logging
 import uuid
 
 from app.db.rls import reset_rls_context, set_rls_bypass
-from app.db.session import async_session_factory
+from app.db.session import worker_session_factory as async_session_factory
 from app.modules.search import projection, repository
 from app.workers.celery_app import celery_app
 
