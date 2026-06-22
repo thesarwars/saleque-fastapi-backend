@@ -26,8 +26,10 @@ from app.core.security import AccessClaims
 from app.modules.auth.models import User
 from app.modules.auth.service import AuthService
 from app.modules.notification.schemas import (
+    MarkAllReadOut,
     NotificationFeedOut,
     NotificationOut,
+    NotificationPageOut,
     PreferenceMatrixOut,
     PreferenceOut,
     PreferenceUpdateIn,
@@ -69,6 +71,37 @@ async def get_recent(
 ) -> NotificationFeedOut:
     svc = NotificationService(session)
     return await svc.recent_feed(user.id, limit=limit)
+
+
+@router.get(
+    "",
+    response_model=NotificationPageOut,
+)
+async def get_feed(
+    user: Annotated[User, Depends(get_current_user)],
+    _claims: Annotated[AccessClaims, Depends(get_access_claims)],
+    session: Annotated[AsyncSession, Depends(get_db)],
+    filter: str = Query(default="all", pattern="^(all|assignments|mentions|system)$"),
+    cursor: str | None = Query(default=None),
+    limit: int = Query(default=20, ge=1, le=50),
+) -> NotificationPageOut:
+    svc = NotificationService(session)
+    return await svc.feed(user.id, filter_value=filter, cursor=cursor, limit=limit)
+
+
+@router.post(
+    "/read-all",
+    response_model=MarkAllReadOut,
+)
+async def mark_all_read(
+    user: Annotated[User, Depends(get_current_user)],
+    _claims: Annotated[AccessClaims, Depends(get_access_claims)],
+    session: Annotated[AsyncSession, Depends(get_db)],
+) -> MarkAllReadOut:
+    svc = NotificationService(session)
+    result = await svc.mark_all_read(user.id)
+    await session.commit()
+    return result
 
 
 @router.post(

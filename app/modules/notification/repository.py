@@ -5,7 +5,7 @@ from __future__ import annotations
 import uuid
 from datetime import UTC, datetime
 
-from sqlalchemy import func, select, update
+from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -83,6 +83,71 @@ class NotificationRepository:
         result = await self._session.execute(stmt)
         row = result.scalar_one_or_none()
         return row
+
+    async def feed(
+        self,
+        user_id: uuid.UUID,
+        *,
+        event_kinds: list[str] | None = None,
+        cursor_created_at: datetime | None = None,
+        cursor_id: uuid.UUID | None = None,
+        limit: int = 20,
+    ) -> list[Notification]:
+        """Return a cursor-paginated page of notifications, newest-first.
+
+        Keyset pagination on (created_at DESC, id DESC).  Pass cursor_created_at
+        + cursor_id (both from the last item of the previous page) to fetch the
+        next page.  event_kinds=None means no kind filter (all).
+        """
+        conditions = [Notification.user_id == user_id]
+
+        if event_kinds is not None:
+            if not event_kinds:
+                # Empty list means "match nothing" — return early.
+                return []
+            conditions.append(Notification.event_kind.in_(event_kinds))
+
+        if cursor_created_at is not None and cursor_id is not None:
+            # Keyset: rows that come AFTER the cursor when sorted (created_at DESC, id DESC).
+            # A row qualifies when:
+            #   created_at < cursor_created_at   (strictly older timestamp), OR
+            #   created_at == cursor_created_at AND id < cursor_id  (same ts, smaller id)
+            conditions.append(
+                or_(
+                    Notification.created_at < cursor_created_at,
+                    and_(
+                        Notification.created_at == cursor_created_at,
+                        Notification.id < cursor_id,
+                    ),
+                )
+            )
+
+        stmt = (
+            select(Notification)
+            .where(*conditions)
+            .order_by(Notification.created_at.desc(), Notification.id.desc())
+            .limit(limit)
+        )
+        result = await self._session.execute(stmt)
+        return list(result.scalars().all())
+
+    async def mark_all_read(self, user_id: uuid.UUID) -> int:
+        """Set read_at = now() for all unread notifications of *user_id*.
+
+        Returns the count of rows updated.
+        """
+        now = datetime.now(UTC)
+        stmt = (
+            update(Notification)
+            .where(
+                Notification.user_id == user_id,
+                Notification.read_at.is_(None),
+            )
+            .values(read_at=now)
+            .execution_options(synchronize_session=False)
+        )
+        result = await self._session.execute(stmt)
+        return result.rowcount
 
 
 class NotificationPreferenceRepository:

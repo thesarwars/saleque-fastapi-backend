@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import datetime
 import uuid
 
@@ -9,19 +10,51 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import AppError
 from app.modules.audit_log.service import AuditLogService
-from app.modules.notification.event_kinds import DEFAULTS, EVENT_KINDS
+from app.modules.notification.event_kinds import DEFAULTS, EVENT_KINDS, filter_to_event_kinds
 from app.modules.notification.repository import (
     NotificationPreferenceRepository,
     NotificationRepository,
 )
 from app.modules.notification.schemas import (
+    MarkAllReadOut,
     NotificationFeedOut,
     NotificationOut,
+    NotificationPageOut,
     PreferenceMatrixOut,
     PreferenceOut,
     PreferenceUpdateIn,
     UnreadCountOut,
 )
+
+# ---------------------------------------------------------------------------
+# Cursor helpers
+# ---------------------------------------------------------------------------
+
+_CURSOR_SEP = "|"
+
+
+def _encode_cursor(created_at: datetime.datetime, row_id: uuid.UUID) -> str:
+    """Encode (created_at, id) as an opaque base64 cursor string.
+
+    Format before encoding: "<iso8601_utc>|<uuid>"
+    """
+    raw = f"{created_at.isoformat()}{_CURSOR_SEP}{row_id}"
+    return base64.urlsafe_b64encode(raw.encode()).decode()
+
+
+def _decode_cursor(cursor: str) -> tuple[datetime.datetime, uuid.UUID]:
+    """Decode a cursor produced by _encode_cursor.
+
+    Raises ValueError if the cursor is malformed.
+    """
+    try:
+        raw = base64.urlsafe_b64decode(cursor.encode()).decode()
+        ts_str, id_str = raw.split(_CURSOR_SEP, 1)
+        created_at = datetime.datetime.fromisoformat(ts_str)
+        row_id = uuid.UUID(id_str)
+    except Exception as exc:
+        raise ValueError(f"Invalid cursor: {cursor!r}") from exc
+    return created_at, row_id
 
 
 class NotificationService:
@@ -81,6 +114,55 @@ class NotificationService:
         if row is None:
             raise AppError("E_NOT_FOUND", "Notification not found", status_code=404)
         return NotificationOut.model_validate(row)
+
+    async def feed(
+        self,
+        user_id: uuid.UUID,
+        *,
+        filter_value: str = "all",
+        cursor: str | None = None,
+        limit: int = 20,
+    ) -> NotificationPageOut:
+        """Return a cursor-paginated notification feed for the given user.
+
+        filter_value is one of "all" | "assignments" | "mentions" | "system".
+        cursor is an opaque string from a previous response's next_cursor.
+        """
+        event_kinds = filter_to_event_kinds(filter_value)
+
+        cursor_created_at: datetime.datetime | None = None
+        cursor_id: uuid.UUID | None = None
+        if cursor is not None:
+            try:
+                cursor_created_at, cursor_id = _decode_cursor(cursor)
+            except ValueError as exc:
+                raise AppError(
+                    "E_INVALID_CURSOR", "Invalid cursor value", status_code=400
+                ) from exc
+
+        rows = await self._repo.feed(
+            user_id,
+            event_kinds=event_kinds,
+            cursor_created_at=cursor_created_at,
+            cursor_id=cursor_id,
+            limit=limit,
+        )
+
+        items = [NotificationOut.model_validate(r) for r in rows]
+        next_cursor: str | None = None
+        if len(rows) == limit:
+            last = rows[-1]
+            next_cursor = _encode_cursor(last.created_at, last.id)
+
+        return NotificationPageOut(items=items, next_cursor=next_cursor)
+
+    async def mark_all_read(self, user_id: uuid.UUID) -> MarkAllReadOut:
+        """Mark all unread notifications for user_id as read.
+
+        Returns the count of rows updated.
+        """
+        updated = await self._repo.mark_all_read(user_id)
+        return MarkAllReadOut(updated=updated)
 
 
 def _jsonable(fields: dict) -> dict:

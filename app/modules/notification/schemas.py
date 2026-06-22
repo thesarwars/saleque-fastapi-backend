@@ -46,6 +46,19 @@ class NotificationFeedOut(BaseModel):
     items: list[NotificationOut]
 
 
+class NotificationPageOut(BaseModel):
+    """Cursor-paginated feed of notifications (GET /notifications)."""
+
+    items: list[NotificationOut]
+    next_cursor: str | None
+
+
+class MarkAllReadOut(BaseModel):
+    """Result of POST /notifications/read-all."""
+
+    updated: int
+
+
 # ── Preference matrix (STORY-045) ─────────────────────────────────────────────
 
 

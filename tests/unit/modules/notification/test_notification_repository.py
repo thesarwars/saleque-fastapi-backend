@@ -341,3 +341,134 @@ class TestPrefUpsert:
         assert second.in_app is True
         # same row
         assert first.id == second.id
+
+
+# ---------------------------------------------------------------------------
+# STORY-046: NotificationRepository.feed — cursor pagination + category filter
+# ---------------------------------------------------------------------------
+
+
+def _make_notif_row(*, user_id: uuid.UUID, event_kind: str = "task.assigned", **kw):
+    import datetime
+
+    now = kw.pop("created_at", datetime.datetime.now(datetime.UTC))
+    return SimpleNamespace(
+        id=uuid.uuid7(),
+        workspace_id=uuid.uuid7(),
+        user_id=user_id,
+        event_kind=event_kind,
+        payload={},
+        channels=["in_app"],
+        deep_link=None,
+        dedup_key=f"{event_kind}:{uuid.uuid7()}",
+        read_at=None,
+        dismissed_at=None,
+        created_at=now,
+        **kw,
+    )
+
+
+class TestFeed:
+    @pytest.mark.asyncio
+    async def test_feed_returns_rows_for_user(self, mock_session) -> None:
+        user_id = uuid.uuid7()
+        row = _make_notif_row(user_id=user_id)
+
+        mock_scalars = MagicMock()
+        mock_scalars.all = MagicMock(return_value=[row])
+        mock_result = MagicMock()
+        mock_result.scalars = MagicMock(return_value=mock_scalars)
+        mock_session.execute.return_value = mock_result
+
+        from app.modules.notification.repository import NotificationRepository
+
+        repo = NotificationRepository(mock_session)
+        rows = await repo.feed(user_id, limit=20)
+        assert rows == [row]
+        mock_session.execute.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_feed_empty_event_kinds_returns_early(self, mock_session) -> None:
+        """When event_kinds=[] (no matching kinds), return [] without hitting DB."""
+        from app.modules.notification.repository import NotificationRepository
+
+        repo = NotificationRepository(mock_session)
+        rows = await repo.feed(uuid.uuid7(), event_kinds=[], limit=20)
+        assert rows == []
+        mock_session.execute.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_feed_with_event_kinds_filter(self, mock_session) -> None:
+        """event_kinds parameter is applied — execute is called when list is non-empty."""
+        user_id = uuid.uuid7()
+        mock_scalars = MagicMock()
+        mock_scalars.all = MagicMock(return_value=[])
+        mock_result = MagicMock()
+        mock_result.scalars = MagicMock(return_value=mock_scalars)
+        mock_session.execute.return_value = mock_result
+
+        from app.modules.notification.repository import NotificationRepository
+
+        repo = NotificationRepository(mock_session)
+        rows = await repo.feed(user_id, event_kinds=["task.assigned"], limit=20)
+        assert rows == []
+        mock_session.execute.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_feed_with_cursor(self, mock_session) -> None:
+        """Passing cursor_created_at + cursor_id triggers a DB call (cursor is injected)."""
+        import datetime
+
+        user_id = uuid.uuid7()
+        cursor_ts = datetime.datetime.now(datetime.UTC)
+        cursor_id = uuid.uuid7()
+
+        mock_scalars = MagicMock()
+        mock_scalars.all = MagicMock(return_value=[])
+        mock_result = MagicMock()
+        mock_result.scalars = MagicMock(return_value=mock_scalars)
+        mock_session.execute.return_value = mock_result
+
+        from app.modules.notification.repository import NotificationRepository
+
+        repo = NotificationRepository(mock_session)
+        rows = await repo.feed(
+            user_id,
+            cursor_created_at=cursor_ts,
+            cursor_id=cursor_id,
+            limit=5,
+        )
+        assert rows == []
+        mock_session.execute.assert_awaited_once()
+
+
+# ---------------------------------------------------------------------------
+# STORY-046: NotificationRepository.mark_all_read
+# ---------------------------------------------------------------------------
+
+
+class TestMarkAllRead:
+    @pytest.mark.asyncio
+    async def test_mark_all_read_returns_rowcount(self, mock_session) -> None:
+        mock_result = MagicMock()
+        mock_result.rowcount = 7
+        mock_session.execute.return_value = mock_result
+
+        from app.modules.notification.repository import NotificationRepository
+
+        repo = NotificationRepository(mock_session)
+        count = await repo.mark_all_read(uuid.uuid7())
+        assert count == 7
+        mock_session.execute.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_mark_all_read_zero_when_none_unread(self, mock_session) -> None:
+        mock_result = MagicMock()
+        mock_result.rowcount = 0
+        mock_session.execute.return_value = mock_result
+
+        from app.modules.notification.repository import NotificationRepository
+
+        repo = NotificationRepository(mock_session)
+        count = await repo.mark_all_read(uuid.uuid7())
+        assert count == 0

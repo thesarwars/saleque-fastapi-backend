@@ -371,3 +371,277 @@ class TestTaskAssignmentNotification:
         dedup_key = call_kwargs["dedup_key"]
         assert str(task_id) in dedup_key
         assert str(assignee_id) in dedup_key
+
+
+# ---------------------------------------------------------------------------
+# STORY-046: GET /notifications (paginated feed)
+# ---------------------------------------------------------------------------
+
+
+def _page_out(items=None, next_cursor=None):
+    from app.modules.notification.schemas import NotificationPageOut
+
+    return NotificationPageOut(items=items or [], next_cursor=next_cursor)
+
+
+@pytest.mark.asyncio
+async def test_feed_no_auth_401() -> None:
+    app = create_app()
+    app.dependency_overrides[get_db] = _mock_get_db
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.get("/api/internal/notifications")
+    assert response.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_feed_default_params_200() -> None:
+    app = _notif_app()
+    with patch("app.modules.notification.api.internal.NotificationService") as MockSvc:
+        inst = AsyncMock()
+        inst.feed.return_value = _page_out(items=[_notif_out()])
+        MockSvc.return_value = inst
+
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.get("/api/internal/notifications")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert len(body["items"]) == 1
+    assert body["next_cursor"] is None
+
+
+@pytest.mark.asyncio
+async def test_feed_returns_next_cursor_when_full_page() -> None:
+    app = _notif_app()
+    with patch("app.modules.notification.api.internal.NotificationService") as MockSvc:
+        inst = AsyncMock()
+        inst.feed.return_value = _page_out(items=[_notif_out()], next_cursor="abc123")
+        MockSvc.return_value = inst
+
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.get("/api/internal/notifications?limit=1")
+
+    assert response.status_code == 200
+    assert response.json()["next_cursor"] == "abc123"
+
+
+@pytest.mark.asyncio
+async def test_feed_filter_assignments_forwarded_to_service() -> None:
+    app = _notif_app()
+    with patch("app.modules.notification.api.internal.NotificationService") as MockSvc:
+        inst = AsyncMock()
+        inst.feed.return_value = _page_out()
+        MockSvc.return_value = inst
+
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.get("/api/internal/notifications?filter=assignments")
+
+    assert response.status_code == 200
+    inst.feed.assert_awaited_once()
+    call_kwargs = inst.feed.await_args.kwargs
+    assert call_kwargs["filter_value"] == "assignments"
+
+
+@pytest.mark.asyncio
+async def test_feed_filter_mentions_forwarded_to_service() -> None:
+    app = _notif_app()
+    with patch("app.modules.notification.api.internal.NotificationService") as MockSvc:
+        inst = AsyncMock()
+        inst.feed.return_value = _page_out()
+        MockSvc.return_value = inst
+
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.get("/api/internal/notifications?filter=mentions")
+
+    assert response.status_code == 200
+    call_kwargs = inst.feed.await_args.kwargs
+    assert call_kwargs["filter_value"] == "mentions"
+
+
+@pytest.mark.asyncio
+async def test_feed_filter_system_forwarded_to_service() -> None:
+    app = _notif_app()
+    with patch("app.modules.notification.api.internal.NotificationService") as MockSvc:
+        inst = AsyncMock()
+        inst.feed.return_value = _page_out()
+        MockSvc.return_value = inst
+
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.get("/api/internal/notifications?filter=system")
+
+    assert response.status_code == 200
+    call_kwargs = inst.feed.await_args.kwargs
+    assert call_kwargs["filter_value"] == "system"
+
+
+@pytest.mark.asyncio
+async def test_feed_invalid_filter_422() -> None:
+    """An invalid filter value should be rejected at the schema level (422)."""
+    app = _notif_app()
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.get("/api/internal/notifications?filter=bogus")
+    assert response.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_feed_cursor_forwarded_to_service() -> None:
+    app = _notif_app()
+    test_cursor = "dGVzdC1jdXJzb3I="
+    with patch("app.modules.notification.api.internal.NotificationService") as MockSvc:
+        inst = AsyncMock()
+        inst.feed.return_value = _page_out()
+        MockSvc.return_value = inst
+
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.get(
+                f"/api/internal/notifications?cursor={test_cursor}"
+            )
+
+    assert response.status_code == 200
+    call_kwargs = inst.feed.await_args.kwargs
+    assert call_kwargs["cursor"] == test_cursor
+
+
+@pytest.mark.asyncio
+async def test_feed_limit_out_of_range_422() -> None:
+    """limit > 50 or < 1 must be rejected."""
+    app = _notif_app()
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.get("/api/internal/notifications?limit=0")
+    assert response.status_code == 422
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.get("/api/internal/notifications?limit=51")
+    assert response.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_feed_rls_uses_authenticated_user_id() -> None:
+    my_user_id = uuid.uuid7()
+    app = _notif_app(user_id=my_user_id)
+    with patch("app.modules.notification.api.internal.NotificationService") as MockSvc:
+        inst = AsyncMock()
+        inst.feed.return_value = _page_out()
+        MockSvc.return_value = inst
+
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.get("/api/internal/notifications")
+
+    assert response.status_code == 200
+    call_args = inst.feed.await_args
+    assert call_args.args[0] == my_user_id
+
+
+@pytest.mark.asyncio
+async def test_feed_empty_state() -> None:
+    app = _notif_app()
+    with patch("app.modules.notification.api.internal.NotificationService") as MockSvc:
+        inst = AsyncMock()
+        inst.feed.return_value = _page_out(items=[], next_cursor=None)
+        MockSvc.return_value = inst
+
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.get("/api/internal/notifications")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["items"] == []
+    assert body["next_cursor"] is None
+
+
+# ---------------------------------------------------------------------------
+# STORY-046: POST /notifications/read-all
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_read_all_no_auth_401() -> None:
+    app = create_app()
+    app.dependency_overrides[get_db] = _mock_get_db
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.post("/api/internal/notifications/read-all")
+    assert response.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_read_all_marks_unread_and_returns_count() -> None:
+    from app.modules.notification.schemas import MarkAllReadOut
+
+    app = _notif_app()
+    with patch("app.modules.notification.api.internal.NotificationService") as MockSvc:
+        inst = AsyncMock()
+        inst.mark_all_read.return_value = MarkAllReadOut(updated=4)
+        MockSvc.return_value = inst
+
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.post("/api/internal/notifications/read-all")
+
+    assert response.status_code == 200
+    assert response.json()["updated"] == 4
+    inst.mark_all_read.assert_awaited_once_with(_USER_ID)
+
+
+@pytest.mark.asyncio
+async def test_read_all_zero_when_nothing_unread() -> None:
+    from app.modules.notification.schemas import MarkAllReadOut
+
+    app = _notif_app()
+    with patch("app.modules.notification.api.internal.NotificationService") as MockSvc:
+        inst = AsyncMock()
+        inst.mark_all_read.return_value = MarkAllReadOut(updated=0)
+        MockSvc.return_value = inst
+
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.post("/api/internal/notifications/read-all")
+
+    assert response.status_code == 200
+    assert response.json()["updated"] == 0
+
+
+@pytest.mark.asyncio
+async def test_read_all_calls_session_commit() -> None:
+    """After mark_all_read, the endpoint must commit the session."""
+    from app.modules.notification.schemas import MarkAllReadOut
+
+    committed = []
+    session_mock = AsyncMock()
+    session_mock.commit = AsyncMock(side_effect=lambda: committed.append(True))
+
+    async def _mock_db():
+        yield session_mock
+
+    app = create_app()
+    user = _make_user()
+    claims = _make_claims()
+    app.dependency_overrides[get_db] = _mock_db
+    app.dependency_overrides[get_current_user] = lambda: user
+    app.dependency_overrides[get_access_claims] = lambda: claims
+
+    with patch("app.modules.notification.api.internal.NotificationService") as MockSvc:
+        inst = AsyncMock()
+        inst.mark_all_read.return_value = MarkAllReadOut(updated=2)
+        MockSvc.return_value = inst
+
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.post("/api/internal/notifications/read-all")
+
+    assert response.status_code == 200
+    assert len(committed) == 1
+
+
+@pytest.mark.asyncio
+async def test_read_all_rls_uses_authenticated_user_id() -> None:
+    from app.modules.notification.schemas import MarkAllReadOut
+
+    my_user_id = uuid.uuid7()
+    app = _notif_app(user_id=my_user_id)
+    with patch("app.modules.notification.api.internal.NotificationService") as MockSvc:
+        inst = AsyncMock()
+        inst.mark_all_read.return_value = MarkAllReadOut(updated=1)
+        MockSvc.return_value = inst
+
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.post("/api/internal/notifications/read-all")
+
+    assert response.status_code == 200
+    inst.mark_all_read.assert_awaited_once_with(my_user_id)

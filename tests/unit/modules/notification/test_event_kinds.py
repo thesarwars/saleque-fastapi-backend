@@ -5,7 +5,12 @@ No DB, no network, no other app module dependencies required.
 
 from __future__ import annotations
 
-from app.modules.notification.event_kinds import DEFAULTS, EVENT_KINDS
+from app.modules.notification.event_kinds import (
+    DEFAULTS,
+    EVENT_KINDS,
+    event_kinds_for_category,
+    filter_to_event_kinds,
+)
 
 # ---------------------------------------------------------------------------
 # Expected constants
@@ -90,3 +95,81 @@ def test_defaults_channel_values_match_lazy_pref() -> None:
     assert DEFAULTS["quiet_hours_start"] is None
     assert DEFAULTS["quiet_hours_end"] is None
     assert DEFAULTS["timezone"] == "UTC"
+
+
+# ---------------------------------------------------------------------------
+# Tests: category field and helpers (STORY-046)
+# ---------------------------------------------------------------------------
+
+
+def test_all_kinds_have_category() -> None:
+    """Every registered kind must have a non-empty category string."""
+    for kind, meta in EVENT_KINDS.items():
+        cat = meta.get("category", "")
+        assert isinstance(cat, str) and cat, f"kind={kind!r} is missing a category"
+
+
+def test_category_values_are_valid() -> None:
+    """Categories must be one of the three allowed values."""
+    valid = {"assignment", "mention", "system"}
+    for kind, meta in EVENT_KINDS.items():
+        assert meta["category"] in valid, (
+            f"kind={kind!r} has unknown category {meta['category']!r}"
+        )
+
+
+def test_task_assigned_is_assignment_category() -> None:
+    assert EVENT_KINDS["task.assigned"]["category"] == "assignment"
+
+
+def test_mention_in_note_is_mention_category() -> None:
+    assert EVENT_KINDS["mention_in_note"]["category"] == "mention"
+
+
+def test_system_kinds() -> None:
+    for kind in ("deal.stage_changed", "billing.payment_failed", "ai.credits_low"):
+        assert EVENT_KINDS[kind]["category"] == "system"
+
+
+def test_event_kinds_for_category_assignment() -> None:
+    result = event_kinds_for_category("assignment")
+    assert result == ["task.assigned"]
+
+
+def test_event_kinds_for_category_mention() -> None:
+    result = event_kinds_for_category("mention")
+    assert result == ["mention_in_note"]
+
+
+def test_event_kinds_for_category_system() -> None:
+    result = event_kinds_for_category("system")
+    assert set(result) == {"deal.stage_changed", "billing.payment_failed", "ai.credits_low"}
+
+
+def test_event_kinds_for_category_unknown_returns_empty() -> None:
+    result = event_kinds_for_category("nonexistent")
+    assert result == []
+
+
+def test_filter_to_event_kinds_all_returns_none() -> None:
+    assert filter_to_event_kinds("all") is None
+
+
+def test_filter_to_event_kinds_assignments() -> None:
+    result = filter_to_event_kinds("assignments")
+    assert result == ["task.assigned"]
+
+
+def test_filter_to_event_kinds_mentions() -> None:
+    result = filter_to_event_kinds("mentions")
+    assert result == ["mention_in_note"]
+
+
+def test_filter_to_event_kinds_system() -> None:
+    result = filter_to_event_kinds("system")
+    assert set(result) == {"deal.stage_changed", "billing.payment_failed", "ai.credits_low"}
+
+
+def test_filter_to_event_kinds_unknown_returns_empty_list() -> None:
+    result = filter_to_event_kinds("unknown_filter")
+    assert result == []

@@ -207,3 +207,227 @@ class TestNotificationServiceCreate:
 
         out = await svc.mark_read(row.id, user_id)
         assert out.read_at == now
+
+
+# ---------------------------------------------------------------------------
+# STORY-046: cursor encode / decode round-trip
+# ---------------------------------------------------------------------------
+
+
+class TestCursorHelpers:
+    def test_encode_decode_round_trip(self) -> None:
+        import datetime
+
+        from app.modules.notification.service import _decode_cursor, _encode_cursor
+
+        ts = datetime.datetime(2026, 6, 22, 12, 0, 0, tzinfo=datetime.UTC)
+        row_id = uuid.uuid7()
+        encoded = _encode_cursor(ts, row_id)
+        assert isinstance(encoded, str)
+        decoded_ts, decoded_id = _decode_cursor(encoded)
+        assert decoded_ts == ts
+        assert decoded_id == row_id
+
+    def test_decode_invalid_cursor_raises_value_error(self) -> None:
+        from app.modules.notification.service import _decode_cursor
+
+        with pytest.raises(ValueError):
+            _decode_cursor("not-valid-base64!!!")
+
+    def test_encoded_cursor_is_url_safe(self) -> None:
+        import datetime
+
+        from app.modules.notification.service import _encode_cursor
+
+        ts = datetime.datetime.now(datetime.UTC)
+        encoded = _encode_cursor(ts, uuid.uuid7())
+        # URL-safe base64 must not contain + or /
+        assert "+" not in encoded
+        assert "/" not in encoded
+
+
+# ---------------------------------------------------------------------------
+# STORY-046: NotificationService.feed — cursor pagination + filter
+# ---------------------------------------------------------------------------
+
+
+class TestNotificationServiceFeed:
+    def _make_row(self, *, event_kind: str = "task.assigned", offset_seconds: int = 0):
+        import datetime
+
+        now = datetime.datetime.now(datetime.UTC)
+        return SimpleNamespace(
+            id=uuid.uuid7(),
+            event_kind=event_kind,
+            payload={},
+            channels=["in_app"],
+            deep_link=None,
+            read_at=None,
+            created_at=now - datetime.timedelta(seconds=offset_seconds),
+        )
+
+    @pytest.mark.asyncio
+    async def test_feed_returns_page_out_with_items(self, mock_session) -> None:
+        user_id = uuid.uuid7()
+        row = self._make_row()
+
+        svc = NotificationService(mock_session)
+        svc._repo = MagicMock()
+        svc._repo.feed = AsyncMock(return_value=[row])
+
+        page = await svc.feed(user_id, filter_value="all", limit=20)
+        assert len(page.items) == 1
+        assert page.items[0].event_kind == "task.assigned"
+
+    @pytest.mark.asyncio
+    async def test_feed_next_cursor_null_when_fewer_than_limit(
+        self, mock_session
+    ) -> None:
+        """next_cursor is None when rows returned < limit (last page)."""
+        user_id = uuid.uuid7()
+        rows = [self._make_row(offset_seconds=i) for i in range(3)]
+
+        svc = NotificationService(mock_session)
+        svc._repo = MagicMock()
+        svc._repo.feed = AsyncMock(return_value=rows)
+
+        page = await svc.feed(user_id, filter_value="all", limit=10)
+        assert page.next_cursor is None
+
+    @pytest.mark.asyncio
+    async def test_feed_next_cursor_set_when_full_page(self, mock_session) -> None:
+        """next_cursor is a non-None string when rows == limit."""
+        user_id = uuid.uuid7()
+        limit = 5
+        rows = [self._make_row(offset_seconds=i) for i in range(limit)]
+
+        svc = NotificationService(mock_session)
+        svc._repo = MagicMock()
+        svc._repo.feed = AsyncMock(return_value=rows)
+
+        page = await svc.feed(user_id, filter_value="all", limit=limit)
+        assert page.next_cursor is not None
+        assert isinstance(page.next_cursor, str)
+
+    @pytest.mark.asyncio
+    async def test_feed_passes_event_kinds_for_assignments_filter(
+        self, mock_session
+    ) -> None:
+        """filter='assignments' must pass event_kinds=['task.assigned'] to repo."""
+        user_id = uuid.uuid7()
+
+        svc = NotificationService(mock_session)
+        svc._repo = MagicMock()
+        svc._repo.feed = AsyncMock(return_value=[])
+
+        await svc.feed(user_id, filter_value="assignments", limit=20)
+        call_kwargs = svc._repo.feed.await_args.kwargs
+        assert call_kwargs["event_kinds"] == ["task.assigned"]
+
+    @pytest.mark.asyncio
+    async def test_feed_passes_none_event_kinds_for_all_filter(
+        self, mock_session
+    ) -> None:
+        """filter='all' must pass event_kinds=None to repo (no filter)."""
+        user_id = uuid.uuid7()
+
+        svc = NotificationService(mock_session)
+        svc._repo = MagicMock()
+        svc._repo.feed = AsyncMock(return_value=[])
+
+        await svc.feed(user_id, filter_value="all", limit=20)
+        call_kwargs = svc._repo.feed.await_args.kwargs
+        assert call_kwargs["event_kinds"] is None
+
+    @pytest.mark.asyncio
+    async def test_feed_passes_system_event_kinds(self, mock_session) -> None:
+        """filter='system' passes the three system kinds to repo."""
+        user_id = uuid.uuid7()
+
+        svc = NotificationService(mock_session)
+        svc._repo = MagicMock()
+        svc._repo.feed = AsyncMock(return_value=[])
+
+        await svc.feed(user_id, filter_value="system", limit=20)
+        call_kwargs = svc._repo.feed.await_args.kwargs
+        assert set(call_kwargs["event_kinds"]) == {
+            "deal.stage_changed",
+            "billing.payment_failed",
+            "ai.credits_low",
+        }
+
+    @pytest.mark.asyncio
+    async def test_feed_decodes_cursor_and_passes_to_repo(self, mock_session) -> None:
+        """A valid cursor is decoded and forwarded as cursor_created_at + cursor_id."""
+        import datetime
+
+        from app.modules.notification.service import _encode_cursor
+
+        user_id = uuid.uuid7()
+        ts = datetime.datetime(2026, 6, 20, 10, 0, 0, tzinfo=datetime.UTC)
+        row_id = uuid.uuid7()
+        cursor = _encode_cursor(ts, row_id)
+
+        svc = NotificationService(mock_session)
+        svc._repo = MagicMock()
+        svc._repo.feed = AsyncMock(return_value=[])
+
+        await svc.feed(user_id, cursor=cursor, limit=20)
+        call_kwargs = svc._repo.feed.await_args.kwargs
+        assert call_kwargs["cursor_created_at"] == ts
+        assert call_kwargs["cursor_id"] == row_id
+
+    @pytest.mark.asyncio
+    async def test_feed_invalid_cursor_raises_400(self, mock_session) -> None:
+        from app.core.exceptions import AppError
+
+        svc = NotificationService(mock_session)
+        svc._repo = MagicMock()
+
+        with pytest.raises(AppError) as ei:
+            await svc.feed(uuid.uuid7(), cursor="bad-cursor!!!", limit=20)
+        assert ei.value.status_code == 400
+        assert ei.value.code == "E_INVALID_CURSOR"
+
+    @pytest.mark.asyncio
+    async def test_feed_empty_state(self, mock_session) -> None:
+        """Empty DB returns items=[] and next_cursor=None."""
+        user_id = uuid.uuid7()
+
+        svc = NotificationService(mock_session)
+        svc._repo = MagicMock()
+        svc._repo.feed = AsyncMock(return_value=[])
+
+        page = await svc.feed(user_id, filter_value="all", limit=20)
+        assert page.items == []
+        assert page.next_cursor is None
+
+
+# ---------------------------------------------------------------------------
+# STORY-046: NotificationService.mark_all_read
+# ---------------------------------------------------------------------------
+
+
+class TestNotificationServiceMarkAllRead:
+    @pytest.mark.asyncio
+    async def test_mark_all_read_returns_out_with_count(self, mock_session) -> None:
+        user_id = uuid.uuid7()
+
+        svc = NotificationService(mock_session)
+        svc._repo = MagicMock()
+        svc._repo.mark_all_read = AsyncMock(return_value=5)
+
+        out = await svc.mark_all_read(user_id)
+        assert out.updated == 5
+        svc._repo.mark_all_read.assert_awaited_once_with(user_id)
+
+    @pytest.mark.asyncio
+    async def test_mark_all_read_zero_when_already_read(self, mock_session) -> None:
+        user_id = uuid.uuid7()
+
+        svc = NotificationService(mock_session)
+        svc._repo = MagicMock()
+        svc._repo.mark_all_read = AsyncMock(return_value=0)
+
+        out = await svc.mark_all_read(user_id)
+        assert out.updated == 0
