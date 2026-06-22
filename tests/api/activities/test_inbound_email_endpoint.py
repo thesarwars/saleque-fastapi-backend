@@ -358,3 +358,67 @@ async def test_rls_context_applied_before_service_call() -> None:
     assert call_order == ["rls", "service"], (
         f"Expected RLS before service call, got order: {call_order}"
     )
+
+
+# ---------------------------------------------------------------------------
+# Search index enqueue — post-commit wiring (T4 STORY-053)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_inbound_email_ok_enqueues_search_upsert() -> None:
+    """inbound_email with status=ok calls enqueue_search_index after commit."""
+    app = _make_app()
+    activity_id = uuid.uuid7()
+
+    with patch("app.modules.activity.api.internal.ActivityService") as MockSvc, patch(
+        "app.modules.activity.api.internal.enqueue_search_index"
+    ) as mock_enqueue:
+        instance = AsyncMock()
+        instance.create_inbound_email = AsyncMock(
+            return_value={"status": "ok", "id": str(activity_id), "parent_kind": "lead"}
+        )
+        MockSvc.return_value = instance
+
+        with patch("app.modules.activity.api.internal.apply_session_rls", new=AsyncMock()):
+            async with AsyncClient(
+                transport=ASGITransport(app=app), base_url="http://test"
+            ) as client:
+                response = await client.post(
+                    "/api/internal/activities/inbound/email",
+                    json=_base_payload(),
+                    headers=_inbound_headers(),
+                )
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "ok"
+    mock_enqueue.assert_called_once_with("activity", activity_id, _WS_ID, "upsert")
+
+
+@pytest.mark.asyncio
+async def test_inbound_email_rejected_does_not_enqueue_search() -> None:
+    """inbound_email with status=rejected must NOT call enqueue_search_index."""
+    app = _make_app()
+
+    with patch("app.modules.activity.api.internal.ActivityService") as MockSvc, patch(
+        "app.modules.activity.api.internal.enqueue_search_index"
+    ) as mock_enqueue:
+        instance = AsyncMock()
+        instance.create_inbound_email = AsyncMock(
+            return_value={"status": "rejected", "reason": "spf_fail"}
+        )
+        MockSvc.return_value = instance
+
+        with patch("app.modules.activity.api.internal.apply_session_rls", new=AsyncMock()):
+            async with AsyncClient(
+                transport=ASGITransport(app=app), base_url="http://test"
+            ) as client:
+                response = await client.post(
+                    "/api/internal/activities/inbound/email",
+                    json=_base_payload(spf_result="fail"),
+                    headers=_inbound_headers(),
+                )
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "rejected"
+    mock_enqueue.assert_not_called()

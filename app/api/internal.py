@@ -14,6 +14,7 @@ from app.modules.notification.api.internal import (
 from app.modules.notification.api.internal import router as notification_router
 from app.modules.organization.api.internal import router as member_router
 from app.modules.pipeline.api.internal import router as pipeline_router
+from app.modules.search.api.internal import router as search_router
 from app.modules.tag.api.internal import record_tag_router, tag_router
 from app.modules.task.api.internal import router as task_router
 from app.modules.workspace.api.internal import router as workspace_router
@@ -37,3 +38,4 @@ router.include_router(task_router)
 router.include_router(attachment_router)
 router.include_router(notification_router)
 router.include_router(notification_pref_router)
+router.include_router(search_router)

@@ -11,10 +11,11 @@ from app.core.dependencies import get_access_claims, get_current_user, get_db
 from app.core.exceptions import AppError
 from app.core.permissions import has_permission, require
 from app.core.security import AccessClaims
+from app.modules.audit_log.service import AuditLogService
 from app.modules.auth.models import User
+from app.modules.custom_field.service import CustomFieldService
 from app.modules.lead.schemas import (
     BulkActionIn,
-    BulkActionOut,
     ConvertToDealOut,
     LeadCreateIn,
     LeadImportOut,
@@ -22,9 +23,8 @@ from app.modules.lead.schemas import (
     LeadOut,
     LeadUpdateIn,
 )
-from app.modules.audit_log.service import AuditLogService
-from app.modules.custom_field.service import CustomFieldService
 from app.modules.lead.service import LeadService
+from app.modules.search.service import enqueue_search_index, enqueue_search_index_bulk
 
 router = APIRouter(prefix="/leads", tags=["leads"])
 
@@ -102,6 +102,7 @@ async def create_lead(
     )
     await _audit(session, claims, user, "lead.created", lead.id, {"full_name": lead.full_name})
     await session.commit()
+    enqueue_search_index("lead", lead.id, uuid.UUID(claims.workspace_id), "upsert")
     return LeadOut.model_validate(lead)
 
 
@@ -137,6 +138,7 @@ async def update_lead(
     )
     await session.refresh(lead)
     await session.commit()
+    enqueue_search_index("lead", lead_id, uuid.UUID(claims.workspace_id), "upsert")
     return LeadOut.model_validate(lead)
 
 
@@ -155,6 +157,7 @@ async def delete_lead(
     await svc.delete(lead_id, workspace_id=uuid.UUID(claims.workspace_id))
     await _audit(session, claims, user, "lead.deleted", lead_id)
     await session.commit()
+    enqueue_search_index("lead", lead_id, uuid.UUID(claims.workspace_id), "delete")
 
 
 @router.post("/bulk", dependencies=[require("read:lead:workspace")])
@@ -173,6 +176,7 @@ async def bulk_leads(
         result = await svc.bulk_delete(payload.ids, workspace_id=ws)
         await _audit(session, claims, user, "lead.bulk_deleted", "bulk", {"count": result.succeeded})
         await session.commit()
+        enqueue_search_index_bulk(payload.ids, "lead", ws, "delete")
         return JSONResponse(result.model_dump(mode="json"))
 
     if payload.action == "assign_owner":
@@ -183,6 +187,7 @@ async def bulk_leads(
         result = await svc.bulk_assign_owner(payload.ids, payload.owner_user_id, workspace_id=ws)
         await _audit(session, claims, user, "lead.bulk_assigned", "bulk", {"count": result.succeeded, "owner_user_id": str(payload.owner_user_id)})
         await session.commit()
+        enqueue_search_index_bulk(payload.ids, "lead", ws, "upsert")
         return JSONResponse(result.model_dump(mode="json"))
 
     if payload.action == "tag":
@@ -193,6 +198,7 @@ async def bulk_leads(
         result = await svc.bulk_tag(payload.ids, payload.tag_name, workspace_id=ws)
         await _audit(session, claims, user, "lead.bulk_tagged", "bulk", {"count": result.succeeded, "tag": payload.tag_name})
         await session.commit()
+        enqueue_search_index_bulk(payload.ids, "lead", ws, "upsert")
         return JSONResponse(result.model_dump(mode="json"))
 
     # action == "export"
@@ -225,6 +231,9 @@ async def import_leads(
         owner_user_id=user.id,
     )
     await session.commit()
+    created_ids = [r.id for r in result.results if r.ok and r.id is not None]
+    if created_ids:
+        enqueue_search_index_bulk(created_ids, "lead", uuid.UUID(claims.workspace_id), "upsert")
     return result
 
 
