@@ -174,6 +174,20 @@ class AttachmentRepository:
         result = await self._session.execute(stmt)
         return result.scalar_one()
 
+    async def sum_size_bytes(self, *, workspace_id: uuid.UUID) -> int:
+        """Total bytes of all non-deleted attachments in the workspace.
+
+        Temporary (uploaded-but-not-yet-attached) files are included — they
+        occupy storage and so count against the workspace quota. Soft-deleted
+        rows (deleted_at set) are excluded.
+        """
+        stmt = select(func.coalesce(func.sum(Attachment.size_bytes), 0)).where(
+            Attachment.workspace_id == workspace_id,
+            Attachment.deleted_at.is_(None),
+        )
+        result = await self._session.execute(stmt)
+        return int(result.scalar_one())
+
     async def mark_permanent(
         self,
         attachment: Attachment,

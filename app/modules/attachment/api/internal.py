@@ -16,6 +16,7 @@ from app.modules.attachment.schemas import (
     AttachListOut,
     AttachmentOut,
     AttachOut,
+    StorageUsageOut,
 )
 from app.modules.attachment.service import AttachmentService
 from app.modules.auth.models import User
@@ -130,6 +131,25 @@ async def list_attachments(
         cursor=cursor,
         limit=limit,
     )
+
+
+# ---------------------------------------------------------------------------
+# Storage usage
+# ---------------------------------------------------------------------------
+
+
+@router.get(
+    "/usage",
+    response_model=StorageUsageOut,
+    dependencies=[require("read:attachment:workspace")],
+)
+async def storage_usage(
+    user: Annotated[User, Depends(get_current_user)],
+    claims: Annotated[AccessClaims, Depends(get_access_claims)],
+    session: Annotated[AsyncSession, Depends(get_db)],
+) -> StorageUsageOut:
+    svc = AttachmentService(session)
+    return await svc.storage_usage(workspace_id=uuid.UUID(claims.workspace_id))
 
 
 # ---------------------------------------------------------------------------
