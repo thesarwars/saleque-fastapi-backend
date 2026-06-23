@@ -113,3 +113,38 @@ async def test_delete_unreferenced_pipeline_ok() -> None:
     svc._repo.get.return_value = pipeline
     await svc.delete(uuid.uuid7(), workspace_id=_WS)
     svc._repo.soft_delete.assert_awaited_once_with(pipeline)
+
+
+# --- win_stage_ids -----------------------------------------------------------
+
+
+def _svc_for_win_stage_ids(*, repo_return: set[uuid.UUID]) -> PipelineService:
+    """Build a PipelineService with a mocked repo for win_stage_ids tests."""
+    session = AsyncMock()
+    svc = PipelineService(session)
+    svc._repo = AsyncMock()
+    svc._repo.win_stage_ids = AsyncMock(return_value=repo_return)
+    return svc
+
+
+async def test_win_stage_ids_multiple_pipelines() -> None:
+    """win_stage_ids returns all win-stage ids across multiple pipelines."""
+    stage_a = uuid.uuid7()
+    stage_b = uuid.uuid7()
+    expected = {stage_a, stage_b}
+    svc = _svc_for_win_stage_ids(repo_return=expected)
+
+    result = await svc.win_stage_ids(_WS)
+
+    assert result == expected
+    svc._repo.win_stage_ids.assert_awaited_once_with(_WS)
+
+
+async def test_win_stage_ids_no_win_stages_returns_empty_set() -> None:
+    """win_stage_ids returns an empty set when no stages have win=true."""
+    svc = _svc_for_win_stage_ids(repo_return=set())
+
+    result = await svc.win_stage_ids(_WS)
+
+    assert result == set()
+    svc._repo.win_stage_ids.assert_awaited_once_with(_WS)

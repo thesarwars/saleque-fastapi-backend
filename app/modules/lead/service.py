@@ -1,16 +1,18 @@
 from __future__ import annotations
 
 import csv
+import datetime
 import io
 import uuid
-from typing import Any, Optional
+from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import AppError
 from app.modules.lead.models import Lead
-from app.modules.lead.repository import LeadRepository
+from app.modules.lead.repository import LeadRepository, LeadSourceBucket
 from app.modules.lead.schemas import (
+    VALID_STATUSES,
     BulkActionOut,
     BulkResultItem,
     LeadCreateIn,
@@ -19,7 +21,6 @@ from app.modules.lead.schemas import (
     LeadListOut,
     LeadOut,
     LeadUpdateIn,
-    VALID_STATUSES,
 )
 from app.modules.tag.repository import TagRepository
 from app.modules.tag.schemas import TagOut
@@ -48,9 +49,7 @@ class LeadService:
             **payload.model_dump(exclude_none=True, exclude={"custom_fields"}),
         )
 
-    async def get(
-        self, lead_id: uuid.UUID, *, workspace_id: uuid.UUID
-    ) -> Lead:
+    async def get(self, lead_id: uuid.UUID, *, workspace_id: uuid.UUID) -> Lead:
         lead = await self._repo.get(lead_id, workspace_id=workspace_id)
         if lead is None:
             raise AppError("E_NOT_FOUND", "Lead not found", status_code=404)
@@ -119,9 +118,7 @@ class LeadService:
             await self._repo.update(lead, **updates)
         return lead
 
-    async def delete(
-        self, lead_id: uuid.UUID, *, workspace_id: uuid.UUID
-    ) -> None:
+    async def delete(self, lead_id: uuid.UUID, *, workspace_id: uuid.UUID) -> None:
         lead = await self.get(lead_id, workspace_id=workspace_id)
         await self._repo.soft_delete(lead)
 
@@ -218,6 +215,54 @@ class LeadService:
         succeeded = sum(1 for r in results if r.ok)
         return BulkActionOut(results=results, succeeded=succeeded, failed=len(results) - succeeded)
 
+    # ------------------------------------------------------------------
+    # Analytics aggregations (EPIC-14 / STORY-054)
+    # ------------------------------------------------------------------
+
+    async def new_lead_count(
+        self,
+        period_start: datetime.datetime,
+        period_end: datetime.datetime,
+    ) -> int:
+        """Return COUNT of non-deleted leads created in [period_start, period_end).
+
+        Both bounds are UTC datetimes; period_start is inclusive,
+        period_end is exclusive.  Pass current-period or prior-period
+        bounds as needed — no timezone computation is done here.
+        """
+        return await self._repo.count_new(period_start, period_end)
+
+    async def leads_by_source(
+        self,
+        period_start: datetime.datetime,
+        period_end: datetime.datetime,
+    ) -> list[LeadSourceBucket]:
+        """Return per-source lead counts for [period_start, period_end).
+
+        NULL source is normalised to the string "Unknown".
+        Returns list of (source_label, count) ordered by count DESC.
+        Pass current-period or prior-period bounds as needed.
+        """
+        return await self._repo.count_by_source(period_start, period_end)
+
+    async def lead_ids_in_period(
+        self,
+        period_start: datetime.datetime,
+        period_end: datetime.datetime,
+    ) -> set[uuid.UUID]:
+        """Return the set of non-deleted lead ids created in [period_start, period_end).
+
+        Workspace isolation is enforced via session-level RLS; callers must NOT
+        add workspace_id filters here.  The returned set is used by the analytics
+        orchestrator as the cohort for conversion-rate computation:
+
+            conversion_rate = converted_lead_count(cohort) / len(cohort)
+
+        where converted_lead_count counts how many cohort leads have at least one
+        associated deal (via deals.linked_lead_id).
+        """
+        return await self._repo.ids_in_period(period_start, period_end)
+
     async def export_csv(
         self,
         ids: list[uuid.UUID],
@@ -227,29 +272,45 @@ class LeadService:
         leads = await self._repo.get_by_ids(ids, workspace_id=workspace_id)
         buf = io.StringIO()
         writer = csv.writer(buf)
-        writer.writerow([
-            "id", "full_name", "company_name", "title", "email", "phone",
-            "linkedin_url", "status", "source", "deal_potential_cents",
-            "currency", "next_action", "notes", "created_at", "updated_at",
-        ])
+        writer.writerow(
+            [
+                "id",
+                "full_name",
+                "company_name",
+                "title",
+                "email",
+                "phone",
+                "linkedin_url",
+                "status",
+                "source",
+                "deal_potential_cents",
+                "currency",
+                "next_action",
+                "notes",
+                "created_at",
+                "updated_at",
+            ]
+        )
         for lead in leads:
-            writer.writerow([
-                str(lead.id),
-                lead.full_name,
-                lead.company_name or "",
-                lead.title or "",
-                lead.email or "",
-                lead.phone or "",
-                lead.linkedin_url or "",
-                lead.status,
-                lead.source or "",
-                lead.deal_potential_cents if lead.deal_potential_cents is not None else "",
-                lead.currency,
-                lead.next_action or "",
-                lead.notes or "",
-                lead.created_at.isoformat(),
-                lead.updated_at.isoformat(),
-            ])
+            writer.writerow(
+                [
+                    str(lead.id),
+                    lead.full_name,
+                    lead.company_name or "",
+                    lead.title or "",
+                    lead.email or "",
+                    lead.phone or "",
+                    lead.linkedin_url or "",
+                    lead.status,
+                    lead.source or "",
+                    lead.deal_potential_cents if lead.deal_potential_cents is not None else "",
+                    lead.currency,
+                    lead.next_action or "",
+                    lead.notes or "",
+                    lead.created_at.isoformat(),
+                    lead.updated_at.isoformat(),
+                ]
+            )
         return buf.getvalue()
 
     async def import_csv(
@@ -275,7 +336,11 @@ class LeadService:
 
             full_name = row.get("full_name") or row.get("name") or ""
             if not full_name:
-                results.append(LeadImportRowResult(row=row_num, full_name="(empty)", ok=False, error="full_name is required"))
+                results.append(
+                    LeadImportRowResult(
+                        row=row_num, full_name="(empty)", ok=False, error="full_name is required"
+                    )
+                )
                 continue
 
             # deal_potential accepts dollar amount (not cents)
@@ -285,7 +350,11 @@ class LeadService:
                 try:
                     raw_val = float(dp_raw)
                     # if column is deal_potential_cents keep as-is, otherwise multiply
-                    deal_potential_cents = int(raw_val) if "cents" in (row.get("deal_potential_cents") or "") else int(raw_val * 100)
+                    deal_potential_cents = (
+                        int(raw_val)
+                        if "cents" in (row.get("deal_potential_cents") or "")
+                        else int(raw_val * 100)
+                    )
                 except ValueError:
                     pass
 
@@ -312,9 +381,15 @@ class LeadService:
                     workspace_id=workspace_id,
                     owner_user_id=owner_user_id,
                 )
-                results.append(LeadImportRowResult(row=row_num, full_name=full_name, ok=True, id=created.id))
+                results.append(
+                    LeadImportRowResult(row=row_num, full_name=full_name, ok=True, id=created.id)
+                )
             except Exception as exc:
-                results.append(LeadImportRowResult(row=row_num, full_name=full_name, ok=False, error=str(exc)))
+                results.append(
+                    LeadImportRowResult(row=row_num, full_name=full_name, ok=False, error=str(exc))
+                )
 
         succeeded = sum(1 for r in results if r.ok)
-        return LeadImportOut(imported=succeeded, failed=len(results) - succeeded, total=len(results), results=results)
+        return LeadImportOut(
+            imported=succeeded, failed=len(results) - succeeded, total=len(results), results=results
+        )

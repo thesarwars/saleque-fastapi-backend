@@ -3,13 +3,15 @@ from __future__ import annotations
 import base64
 import datetime
 import uuid
-from typing import Optional
 
 from sqlalchemy import Select, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.lead.models import Lead
 from app.modules.tag.models import RecordTag
+
+# Returned by count_by_source; source is normalised (NULL → "Unknown").
+LeadSourceBucket = tuple[str, int]
 
 
 def _encode_cursor(updated_at: datetime.datetime, lead_id: uuid.UUID) -> str:
@@ -69,9 +71,7 @@ class LeadRepository:
         await self._session.flush()
         return lead
 
-    async def get(
-        self, lead_id: uuid.UUID, *, workspace_id: uuid.UUID
-    ) -> Lead | None:
+    async def get(self, lead_id: uuid.UUID, *, workspace_id: uuid.UUID) -> Lead | None:
         result = await self._session.execute(
             select(Lead).where(
                 Lead.id == lead_id,
@@ -93,7 +93,7 @@ class LeadRepository:
         q: str | None = None,
         cursor: str | None = None,
         limit: int = 20,
-    ) -> tuple[list[Lead], Optional[str]]:
+    ) -> tuple[list[Lead], str | None]:
         stmt: Select = select(Lead).where(
             Lead.workspace_id == workspace_id,
             Lead.deleted_at.is_(None),
@@ -141,7 +141,7 @@ class LeadRepository:
         result = await self._session.execute(stmt)
         rows = list(result.scalars().all())
 
-        next_cursor: Optional[str] = None
+        next_cursor: str | None = None
         if len(rows) > limit:
             rows = rows[:limit]
             last = rows[-1]
@@ -160,9 +160,13 @@ class LeadRepository:
         tag_id: uuid.UUID | None = None,
         q: str | None = None,
     ) -> int:
-        stmt = select(func.count()).select_from(Lead).where(
-            Lead.workspace_id == workspace_id,
-            Lead.deleted_at.is_(None),
+        stmt = (
+            select(func.count())
+            .select_from(Lead)
+            .where(
+                Lead.workspace_id == workspace_id,
+                Lead.deleted_at.is_(None),
+            )
         )
         if status:
             stmt = stmt.where(Lead.status == status)
@@ -202,7 +206,7 @@ class LeadRepository:
         return lead
 
     async def soft_delete(self, lead: Lead) -> None:
-        lead.deleted_at = datetime.datetime.now(datetime.timezone.utc)
+        lead.deleted_at = datetime.datetime.now(datetime.UTC)
         await self._session.flush()
 
     async def get_by_ids(
@@ -240,7 +244,7 @@ class LeadRepository:
         return {row[0]: row[1] for row in result.all()}
 
     async def bulk_soft_delete(self, leads: list[Lead]) -> None:
-        now = datetime.datetime.now(datetime.timezone.utc)
+        now = datetime.datetime.now(datetime.UTC)
         for lead in leads:
             lead.deleted_at = now
         await self._session.flush()
@@ -253,3 +257,75 @@ class LeadRepository:
         for lead in leads:
             lead.owner_user_id = owner_user_id
         await self._session.flush()
+
+    # ------------------------------------------------------------------
+    # Analytics aggregations (EPIC-14 / STORY-054)
+    # ------------------------------------------------------------------
+
+    async def count_new(
+        self,
+        period_start: datetime.datetime,
+        period_end: datetime.datetime,
+    ) -> int:
+        """COUNT of leads with created_at in [period_start, period_end).
+
+        Workspace isolation is enforced by the session-level RLS policy
+        (app.workspace_id setting applied by get_db before each request).
+        Callers must NOT add workspace_id filters here; RLS handles it.
+        """
+        stmt = (
+            select(func.count())
+            .select_from(Lead)
+            .where(
+                Lead.deleted_at.is_(None),
+                Lead.created_at >= period_start,
+                Lead.created_at < period_end,
+            )
+        )
+        result = await self._session.execute(stmt)
+        return result.scalar_one()
+
+    async def count_by_source(
+        self,
+        period_start: datetime.datetime,
+        period_end: datetime.datetime,
+    ) -> list[LeadSourceBucket]:
+        """GROUP BY source, count per source for [period_start, period_end).
+
+        NULL source values are bucketed as the string "Unknown".
+        Returns a list of (source_label, count) tuples ordered by count DESC.
+        """
+        source_label = func.coalesce(Lead.source, "Unknown").label("source_label")
+        stmt = (
+            select(source_label, func.count().label("n"))
+            .select_from(Lead)
+            .where(
+                Lead.deleted_at.is_(None),
+                Lead.created_at >= period_start,
+                Lead.created_at < period_end,
+            )
+            .group_by(source_label)
+            .order_by(func.count().desc())
+        )
+        result = await self._session.execute(stmt)
+        return [(row.source_label, row.n) for row in result.all()]
+
+    async def ids_in_period(
+        self,
+        period_start: datetime.datetime,
+        period_end: datetime.datetime,
+    ) -> set[uuid.UUID]:
+        """Return the set of lead ids whose created_at falls in [period_start, period_end).
+
+        Workspace isolation is enforced by the session-level RLS policy.
+        Deleted leads are excluded (deleted_at IS NULL).
+        Used by the analytics orchestrator to build the cohort set for
+        conversion-rate computation (passed to DealService.converted_lead_count).
+        """
+        stmt = select(Lead.id).where(
+            Lead.deleted_at.is_(None),
+            Lead.created_at >= period_start,
+            Lead.created_at < period_end,
+        )
+        result = await self._session.execute(stmt)
+        return {row[0] for row in result.all()}

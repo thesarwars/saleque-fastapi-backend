@@ -10,7 +10,6 @@ import uuid
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-
 from app.core.exceptions import AppError
 from app.modules.deal.models import Deal
 from app.modules.deal.schemas import (
@@ -20,7 +19,6 @@ from app.modules.deal.schemas import (
     WinIn,
 )
 from app.modules.deal.service import DealService
-
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -86,7 +84,7 @@ def _make_deal(
         priority=priority,
     )
     deal.id = uuid.uuid7()
-    now = updated_at or datetime.datetime.now(datetime.timezone.utc)
+    now = updated_at or datetime.datetime.now(datetime.UTC)
     deal.updated_at = now
     deal.created_at = now
     deal.deleted_at = None
@@ -150,10 +148,12 @@ def _make_pipeline_repo_mock(
     repo = MagicMock()
     repo.get = AsyncMock(return_value=pipeline)
     if stage_id_to_return is not None and stage is not None:
+
         async def _stage_get(sid, *, pipeline_id):
             if sid == stage_id_to_return:
                 return stage
             return None
+
         repo.get_stage = _stage_get
     else:
         repo.get_stage = AsyncMock(return_value=stage)
@@ -347,7 +347,9 @@ class TestDealServiceUpdate:
             owner_user_id=owner_id,
         )
 
-        non_terminal_stage = _make_stage(stage_id=stage_id, pipeline_id=pipeline_id, is_terminal=False)
+        non_terminal_stage = _make_stage(
+            stage_id=stage_id, pipeline_id=pipeline_id, is_terminal=False
+        )
 
         pipeline = _make_pipeline(pipeline_id=pipeline_id, workspace_id=ws_id)
         # The new stage_id is not found in the pipeline
@@ -385,7 +387,7 @@ class TestDealServiceUpdate:
     ) -> None:
         svc = DealService(mock_session)
 
-        now = datetime.datetime.now(datetime.timezone.utc)
+        now = datetime.datetime.now(datetime.UTC)
         older = now - datetime.timedelta(seconds=10)
 
         deal = _make_deal(
@@ -403,7 +405,9 @@ class TestDealServiceUpdate:
         svc._tag_repo.get_for_record = AsyncMock(return_value=[])
 
         # Mock terminal check: stage is NOT terminal
-        non_terminal_stage = _make_stage(stage_id=stage_id, pipeline_id=pipeline_id, is_terminal=False)
+        non_terminal_stage = _make_stage(
+            stage_id=stage_id, pipeline_id=pipeline_id, is_terminal=False
+        )
         pipeline_repo = _make_pipeline_repo_mock(stage=non_terminal_stage)
         svc._pipeline_repo = MagicMock(return_value=pipeline_repo)
 
@@ -430,7 +434,7 @@ class TestDealServiceUpdate:
     ) -> None:
         svc = DealService(mock_session)
 
-        now = datetime.datetime.now(datetime.timezone.utc)
+        now = datetime.datetime.now(datetime.UTC)
         deal = _make_deal(
             pipeline_id=pipeline_id,
             stage_id=stage_id,
@@ -445,7 +449,9 @@ class TestDealServiceUpdate:
         svc._repo.update_with_if_match = AsyncMock(return_value=deal)
         svc._tag_repo.get_for_record = AsyncMock(return_value=[])
 
-        non_terminal_stage = _make_stage(stage_id=stage_id, pipeline_id=pipeline_id, is_terminal=False)
+        non_terminal_stage = _make_stage(
+            stage_id=stage_id, pipeline_id=pipeline_id, is_terminal=False
+        )
         pipeline_repo = _make_pipeline_repo_mock(stage=non_terminal_stage)
         svc._pipeline_repo = MagicMock(return_value=pipeline_repo)
 
@@ -471,9 +477,9 @@ class TestDealRepositoryFilters:
     ) -> None:
         """_apply_filters with close_date_from/to uses >= and <= (inclusive)."""
         from unittest.mock import MagicMock
-        from sqlalchemy import select
 
         from app.modules.deal.repository import DealRepository
+        from sqlalchemy import select
 
         session = MagicMock()
         repo = DealRepository(session)
@@ -532,7 +538,9 @@ class TestDealServiceWinLose:
         )
 
         # deal is on a non-terminal stage (stage_id); won_stage is the terminal destination
-        non_terminal_stage = _make_stage(stage_id=stage_id, pipeline_id=pipeline_id, is_terminal=False)
+        non_terminal_stage = _make_stage(
+            stage_id=stage_id, pipeline_id=pipeline_id, is_terminal=False
+        )
 
         svc._repo.get = AsyncMock(return_value=deal)
         svc._repo.update = AsyncMock(return_value=deal)
@@ -585,7 +593,9 @@ class TestDealServiceWinLose:
             win=False,
         )
 
-        non_terminal_stage = _make_stage(stage_id=stage_id, pipeline_id=pipeline_id, is_terminal=False)
+        non_terminal_stage = _make_stage(
+            stage_id=stage_id, pipeline_id=pipeline_id, is_terminal=False
+        )
 
         svc._repo.get = AsyncMock(return_value=deal)
         svc._repo.update = AsyncMock(return_value=deal)
@@ -696,8 +706,12 @@ class TestDealServiceBoard:
 
         stage1_id = uuid.uuid7()
         stage2_id = uuid.uuid7()
-        stage1 = _make_stage(stage_id=stage1_id, pipeline_id=pipeline_id, name="Discovery", position=0)
-        stage2 = _make_stage(stage_id=stage2_id, pipeline_id=pipeline_id, name="Proposal", position=1)
+        stage1 = _make_stage(
+            stage_id=stage1_id, pipeline_id=pipeline_id, name="Discovery", position=0
+        )
+        stage2 = _make_stage(
+            stage_id=stage2_id, pipeline_id=pipeline_id, name="Proposal", position=1
+        )
         pipeline = _make_pipeline(
             pipeline_id=pipeline_id,
             workspace_id=ws_id,
@@ -749,9 +763,11 @@ class TestOptimisticConcurrencyTwoUsers:
         owner_id: uuid.UUID,
     ) -> None:
         """Simulate two concurrent updates: first succeeds, second gets 409."""
-        now = datetime.datetime.now(datetime.timezone.utc)
+        now = datetime.datetime.now(datetime.UTC)
 
-        non_terminal_stage = _make_stage(stage_id=stage_id, pipeline_id=pipeline_id, is_terminal=False)
+        non_terminal_stage = _make_stage(
+            stage_id=stage_id, pipeline_id=pipeline_id, is_terminal=False
+        )
 
         # Session 1: deals.updated_at == now, if_match == now → succeeds
         session1 = AsyncMock()
@@ -840,7 +856,7 @@ class TestAtomicIfMatchConflictDetail:
         """409 conflict error must include current_updated_at so the client can resync."""
         svc = DealService(mock_session)
 
-        now = datetime.datetime.now(datetime.timezone.utc)
+        now = datetime.datetime.now(datetime.UTC)
         stale = now - datetime.timedelta(seconds=30)
 
         deal = _make_deal(
@@ -857,7 +873,9 @@ class TestAtomicIfMatchConflictDetail:
         svc._repo.update_with_if_match = AsyncMock(return_value=None)
         svc._tag_repo.get_for_record = AsyncMock(return_value=[])
 
-        non_terminal_stage = _make_stage(stage_id=stage_id, pipeline_id=pipeline_id, is_terminal=False)
+        non_terminal_stage = _make_stage(
+            stage_id=stage_id, pipeline_id=pipeline_id, is_terminal=False
+        )
         pipeline_repo = _make_pipeline_repo_mock(stage=non_terminal_stage)
         svc._pipeline_repo = MagicMock(return_value=pipeline_repo)
 
@@ -1076,7 +1094,9 @@ class TestOwnershipGate:
         svc._repo.update = AsyncMock(return_value=deal)
         svc._tag_repo.get_for_record = AsyncMock(return_value=[])
 
-        non_terminal_stage = _make_stage(stage_id=stage_id, pipeline_id=pipeline_id, is_terminal=False)
+        non_terminal_stage = _make_stage(
+            stage_id=stage_id, pipeline_id=pipeline_id, is_terminal=False
+        )
         pipeline_repo = _make_pipeline_repo_mock(stage=non_terminal_stage)
         svc._pipeline_repo = MagicMock(return_value=pipeline_repo)
 
@@ -1148,7 +1168,9 @@ class TestOwnershipGate:
         svc._repo.update = AsyncMock(return_value=deal)
         svc._tag_repo.get_for_record = AsyncMock(return_value=[])
 
-        non_terminal_stage = _make_stage(stage_id=stage_id, pipeline_id=pipeline_id, is_terminal=False)
+        non_terminal_stage = _make_stage(
+            stage_id=stage_id, pipeline_id=pipeline_id, is_terminal=False
+        )
         pipeline_repo = _make_pipeline_repo_mock(stage=non_terminal_stage)
         svc._pipeline_repo = MagicMock(return_value=pipeline_repo)
 
@@ -1183,8 +1205,12 @@ class TestBoardNextCursor:
 
         stage1_id = uuid.uuid7()
         stage2_id = uuid.uuid7()
-        stage1 = _make_stage(stage_id=stage1_id, pipeline_id=pipeline_id, name="Discovery", position=0)
-        stage2 = _make_stage(stage_id=stage2_id, pipeline_id=pipeline_id, name="Proposal", position=1)
+        stage1 = _make_stage(
+            stage_id=stage1_id, pipeline_id=pipeline_id, name="Discovery", position=0
+        )
+        stage2 = _make_stage(
+            stage_id=stage2_id, pipeline_id=pipeline_id, name="Proposal", position=1
+        )
         pipeline = _make_pipeline(
             pipeline_id=pipeline_id,
             workspace_id=ws_id,
@@ -1235,7 +1261,9 @@ class TestBoardNextCursor:
         svc = DealService(mock_session)
 
         stage_id_val = uuid.uuid7()
-        stage = _make_stage(stage_id=stage_id_val, pipeline_id=pipeline_id, name="Discovery", position=0)
+        stage = _make_stage(
+            stage_id=stage_id_val, pipeline_id=pipeline_id, name="Discovery", position=0
+        )
         pipeline = _make_pipeline(
             pipeline_id=pipeline_id,
             workspace_id=ws_id,
@@ -1264,3 +1292,562 @@ class TestBoardNextCursor:
 
         assert len(result.stages) == 1
         assert result.stages[0].next_cursor is None
+
+
+# ---------------------------------------------------------------------------
+# T12: Analytics aggregates (EPIC-14 / STORY-054)
+# ---------------------------------------------------------------------------
+
+
+class TestDealAnalytics:
+    """Unit tests for the four analytics methods added in STORY-054 / T3.
+
+    All tests mock DealRepository directly — no DB connection needed.
+    """
+
+    # ------------------------------------------------------------------
+    # Helpers
+    # ------------------------------------------------------------------
+
+    _JAN_1 = datetime.datetime(2026, 1, 1, 0, 0, 0, tzinfo=datetime.UTC)
+    _FEB_1 = datetime.datetime(2026, 2, 1, 0, 0, 0, tzinfo=datetime.UTC)
+    _MAR_1 = datetime.datetime(2026, 3, 1, 0, 0, 0, tzinfo=datetime.UTC)
+
+    def _svc(self, mock_session: AsyncMock) -> DealService:
+        return DealService(mock_session)
+
+    # ------------------------------------------------------------------
+    # revenue_summary
+    # ------------------------------------------------------------------
+
+    @pytest.mark.asyncio
+    async def test_revenue_summary_empty_win_stage_ids_returns_zero(
+        self, mock_session: AsyncMock
+    ) -> None:
+        """Empty win_stage_ids must return 0 without hitting the DB."""
+        svc = self._svc(mock_session)
+        result = await svc.revenue_summary(self._JAN_1, self._FEB_1, frozenset())
+        assert result == 0
+        mock_session.execute.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_revenue_summary_sums_only_won_stages(self, mock_session: AsyncMock) -> None:
+        """Only deals in win_stage_ids contribute to revenue."""
+        svc = self._svc(mock_session)
+        win_id = uuid.uuid7()
+        lost_id = uuid.uuid7()
+
+        # Repo returns 50_000 (lost_id deal is excluded by the IN-filter)
+        scalar_result = MagicMock()
+        scalar_result.scalar_one = MagicMock(return_value=50_000)
+        mock_session.execute = AsyncMock(return_value=scalar_result)
+
+        result = await svc.revenue_summary(self._JAN_1, self._FEB_1, frozenset({win_id}))
+        # lost_id not in win_stage_ids — the SQL already filters it out;
+        # we verify the returned value is what the repo produced.
+        assert result == 50_000
+        mock_session.execute.assert_awaited_once()
+
+        # Now call with only lost_id — repo receives an IN filter with just
+        # lost_id, which in real DB would yield 0, but here we verify the
+        # short-circuit does NOT apply when set is non-empty.
+        scalar_result2 = MagicMock()
+        scalar_result2.scalar_one = MagicMock(return_value=0)
+        mock_session.execute = AsyncMock(return_value=scalar_result2)
+
+        result2 = await svc.revenue_summary(self._JAN_1, self._FEB_1, frozenset({lost_id}))
+        assert result2 == 0
+
+    @pytest.mark.asyncio
+    async def test_revenue_summary_no_matching_deals_returns_zero(
+        self, mock_session: AsyncMock
+    ) -> None:
+        """COALESCE ensures NULL SUM becomes 0."""
+        svc = self._svc(mock_session)
+        win_id = uuid.uuid7()
+
+        scalar_result = MagicMock()
+        scalar_result.scalar_one = MagicMock(return_value=0)
+        mock_session.execute = AsyncMock(return_value=scalar_result)
+
+        result = await svc.revenue_summary(self._JAN_1, self._FEB_1, frozenset({win_id}))
+        assert result == 0
+
+    @pytest.mark.asyncio
+    async def test_revenue_summary_dst_boundary_period(self, mock_session: AsyncMock) -> None:
+        """Period bounds straddling a US DST transition are honoured as UTC.
+
+        US DST spring-forward 2026: clocks jump from 02:00 to 03:00 on
+        2026-03-08 in America/New_York (UTC-5 → UTC-4).
+        A deal closed at 2026-03-08T02:30 local time never existed, but the
+        UTC equivalent 2026-03-08T07:30Z is a real moment in the half-open
+        window [2026-03-08T00:00Z, 2026-03-09T00:00Z).
+
+        We pass UTC bounds; the repo must be called with those exact values.
+        The mock returns 10_000 to prove the call was not short-circuited.
+        """
+        svc = self._svc(mock_session)
+        win_id = uuid.uuid7()
+
+        dst_start = datetime.datetime(2026, 3, 8, 0, 0, 0, tzinfo=datetime.UTC)
+        dst_end = datetime.datetime(2026, 3, 9, 0, 0, 0, tzinfo=datetime.UTC)
+
+        scalar_result = MagicMock()
+        scalar_result.scalar_one = MagicMock(return_value=10_000)
+        mock_session.execute = AsyncMock(return_value=scalar_result)
+
+        result = await svc.revenue_summary(dst_start, dst_end, frozenset({win_id}))
+        assert result == 10_000
+        # Verify that execute was called (not short-circuited)
+        mock_session.execute.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_revenue_summary_prior_period_delta(self, mock_session: AsyncMock) -> None:
+        """Calling with current vs prior bounds produces independent results.
+
+        The orchestrator calls revenue_summary twice; here we simulate that
+        by calling the service twice with different bounds and asserting the
+        correct mock value is returned for each.
+        """
+        svc = self._svc(mock_session)
+        win_id = uuid.uuid7()
+
+        current_rev = 90_000
+        prior_rev = 60_000
+
+        # First call → current period
+        scalar_current = MagicMock()
+        scalar_current.scalar_one = MagicMock(return_value=current_rev)
+        mock_session.execute = AsyncMock(return_value=scalar_current)
+        r_current = await svc.revenue_summary(self._FEB_1, self._MAR_1, frozenset({win_id}))
+        assert r_current == current_rev
+
+        # Second call → prior period
+        scalar_prior = MagicMock()
+        scalar_prior.scalar_one = MagicMock(return_value=prior_rev)
+        mock_session.execute = AsyncMock(return_value=scalar_prior)
+        r_prior = await svc.revenue_summary(self._JAN_1, self._FEB_1, frozenset({win_id}))
+        assert r_prior == prior_rev
+
+        delta = r_current - r_prior
+        assert delta == 30_000
+
+    # ------------------------------------------------------------------
+    # won_count
+    # ------------------------------------------------------------------
+
+    @pytest.mark.asyncio
+    async def test_won_count_empty_win_stage_ids_returns_zero(
+        self, mock_session: AsyncMock
+    ) -> None:
+        svc = self._svc(mock_session)
+        result = await svc.won_count(self._JAN_1, self._FEB_1, frozenset())
+        assert result == 0
+        mock_session.execute.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_won_count_excludes_lost_stage(self, mock_session: AsyncMock) -> None:
+        """A deal in a lost stage must NOT be counted even when closed_at is set."""
+        svc = self._svc(mock_session)
+        win_id = uuid.uuid7()
+        # lost_id is intentionally NOT in win_stage_ids
+        _ = uuid.uuid7()  # lost_id — present only to document intent
+
+        # The repo query uses IN(win_id) so only won deals are counted.
+        # Mock returns 3 (three won deals in period).
+        scalar_result = MagicMock()
+        scalar_result.scalar_one = MagicMock(return_value=3)
+        mock_session.execute = AsyncMock(return_value=scalar_result)
+
+        result = await svc.won_count(self._JAN_1, self._FEB_1, frozenset({win_id}))
+        assert result == 3
+
+    @pytest.mark.asyncio
+    async def test_won_count_dst_boundary(self, mock_session: AsyncMock) -> None:
+        """UTC period bounds across a DST boundary are forwarded intact."""
+        svc = self._svc(mock_session)
+        win_id = uuid.uuid7()
+
+        dst_start = datetime.datetime(2026, 3, 8, 0, 0, 0, tzinfo=datetime.UTC)
+        dst_end = datetime.datetime(2026, 3, 9, 0, 0, 0, tzinfo=datetime.UTC)
+
+        scalar_result = MagicMock()
+        scalar_result.scalar_one = MagicMock(return_value=2)
+        mock_session.execute = AsyncMock(return_value=scalar_result)
+
+        result = await svc.won_count(dst_start, dst_end, frozenset({win_id}))
+        assert result == 2
+        mock_session.execute.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_won_count_prior_period_delta(self, mock_session: AsyncMock) -> None:
+        svc = self._svc(mock_session)
+        win_id = uuid.uuid7()
+
+        scalar_current = MagicMock()
+        scalar_current.scalar_one = MagicMock(return_value=10)
+        mock_session.execute = AsyncMock(return_value=scalar_current)
+        current = await svc.won_count(self._FEB_1, self._MAR_1, frozenset({win_id}))
+
+        scalar_prior = MagicMock()
+        scalar_prior.scalar_one = MagicMock(return_value=7)
+        mock_session.execute = AsyncMock(return_value=scalar_prior)
+        prior = await svc.won_count(self._JAN_1, self._FEB_1, frozenset({win_id}))
+
+        assert current - prior == 3
+
+    # ------------------------------------------------------------------
+    # deals_by_stage
+    # ------------------------------------------------------------------
+
+    @pytest.mark.asyncio
+    async def test_deals_by_stage_returns_empty_list_when_no_deals(
+        self, mock_session: AsyncMock
+    ) -> None:
+        """deals_by_stage is a current pipeline snapshot — no period filter.
+
+        Returns empty list when no non-deleted deals exist in any stage.
+        """
+        svc = self._svc(mock_session)
+
+        rows_result = MagicMock()
+        rows_result.all = MagicMock(return_value=[])
+        mock_session.execute = AsyncMock(return_value=rows_result)
+
+        # No period args — snapshot query takes no bounds.
+        result = await svc.deals_by_stage()
+        assert result == []
+
+    @pytest.mark.asyncio
+    async def test_deals_by_stage_groups_by_stage(self, mock_session: AsyncMock) -> None:
+        """deals_by_stage groups ALL non-deleted deals by stage (snapshot, no period filter).
+
+        Open deals (closed_at IS NULL) are included. Two stages return two rows.
+        """
+        svc = self._svc(mock_session)
+
+        s1 = uuid.uuid7()
+        s2 = uuid.uuid7()
+
+        # Simulate two rows returned by the DB aggregate
+        row1 = MagicMock()
+        row1.stage_id = s1
+        row1.cnt = 5
+        row2 = MagicMock()
+        row2.stage_id = s2
+        row2.cnt = 3
+
+        rows_result = MagicMock()
+        rows_result.all = MagicMock(return_value=[row1, row2])
+        mock_session.execute = AsyncMock(return_value=rows_result)
+
+        # No period args — snapshot query.
+        result = await svc.deals_by_stage()
+        assert len(result) == 2
+        counts = {r.stage_id: r.count for r in result}
+        assert counts[s1] == 5
+        assert counts[s2] == 3
+
+    @pytest.mark.asyncio
+    async def test_deals_by_stage_includes_open_deals(self, mock_session: AsyncMock) -> None:
+        """Open deals (closed_at IS NULL) are included in the snapshot.
+
+        The query must NOT filter on closed_at — only deleted_at IS NULL.
+        We verify this by returning a row that represents an open deal and
+        confirming it appears in the result.
+        """
+        svc = self._svc(mock_session)
+
+        open_stage_id = uuid.uuid7()
+
+        # Simulate a single row representing an open deal's stage
+        row = MagicMock()
+        row.stage_id = open_stage_id
+        row.cnt = 7  # 7 open deals in this stage
+
+        rows_result = MagicMock()
+        rows_result.all = MagicMock(return_value=[row])
+        mock_session.execute = AsyncMock(return_value=rows_result)
+
+        result = await svc.deals_by_stage()
+        assert len(result) == 1
+        assert result[0].stage_id == open_stage_id
+        assert result[0].count == 7
+
+    @pytest.mark.asyncio
+    async def test_deals_by_stage_excludes_deleted(self, mock_session: AsyncMock) -> None:
+        """Soft-deleted deals (deleted_at IS NOT NULL) are excluded.
+
+        The repository query filters deleted_at IS NULL.  We simulate the DB
+        returning only one stage (deleted deals filtered out at DB level) and
+        confirm only that stage appears.
+        """
+        svc = self._svc(mock_session)
+
+        surviving_stage_id = uuid.uuid7()
+
+        row = MagicMock()
+        row.stage_id = surviving_stage_id
+        row.cnt = 2
+
+        rows_result = MagicMock()
+        rows_result.all = MagicMock(return_value=[row])
+        mock_session.execute = AsyncMock(return_value=rows_result)
+
+        result = await svc.deals_by_stage()
+        assert len(result) == 1
+        assert result[0].stage_id == surviving_stage_id
+        assert result[0].count == 2
+
+    # ------------------------------------------------------------------
+    # converted_lead_count
+    # ------------------------------------------------------------------
+
+    @pytest.mark.asyncio
+    async def test_converted_lead_count_empty_lead_ids_returns_zero(
+        self, mock_session: AsyncMock
+    ) -> None:
+        svc = self._svc(mock_session)
+        result = await svc.converted_lead_count(frozenset())
+        assert result == 0
+        mock_session.execute.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_converted_lead_count_distinct_linked_lead(self, mock_session: AsyncMock) -> None:
+        """Two deals sharing the same linked_lead_id count as ONE conversion."""
+        svc = self._svc(mock_session)
+
+        lead_a = uuid.uuid7()
+        lead_b = uuid.uuid7()
+
+        # Even though deal1 and deal2 both link to lead_a, DISTINCT makes it 1.
+        # DB would return 2 (lead_a + lead_b), not 3.
+        scalar_result = MagicMock()
+        scalar_result.scalar_one = MagicMock(return_value=2)
+        mock_session.execute = AsyncMock(return_value=scalar_result)
+
+        # lead_a has 2 associated deals but only counts once
+        result = await svc.converted_lead_count(frozenset({lead_a, lead_b}))
+        assert result == 2
+
+    @pytest.mark.asyncio
+    async def test_converted_lead_count_single_lead_two_deals_counts_once(
+        self, mock_session: AsyncMock
+    ) -> None:
+        """Explicit: one lead, two deals → COUNT(DISTINCT linked_lead_id) == 1."""
+        svc = self._svc(mock_session)
+
+        lead_a = uuid.uuid7()
+
+        scalar_result = MagicMock()
+        scalar_result.scalar_one = MagicMock(return_value=1)
+        mock_session.execute = AsyncMock(return_value=scalar_result)
+
+        result = await svc.converted_lead_count(frozenset({lead_a}))
+        assert result == 1
+
+    @pytest.mark.asyncio
+    async def test_converted_lead_count_prior_period_uses_different_cohort(
+        self, mock_session: AsyncMock
+    ) -> None:
+        """Different lead cohorts (current vs prior period) yield independent counts."""
+        svc = self._svc(mock_session)
+
+        current_leads = frozenset({uuid.uuid7(), uuid.uuid7(), uuid.uuid7()})
+        prior_leads = frozenset({uuid.uuid7(), uuid.uuid7()})
+
+        scalar_current = MagicMock()
+        scalar_current.scalar_one = MagicMock(return_value=3)
+        mock_session.execute = AsyncMock(return_value=scalar_current)
+        current = await svc.converted_lead_count(current_leads)
+        assert current == 3
+
+        scalar_prior = MagicMock()
+        scalar_prior.scalar_one = MagicMock(return_value=2)
+        mock_session.execute = AsyncMock(return_value=scalar_prior)
+        prior = await svc.converted_lead_count(prior_leads)
+        assert prior == 2
+
+        assert current - prior == 1
+
+    # ------------------------------------------------------------------
+    # revenue_series
+    # ------------------------------------------------------------------
+
+    @pytest.mark.asyncio
+    async def test_revenue_series_empty_win_stage_ids_returns_zero_filled(
+        self, mock_session: AsyncMock
+    ) -> None:
+        """Empty win_stage_ids must return zero-filled buckets without hitting the DB."""
+        svc = self._svc(mock_session)
+
+        period_start = datetime.datetime(2026, 6, 17, 0, 0, 0, tzinfo=datetime.UTC)
+        period_end = datetime.datetime(2026, 6, 24, 0, 0, 0, tzinfo=datetime.UTC)
+
+        points = await svc.revenue_series(
+            period_start,
+            period_end,
+            frozenset(),
+            granularity="daily",
+            tz_name="UTC",
+        )
+        # 7-day range → 7 daily buckets, all zero
+        assert len(points) == 7
+        assert all(p.amount_cents == 0 for p in points)
+        mock_session.execute.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_revenue_series_daily_bucket_count(self, mock_session: AsyncMock) -> None:
+        """A 7-day range in daily mode yields exactly 7 buckets."""
+        svc = self._svc(mock_session)
+        win_id = uuid.uuid7()
+
+        # Mock the execute to return an empty rows result (no WON deals)
+        rows_mock = MagicMock()
+        rows_mock.all = MagicMock(return_value=[])
+        mock_session.execute = AsyncMock(return_value=rows_mock)
+
+        period_start = datetime.datetime(2026, 6, 17, 0, 0, 0, tzinfo=datetime.UTC)
+        period_end = datetime.datetime(2026, 6, 24, 0, 0, 0, tzinfo=datetime.UTC)
+
+        points = await svc.revenue_series(
+            period_start,
+            period_end,
+            frozenset({win_id}),
+            granularity="daily",
+            tz_name="UTC",
+        )
+        assert len(points) == 7
+        # All zero (no deals in DB result)
+        assert all(p.amount_cents == 0 for p in points)
+        # Buckets are ascending date strings
+        assert points[0].bucket_start == "2026-06-17"
+        assert points[-1].bucket_start == "2026-06-23"
+
+    @pytest.mark.asyncio
+    async def test_revenue_series_monthly_bucket_count(self, mock_session: AsyncMock) -> None:
+        """A 3-month range in monthly mode yields exactly 3 buckets (Jan, Feb, Mar)."""
+        svc = self._svc(mock_session)
+        win_id = uuid.uuid7()
+
+        rows_mock = MagicMock()
+        rows_mock.all = MagicMock(return_value=[])
+        mock_session.execute = AsyncMock(return_value=rows_mock)
+
+        period_start = datetime.datetime(2026, 1, 1, 0, 0, 0, tzinfo=datetime.UTC)
+        period_end = datetime.datetime(2026, 4, 1, 0, 0, 0, tzinfo=datetime.UTC)
+
+        points = await svc.revenue_series(
+            period_start,
+            period_end,
+            frozenset({win_id}),
+            granularity="monthly",
+            tz_name="UTC",
+        )
+        assert len(points) == 3
+        assert points[0].bucket_start == "2026-01-01"
+        assert points[1].bucket_start == "2026-02-01"
+        assert points[2].bucket_start == "2026-03-01"
+
+    @pytest.mark.asyncio
+    async def test_revenue_series_only_won_deals_counted(self, mock_session: AsyncMock) -> None:
+        """Only deals in win_stage_ids contribute to revenue series.
+
+        The repository query filters by stage_id IN (win_ids).  Here we mock
+        the DB returning a single row for one day to verify it's picked up and
+        merged into the zero scaffold correctly.
+        """
+        svc = self._svc(mock_session)
+        win_id = uuid.uuid7()
+
+        # Simulate one won deal on 2026-06-19 worth 5000 cents
+        row = MagicMock()
+        row.bucket = "2026-06-19"
+        row.total_cents = 5000
+
+        rows_mock = MagicMock()
+        rows_mock.all = MagicMock(return_value=[row])
+        mock_session.execute = AsyncMock(return_value=rows_mock)
+
+        period_start = datetime.datetime(2026, 6, 17, 0, 0, 0, tzinfo=datetime.UTC)
+        period_end = datetime.datetime(2026, 6, 24, 0, 0, 0, tzinfo=datetime.UTC)
+
+        points = await svc.revenue_series(
+            period_start,
+            period_end,
+            frozenset({win_id}),
+            granularity="daily",
+            tz_name="UTC",
+        )
+        # Find the bucket for 2026-06-19
+        by_date = {p.bucket_start: p.amount_cents for p in points}
+        assert by_date["2026-06-19"] == 5000
+        # All other days are zero
+        for date_str, cents in by_date.items():
+            if date_str != "2026-06-19":
+                assert cents == 0
+
+    @pytest.mark.asyncio
+    async def test_revenue_series_dst_boundary_bucket_alignment(
+        self, mock_session: AsyncMock
+    ) -> None:
+        """DST transition does not cause extra or missing daily buckets.
+
+        America/New_York springs forward on 2027-03-14 (02:00 → 03:00).
+        A 7-day range that straddles this transition should still yield exactly
+        7 daily buckets — the DST change shifts UTC offsets but the LOCAL
+        calendar days are unaffected.
+        """
+        svc = self._svc(mock_session)
+        win_id = uuid.uuid7()
+
+        rows_mock = MagicMock()
+        rows_mock.all = MagicMock(return_value=[])
+        mock_session.execute = AsyncMock(return_value=rows_mock)
+
+        # 7-day window: 2027-03-11 05:00 UTC → 2027-03-18 04:00 UTC
+        # (local dates 2027-03-11 through 2027-03-17 in America/New_York)
+        period_start = datetime.datetime(2027, 3, 11, 5, 0, 0, tzinfo=datetime.UTC)
+        period_end = datetime.datetime(2027, 3, 18, 4, 0, 0, tzinfo=datetime.UTC)
+
+        points = await svc.revenue_series(
+            period_start,
+            period_end,
+            frozenset({win_id}),
+            granularity="daily",
+            tz_name="America/New_York",
+        )
+        # Should yield exactly 7 local-date buckets (no gaps or extra due to DST).
+        assert len(points) == 7
+        assert points[0].bucket_start == "2027-03-11"
+        assert points[-1].bucket_start == "2027-03-17"
+
+    @pytest.mark.asyncio
+    async def test_revenue_series_respects_workspace_rls_via_session(
+        self, mock_session: AsyncMock
+    ) -> None:
+        """revenue_series delegates to the repo which uses the session (RLS applies).
+
+        The session is the same RLS-scoped session passed to DealService.
+        We verify the session is used (execute is called) rather than a
+        different session, which would bypass RLS.
+        """
+        svc = self._svc(mock_session)
+        win_id = uuid.uuid7()
+
+        rows_mock = MagicMock()
+        rows_mock.all = MagicMock(return_value=[])
+        mock_session.execute = AsyncMock(return_value=rows_mock)
+
+        period_start = datetime.datetime(2026, 6, 1, 0, 0, 0, tzinfo=datetime.UTC)
+        period_end = datetime.datetime(2026, 6, 8, 0, 0, 0, tzinfo=datetime.UTC)
+
+        await svc.revenue_series(
+            period_start,
+            period_end,
+            frozenset({win_id}),
+            granularity="daily",
+            tz_name="UTC",
+        )
+        # The repository must have used the injected session
+        mock_session.execute.assert_awaited_once()

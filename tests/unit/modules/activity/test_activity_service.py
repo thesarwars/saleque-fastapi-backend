@@ -734,3 +734,109 @@ class TestSoftDelete:
             await svc.delete_activity(uuid.uuid7(), workspace_id=ws_id)
         assert ei.value.status_code == 404
         assert ei.value.code == "E_NOT_FOUND"
+
+
+# ---------------------------------------------------------------------------
+# recent() — newest-first ordering and limit enforcement (STORY-054 / T5)
+# ---------------------------------------------------------------------------
+
+
+class TestRecent:
+    """Tests for ActivityService.recent() — analytics feed helper."""
+
+    def _make_activities_ordered(
+        self, ws_id: uuid.UUID, n: int
+    ) -> list[SimpleNamespace]:
+        """Return n activities with strictly decreasing occurred_at timestamps."""
+        base = datetime.datetime(2026, 1, 10, 12, 0, 0, tzinfo=datetime.UTC)
+        activities = []
+        for i in range(n):
+            activities.append(
+                _make_activity(
+                    id=uuid.uuid7(),
+                    workspace_id=ws_id,
+                    occurred_at=base - datetime.timedelta(minutes=i),
+                )
+            )
+        return activities
+
+    @pytest.mark.asyncio
+    async def test_recent_returns_newest_first(self, mock_session) -> None:
+        """recent() must return activities ordered newest-first."""
+        ws_id = uuid.uuid7()
+        svc = ActivityService(mock_session)
+        _wire(svc)
+
+        # Repo returns rows already ordered newest-first (as the repo query does)
+        rows = self._make_activities_ordered(ws_id, 3)
+        svc._repo.recent = AsyncMock(return_value=rows)
+
+        # Patch _serialize_with_actors to pass through as ActivityOut-like objects
+        async def _passthrough(activities):
+            from app.modules.activity.schemas import ActivityOut
+
+            return [ActivityOut.model_validate(a.__dict__) for a in activities]
+
+        svc._serialize_with_actors = _passthrough
+
+        result = await svc.recent(workspace_id=ws_id, limit=3)
+
+        svc._repo.recent.assert_awaited_once_with(workspace_id=ws_id, limit=3)
+        assert len(result) == 3
+        # Verify newest-first: each item occurred_at >= next item occurred_at
+        for i in range(len(result) - 1):
+            assert result[i].occurred_at >= result[i + 1].occurred_at
+
+    @pytest.mark.asyncio
+    async def test_recent_respects_limit(self, mock_session) -> None:
+        """recent() must pass the limit parameter down to the repository."""
+        ws_id = uuid.uuid7()
+        svc = ActivityService(mock_session)
+        _wire(svc)
+
+        rows = self._make_activities_ordered(ws_id, 5)
+        svc._repo.recent = AsyncMock(return_value=rows[:5])
+
+        async def _passthrough(activities):
+            from app.modules.activity.schemas import ActivityOut
+
+            return [ActivityOut.model_validate(a.__dict__) for a in activities]
+
+        svc._serialize_with_actors = _passthrough
+
+        await svc.recent(workspace_id=ws_id, limit=5)
+        svc._repo.recent.assert_awaited_once_with(workspace_id=ws_id, limit=5)
+
+    @pytest.mark.asyncio
+    async def test_recent_default_limit_is_10(self, mock_session) -> None:
+        """recent() default limit must be 10 when not supplied."""
+        ws_id = uuid.uuid7()
+        svc = ActivityService(mock_session)
+        _wire(svc)
+
+        svc._repo.recent = AsyncMock(return_value=[])
+
+        async def _passthrough(activities):
+            return []
+
+        svc._serialize_with_actors = _passthrough
+
+        await svc.recent(workspace_id=ws_id)
+        svc._repo.recent.assert_awaited_once_with(workspace_id=ws_id, limit=10)
+
+    @pytest.mark.asyncio
+    async def test_recent_empty_workspace_returns_empty_list(self, mock_session) -> None:
+        """recent() must return [] when no activities exist for the workspace."""
+        ws_id = uuid.uuid7()
+        svc = ActivityService(mock_session)
+        _wire(svc)
+
+        svc._repo.recent = AsyncMock(return_value=[])
+
+        async def _passthrough(activities):
+            return []
+
+        svc._serialize_with_actors = _passthrough
+
+        result = await svc.recent(workspace_id=ws_id, limit=10)
+        assert result == []

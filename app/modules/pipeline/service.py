@@ -10,7 +10,6 @@ from app.modules.pipeline.models import Pipeline, PipelineStage
 from app.modules.pipeline.repository import PipelineRepository
 from app.modules.pipeline.schemas import (
     PipelineCreateIn,
-    PipelineOut,
     PipelineUpdateIn,
     StageCreateIn,
     StageReorderIn,
@@ -179,6 +178,14 @@ class PipelineService:
         items = [(item.id, item.position) for item in payload.stages]
         await self._repo.reorder_stages(pipeline_id, workspace_id, items)
         return await self._repo.get(pipeline_id, workspace_id=workspace_id)  # type: ignore[return-value]
+
+    async def win_stage_ids(self, workspace_id: uuid.UUID) -> set[uuid.UUID]:
+        """Return the set of pipeline_stage ids with win=true for the workspace.
+
+        Covers all pipelines in the workspace (multiple pipelines may exist).
+        Delegates to the repository so RLS is applied via the injected session.
+        """
+        return await self._repo.win_stage_ids(workspace_id)
 
     @staticmethod
     async def seed_defaults(
