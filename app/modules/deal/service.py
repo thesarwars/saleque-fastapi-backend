@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import AppError
 from app.modules.deal.models import Deal
-from app.modules.deal.repository import DealRepository
+from app.modules.deal.repository import DealRepository, StageCount
 from app.modules.deal.schemas import (
     VALID_PRIORITIES,
     BoardOut,
@@ -96,9 +96,7 @@ class DealService:
         # Determine owner
         effective_owner = payload.owner_user_id or owner_user_id
 
-        data = payload.model_dump(
-            exclude_none=True, exclude={"owner_user_id", "custom_fields"}
-        )
+        data = payload.model_dump(exclude_none=True, exclude={"owner_user_id", "custom_fields"})
         deal = await self._repo.create(
             organization_id=organization_id,
             workspace_id=workspace_id,
@@ -327,9 +325,7 @@ class DealService:
         # HIGH-1b: idempotency guard — reject if already won/lost
         await self._check_not_already_terminal(deal, workspace_id)
 
-        terminal_stage = await self._get_terminal_stage(
-            deal.pipeline_id, workspace_id, win=True
-        )
+        terminal_stage = await self._get_terminal_stage(deal.pipeline_id, workspace_id, win=True)
         if terminal_stage is None:
             raise AppError(
                 "E_NO_TERMINAL_STAGE",
@@ -338,7 +334,7 @@ class DealService:
                 status_code=422,
             )
 
-        now = datetime.datetime.now(datetime.timezone.utc)
+        now = datetime.datetime.now(datetime.UTC)
         updates: dict = {
             "stage_id": terminal_stage.id,
             "closed_at": now,
@@ -389,9 +385,7 @@ class DealService:
         # HIGH-1b: idempotency guard — reject if already won/lost
         await self._check_not_already_terminal(deal, workspace_id)
 
-        terminal_stage = await self._get_terminal_stage(
-            deal.pipeline_id, workspace_id, win=False
-        )
+        terminal_stage = await self._get_terminal_stage(deal.pipeline_id, workspace_id, win=False)
         if terminal_stage is None:
             raise AppError(
                 "E_NO_TERMINAL_STAGE",
@@ -400,7 +394,7 @@ class DealService:
                 status_code=422,
             )
 
-        now = datetime.datetime.now(datetime.timezone.utc)
+        now = datetime.datetime.now(datetime.UTC)
         updates: dict = {
             "stage_id": terminal_stage.id,
             "closed_at": now,
@@ -495,3 +489,80 @@ class DealService:
     ) -> dict[uuid.UUID, tuple[int, int]]:
         """Return {account_id: (open_deals_count, sum_amount_cents)}."""
         return await self._repo.rollup_by_account_ids(account_ids, workspace_id=workspace_id)
+
+    # ------------------------------------------------------------------
+    # Analytics aggregates (EPIC-14 / STORY-054)
+    #
+    # Each method accepts explicit period bounds [period_start, period_end)
+    # so the analytics orchestrator can call them twice (current vs prior
+    # period) without requiring separate "prior_*" method variants.
+    #
+    # Cross-module dependencies (win_stage_ids, lead cohort) are resolved
+    # by the caller and passed in as frozen id sets — no cross-module
+    # joins happen here.
+    # ------------------------------------------------------------------
+
+    async def revenue_summary(
+        self,
+        period_start: datetime.datetime,
+        period_end: datetime.datetime,
+        win_stage_ids: frozenset[uuid.UUID],
+    ) -> int:
+        """SUM(amount_cents) of WON deals closed in [period_start, period_end).
+
+        ``win_stage_ids`` must be the set of pipeline_stage ids where win=True
+        for the workspace, obtained from PipelineService.win_stage_ids().
+
+        Returns 0 when win_stage_ids is empty or no deals match.
+        No FX normalization (MVP rule — amounts are summed as-is).
+        """
+        return await self._repo.revenue_summary(period_start, period_end, win_stage_ids)
+
+    async def won_count(
+        self,
+        period_start: datetime.datetime,
+        period_end: datetime.datetime,
+        win_stage_ids: frozenset[uuid.UUID],
+    ) -> int:
+        """COUNT of WON deals closed in [period_start, period_end).
+
+        ``win_stage_ids`` must be the set of pipeline_stage ids where win=True
+        for the workspace.  Returns 0 when win_stage_ids is empty.
+        """
+        return await self._repo.won_count(period_start, period_end, win_stage_ids)
+
+    async def deals_by_stage(
+        self,
+    ) -> list[StageCount]:
+        """Current pipeline snapshot: GROUP BY stage_id for ALL non-deleted deals.
+
+        This is a point-in-time count of deals in each stage — open deals
+        (closed_at IS NULL) are INCLUDED.  There is NO period filter.
+
+        This is intentionally different from the closed_at-anchored Revenue and
+        Deals-Closed KPIs: the bar chart shows the live pipeline distribution,
+        not just deals that closed in a time window.
+
+        See STORY-054: dealsByStage = current snapshot (all non-deleted deals
+        grouped by stage_id), distinct from the closed_at-anchored KPIs.
+
+        Returns a list of StageCount(stage_id, count); empty list when no deals exist.
+        """
+        return await self._repo.deals_by_stage_counts()
+
+    async def converted_lead_count(
+        self,
+        lead_ids: frozenset[uuid.UUID],
+    ) -> int:
+        """COUNT(DISTINCT linked_lead_id) where linked_lead_id IN lead_ids.
+
+        Design choice: Option (b).
+        The cohort of leads whose created_at falls in the target period is
+        computed by LeadService (T4) and passed in as ``lead_ids``.  This
+        service then counts how many of those leads have at least one
+        associated deal (DISTINCT ensures two deals sharing the same
+        linked_lead_id count as a single conversion).
+
+        Returns 0 when lead_ids is empty.
+        """
+        return await self._repo.converted_lead_count(lead_ids)

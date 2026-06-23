@@ -3,7 +3,6 @@ from __future__ import annotations
 import base64
 import datetime
 import uuid
-from typing import Optional
 
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -34,7 +33,7 @@ class ActivityRepository:
         parent_id: uuid.UUID,
         cursor: str | None = None,
         limit: int = 50,
-    ) -> tuple[list[Activity], Optional[str]]:
+    ) -> tuple[list[Activity], str | None]:
         stmt = select(Activity).where(
             Activity.workspace_id == workspace_id,
             Activity.parent_kind == parent_kind,
@@ -54,7 +53,7 @@ class ActivityRepository:
         result = await self._session.execute(stmt)
         rows = list(result.scalars().all())
 
-        next_cursor: Optional[str] = None
+        next_cursor: str | None = None
         if len(rows) > limit:
             rows = rows[:limit]
             last = rows[-1]
@@ -68,7 +67,7 @@ class ActivityRepository:
         workspace_id: uuid.UUID,
         cursor: str | None = None,
         limit: int = 50,
-    ) -> tuple[list[Activity], Optional[str]]:
+    ) -> tuple[list[Activity], str | None]:
         """List unmatched inbound activities (parent_kind='unmatched', no parent).
 
         Powers the workspace-wide "/inbox" triage queue (STORY-038). Same
@@ -93,7 +92,7 @@ class ActivityRepository:
         result = await self._session.execute(stmt)
         rows = list(result.scalars().all())
 
-        next_cursor: Optional[str] = None
+        next_cursor: str | None = None
         if len(rows) > limit:
             rows = rows[:limit]
             last = rows[-1]
@@ -141,6 +140,28 @@ class ActivityRepository:
         )
         return result.scalar_one_or_none()
 
+    async def recent(
+        self,
+        *,
+        workspace_id: uuid.UUID,
+        limit: int = 10,
+    ) -> list[Activity]:
+        """Return the most-recent non-deleted activities for the workspace.
+
+        Ordered newest-first (occurred_at DESC, id DESC). RLS is enforced by
+        the session's app.workspace_id setting applied upstream.
+        """
+        result = await self._session.execute(
+            select(Activity)
+            .where(
+                Activity.workspace_id == workspace_id,
+                Activity.deleted_at.is_(None),
+            )
+            .order_by(Activity.occurred_at.desc(), Activity.id.desc())
+            .limit(limit)
+        )
+        return list(result.scalars().all())
+
     async def create(self, **fields) -> Activity:
         activity = Activity(**fields)
         self._session.add(activity)
@@ -153,5 +174,5 @@ class ActivityRepository:
         return activity
 
     async def soft_delete(self, activity: Activity) -> None:
-        activity.deleted_at = datetime.datetime.now(datetime.timezone.utc)
+        activity.deleted_at = datetime.datetime.now(datetime.UTC)
         await self._session.flush()

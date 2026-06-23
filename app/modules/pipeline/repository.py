@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import datetime
 import uuid
-from typing import Optional
 
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -69,7 +68,7 @@ class PipelineRepository:
         return pipeline
 
     async def soft_delete(self, pipeline: Pipeline) -> None:
-        pipeline.deleted_at = datetime.datetime.now(datetime.timezone.utc)
+        pipeline.deleted_at = datetime.datetime.now(datetime.UTC)
         await self._session.flush()
 
     async def get_stage(
@@ -117,8 +116,23 @@ class PipelineRepository:
         return stage
 
     async def soft_delete_stage(self, stage: PipelineStage) -> None:
-        stage.deleted_at = datetime.datetime.now(datetime.timezone.utc)
+        stage.deleted_at = datetime.datetime.now(datetime.UTC)
         await self._session.flush()
+
+    async def win_stage_ids(self, workspace_id: uuid.UUID) -> set[uuid.UUID]:
+        """Return the set of pipeline_stage ids where win=true for a workspace.
+
+        Queries across all pipelines in the workspace (regardless of kind) and
+        excludes soft-deleted stages.
+        """
+        result = await self._session.execute(
+            select(PipelineStage.id).where(
+                PipelineStage.workspace_id == workspace_id,
+                PipelineStage.win.is_(True),
+                PipelineStage.deleted_at.is_(None),
+            )
+        )
+        return set(result.scalars().all())
 
     async def reorder_stages(
         self,

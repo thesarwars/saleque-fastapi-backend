@@ -3,13 +3,26 @@ from __future__ import annotations
 import base64
 import datetime
 import uuid
-from typing import Optional
 
 from sqlalchemy import Select, func, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.deal.models import Deal
 from app.modules.tag.models import RecordTag
+
+# ---------------------------------------------------------------------------
+# Named result type for deals_by_stage aggregate
+# ---------------------------------------------------------------------------
+
+
+class StageCount:
+    """Simple value object returned by DealRepository.deals_by_stage_counts."""
+
+    __slots__ = ("stage_id", "count")
+
+    def __init__(self, stage_id: uuid.UUID, count: int) -> None:
+        self.stage_id = stage_id
+        self.count = count
 
 
 def _encode_cursor(value: str, deal_id: uuid.UUID) -> str:
@@ -51,9 +64,7 @@ class DealRepository:
         await self._session.flush()
         return deal
 
-    async def get(
-        self, deal_id: uuid.UUID, *, workspace_id: uuid.UUID
-    ) -> Deal | None:
+    async def get(self, deal_id: uuid.UUID, *, workspace_id: uuid.UUID) -> Deal | None:
         result = await self._session.execute(
             select(Deal).where(
                 Deal.id == deal_id,
@@ -136,7 +147,7 @@ class DealRepository:
         q: str | None = None,
         cursor: str | None = None,
         limit: int = 20,
-    ) -> tuple[list[Deal], Optional[str]]:
+    ) -> tuple[list[Deal], str | None]:
         stmt: Select = self._apply_filters(
             select(Deal),
             workspace_id=workspace_id,
@@ -167,7 +178,7 @@ class DealRepository:
 
         result = await self._session.execute(stmt)
         rows = list(result.scalars().all())
-        next_cursor: Optional[str] = None
+        next_cursor: str | None = None
         if len(rows) > limit:
             rows = rows[:limit]
             last = rows[-1]
@@ -210,7 +221,7 @@ class DealRepository:
         for key, value in fields.items():
             setattr(deal, key, value)
         # Touch updated_at
-        deal.updated_at = datetime.datetime.now(datetime.timezone.utc)
+        deal.updated_at = datetime.datetime.now(datetime.UTC)
         await self._session.flush()
         return deal
 
@@ -253,7 +264,7 @@ class DealRepository:
         return deal
 
     async def soft_delete(self, deal: Deal) -> None:
-        deal.deleted_at = datetime.datetime.now(datetime.timezone.utc)
+        deal.deleted_at = datetime.datetime.now(datetime.UTC)
         await self._session.flush()
 
     # ------------------------------------------------------------------
@@ -268,7 +279,7 @@ class DealRepository:
         stage_id: uuid.UUID,
         cursor: str | None = None,
         limit: int = 50,
-    ) -> tuple[list[Deal], Optional[str]]:
+    ) -> tuple[list[Deal], str | None]:
         stmt = select(Deal).where(
             Deal.workspace_id == workspace_id,
             Deal.pipeline_id == pipeline_id,
@@ -288,7 +299,7 @@ class DealRepository:
 
         result = await self._session.execute(stmt)
         rows = list(result.scalars().all())
-        next_cursor: Optional[str] = None
+        next_cursor: str | None = None
         if len(rows) > limit:
             rows = rows[:limit]
             last = rows[-1]
@@ -339,3 +350,113 @@ class DealRepository:
             if row.account_id is not None:
                 out[row.account_id] = (int(row.cnt), int(row.total_cents))
         return out
+
+    # ------------------------------------------------------------------
+    # Analytics aggregates (EPIC-14 / STORY-054)
+    #
+    # All methods operate on a SINGLE table (deals) only — no cross-module
+    # joins.  The caller (analytics orchestrator) resolves cross-module
+    # dependencies (win_stage_ids from PipelineService, lead cohort ids
+    # from LeadService) and passes them as plain id sets.
+    # ------------------------------------------------------------------
+
+    async def revenue_summary(
+        self,
+        period_start: datetime.datetime,
+        period_end: datetime.datetime,
+        win_stage_ids: frozenset[uuid.UUID],
+    ) -> int:
+        """SUM(amount_cents) of WON deals whose closed_at is in [start, end).
+
+        Returns 0 when win_stage_ids is empty or no matching deals exist.
+        No FX normalization — amounts are summed as-is (MVP rule).
+        """
+        if not win_stage_ids:
+            return 0
+
+        stmt = select(func.coalesce(func.sum(Deal.amount_cents), 0)).where(
+            Deal.stage_id.in_(win_stage_ids),
+            Deal.closed_at >= period_start,
+            Deal.closed_at < period_end,
+            Deal.deleted_at.is_(None),
+        )
+        result = await self._session.execute(stmt)
+        return int(result.scalar_one())
+
+    async def won_count(
+        self,
+        period_start: datetime.datetime,
+        period_end: datetime.datetime,
+        win_stage_ids: frozenset[uuid.UUID],
+    ) -> int:
+        """COUNT of WON deals whose closed_at is in [start, end).
+
+        Returns 0 when win_stage_ids is empty.
+        """
+        if not win_stage_ids:
+            return 0
+
+        stmt = (
+            select(func.count())
+            .select_from(Deal)
+            .where(
+                Deal.stage_id.in_(win_stage_ids),
+                Deal.closed_at >= period_start,
+                Deal.closed_at < period_end,
+                Deal.deleted_at.is_(None),
+            )
+        )
+        result = await self._session.execute(stmt)
+        return int(result.scalar_one())
+
+    async def deals_by_stage_counts(
+        self,
+    ) -> list[StageCount]:
+        """GROUP BY stage_id: count of ALL non-deleted deals (current pipeline snapshot).
+
+        This is a point-in-time snapshot of the open pipeline distribution across
+        stages — it includes OPEN deals (closed_at IS NULL) as well as terminal
+        deals that have not been soft-deleted.  It intentionally has NO closed_at
+        period filter; period-bound filtering is only used for the Revenue and
+        Deals-Closed KPIs (which anchor on won deals' closed_at).
+
+        See STORY-054 note: dealsByStage = current pipeline snapshot (all non-deleted
+        deals grouped by stage_id), distinct from the closed_at-anchored KPIs.
+
+        deleted_at IS NULL enforced.
+        """
+        stmt = (
+            select(
+                Deal.stage_id,
+                func.count(Deal.id).label("cnt"),
+            )
+            .where(
+                Deal.deleted_at.is_(None),
+            )
+            .group_by(Deal.stage_id)
+        )
+        result = await self._session.execute(stmt)
+        return [StageCount(stage_id=row.stage_id, count=int(row.cnt)) for row in result.all()]
+
+    async def converted_lead_count(
+        self,
+        lead_ids: frozenset[uuid.UUID],
+    ) -> int:
+        """COUNT(DISTINCT linked_lead_id) where linked_lead_id IN lead_ids.
+
+        Option (b): the cohort of leads created in the target period is
+        computed externally (by LeadService / the analytics orchestrator in T8)
+        and passed in as ``lead_ids``.  This keeps the query single-table and
+        avoids any cross-module join.
+
+        Returns 0 when lead_ids is empty.
+        """
+        if not lead_ids:
+            return 0
+
+        stmt = select(func.count(Deal.linked_lead_id.distinct())).where(
+            Deal.linked_lead_id.in_(lead_ids),
+            Deal.deleted_at.is_(None),
+        )
+        result = await self._session.execute(stmt)
+        return int(result.scalar_one())

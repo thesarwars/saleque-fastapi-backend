@@ -32,6 +32,7 @@ saleque-api = "app.main:run"
 [dependency-groups]
 dev = [
     "factory-boy>=3.3.3",
+    "import-linter>=2.3",
     "mypy>=2.1.0",
     "pytest>=9.0.3",
     "pytest-asyncio>=1.4.0",
@@ -61,3 +62,70 @@ testpaths = ["tests"]
 markers = [
     "integration: tests requiring external services (database, redis)",
 ]
+
+# ---------------------------------------------------------------------------
+# import-linter: enforce analytics module boundary (EPIC-14, STORY-054)
+# ---------------------------------------------------------------------------
+# Run: uv run lint-imports
+#
+# The analytics module is orchestration-only — it must:
+#   (a) NOT import any other module's models (only services and schemas).
+#   (b) NOT import any other module's repositories (orchestration goes through
+#       service layers; repos belong to their own modules).
+#
+# These contracts PASS today (the code is correct) and will FAIL the moment
+# someone violates the boundary — e.g. directly importing Deal model or
+# DealRepository from analytics/service.py.
+# ---------------------------------------------------------------------------
+[tool.importlinter]
+root_package = "app"
+
+[[tool.importlinter.contracts]]
+name = "analytics must not directly import other modules' models"
+type = "forbidden"
+source_modules = ["app.modules.analytics"]
+forbidden_modules = [
+    "app.modules.activity.models",
+    "app.modules.attachment.models",
+    "app.modules.auth.models",
+    "app.modules.contact.models",
+    "app.modules.deal.models",
+    "app.modules.lead.models",
+    "app.modules.notification.models",
+    "app.modules.pipeline.models",
+    "app.modules.tag.models",
+    "app.modules.task.models",
+    "app.modules.workspace.models",
+]
+# Only direct imports are forbidden — analytics may call services that internally
+# use models (that is the correct layering).  A DIRECT import of a foreign model
+# inside analytics/service.py or analytics/api/internal.py is the violation we
+# want to catch here.
+allow_indirect_imports = "True"
+
+[[tool.importlinter.contracts]]
+name = "analytics service/schemas/api must not directly import other modules' repositories"
+type = "forbidden"
+source_modules = [
+    "app.modules.analytics.service",
+    "app.modules.analytics.schemas",
+    "app.modules.analytics.api",
+]
+forbidden_modules = [
+    "app.modules.activity.repository",
+    "app.modules.attachment.repository",
+    "app.modules.auth.repository",
+    "app.modules.contact.repository",
+    "app.modules.deal.repository",
+    "app.modules.lead.repository",
+    "app.modules.notification.repository",
+    "app.modules.pipeline.repository",
+    "app.modules.tag.repository",
+    "app.modules.task.repository",
+    "app.modules.workspace.repository",
+]
+# Only direct imports are forbidden — analytics orchestrates via service layers,
+# which are free to use their own repos internally.  A DIRECT repo import inside
+# analytics/service.py, analytics/schemas.py, or analytics/api/internal.py is
+# the boundary violation we detect here.
+allow_indirect_imports = "True"
