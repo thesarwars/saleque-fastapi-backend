@@ -51,6 +51,7 @@ from app.modules.auth.schemas import (
     SignOutOthersOut,
     SignupIn,
     SignupOut,
+    SmsOptInOut,
     UserOut,
     VerifyEmailIn,
     VerifyEmailOut,
@@ -241,6 +242,30 @@ async def update_onboarding(
         onboarding_status=user.onboarding_status,
         skipped_steps=user.onboarding_skipped_steps or [],
     )
+
+
+@router.post("/me/sms/opt-in", response_model=SmsOptInOut)
+async def sms_opt_in(
+    user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_db)],
+    auth: Annotated[AuthService, Depends(get_auth_service)],
+    ip: Annotated[str | None, Depends(get_client_ip)],
+) -> SmsOptInOut:
+    await auth.set_sms_opt_in(user.id, True, ip_address=ip)
+    await session.commit()
+    return SmsOptInOut(sms_opt_in=True)
+
+
+@router.post("/me/sms/opt-out", response_model=SmsOptInOut)
+async def sms_opt_out(
+    user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_db)],
+    auth: Annotated[AuthService, Depends(get_auth_service)],
+    ip: Annotated[str | None, Depends(get_client_ip)],
+) -> SmsOptInOut:
+    await auth.set_sms_opt_in(user.id, False, ip_address=ip)
+    await session.commit()
+    return SmsOptInOut(sms_opt_in=False)
 
 
 @router.get("/me/permissions", response_model=dict)

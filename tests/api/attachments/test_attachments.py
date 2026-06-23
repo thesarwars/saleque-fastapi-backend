@@ -15,6 +15,7 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 
 from app.core.dependencies import get_access_claims, get_current_user, get_db
+from app.core.exceptions import AppError
 from app.core.security import AccessClaims
 from app.main import create_app
 from app.modules.attachment.schemas import (
@@ -22,6 +23,7 @@ from app.modules.attachment.schemas import (
     AttachmentLinkOut,
     AttachmentOut,
     AttachOut,
+    StorageUsageOut,
 )
 from app.modules.auth.models import User
 
@@ -476,3 +478,65 @@ async def test_list_scoped_to_callers_workspace() -> None:
             await client.get("/api/internal/attachments")
         kw = inst.list.call_args.kwargs
         assert kw["workspace_id"] == _WS_ID
+
+
+# ---------------------------------------------------------------------------
+# Storage quota (STORY: workspace storage limit)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_usage_returns_used_and_limit() -> None:
+    app = _att_app(roles=["viewer"])
+    with patch("app.modules.attachment.api.internal.AttachmentService") as MockSvc:
+        inst = AsyncMock()
+        inst.storage_usage.return_value = StorageUsageOut(
+            used_bytes=10 * 1024 * 1024, limit_bytes=100 * 1024 * 1024
+        )
+        MockSvc.return_value = inst
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.get("/api/internal/attachments/usage")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["used_bytes"] == 10 * 1024 * 1024
+    assert body["limit_bytes"] == 100 * 1024 * 1024
+
+
+@pytest.mark.asyncio
+async def test_usage_scoped_to_callers_workspace() -> None:
+    app = _att_app()
+    with patch("app.modules.attachment.api.internal.AttachmentService") as MockSvc:
+        inst = AsyncMock()
+        inst.storage_usage.return_value = StorageUsageOut(used_bytes=0, limit_bytes=1)
+        MockSvc.return_value = inst
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            await client.get("/api/internal/attachments/usage")
+        assert inst.storage_usage.call_args.kwargs["workspace_id"] == _WS_ID
+
+
+@pytest.mark.asyncio
+async def test_usage_forbidden_for_empty_roles() -> None:
+    app = _att_app(roles=[])
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.get("/api/internal/attachments/usage")
+    assert response.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_upload_over_quota_returns_413() -> None:
+    app = _att_app()
+    with patch("app.modules.attachment.api.internal.AttachmentService") as MockSvc:
+        inst = AsyncMock()
+        inst.upload.side_effect = AppError(
+            "E_STORAGE_QUOTA_EXCEEDED",
+            "This upload would exceed the workspace storage limit.",
+            status_code=413,
+        )
+        MockSvc.return_value = inst
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.post(
+                "/api/internal/attachments",
+                files={"file": ("big.pdf", b"data", "application/pdf")},
+            )
+    assert response.status_code == 413
+    assert response.json()["error"]["code"] == "E_STORAGE_QUOTA_EXCEEDED"

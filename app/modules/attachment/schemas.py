@@ -62,3 +62,10 @@ class AttachIn(BaseModel):
 
 class AttachOut(BaseModel):
     links: list[AttachmentLinkOut]
+
+
+class StorageUsageOut(BaseModel):
+    """Per-workspace storage usage against the quota."""
+
+    used_bytes: int
+    limit_bytes: int

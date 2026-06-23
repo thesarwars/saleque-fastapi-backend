@@ -17,6 +17,7 @@ from app.modules.attachment.schemas import (
     AttachmentLinkOut,
     AttachmentOut,
     AttachOut,
+    StorageUsageOut,
 )
 from app.modules.attachment.storage import StorageService, get_storage, get_storage_for
 
@@ -60,6 +61,18 @@ class AttachmentService:
                 "E_INVALID_MIME",
                 f"MIME type {mime_type!r} is not in the allowed list",
                 status_code=415,
+            )
+
+    async def _check_quota(self, workspace_id: uuid.UUID, size_bytes: int) -> None:
+        """Reject the upload if it would push the workspace over its quota."""
+        limit = self._settings.workspace_storage_quota_bytes
+        used = await self._repo.sum_size_bytes(workspace_id=workspace_id)
+        if used + size_bytes > limit:
+            raise AppError(
+                "E_STORAGE_QUOTA_EXCEEDED",
+                "This upload would exceed the workspace storage limit of "
+                f"{limit} bytes ({used} bytes already used).",
+                status_code=413,
             )
 
     def _validate_size(self, size_bytes: int) -> None:
@@ -109,6 +122,7 @@ class AttachmentService:
     ) -> AttachmentOut:
         self._validate_mime(mime_type)
         self._validate_size(size_bytes)
+        await self._check_quota(workspace_id, size_bytes)
 
         storage_key = self._storage.save(
             workspace_id=str(workspace_id),
@@ -129,6 +143,18 @@ class AttachmentService:
             source="user_upload",
         )
         return _to_out(att, self._storage_for(att))
+
+    # ------------------------------------------------------------------
+    # Storage usage
+    # ------------------------------------------------------------------
+
+    async def storage_usage(self, *, workspace_id: uuid.UUID) -> StorageUsageOut:
+        """Return current bytes used vs the workspace quota."""
+        used = await self._repo.sum_size_bytes(workspace_id=workspace_id)
+        return StorageUsageOut(
+            used_bytes=used,
+            limit_bytes=self._settings.workspace_storage_quota_bytes,
+        )
 
     # ------------------------------------------------------------------
     # Attach

@@ -92,6 +92,8 @@ def _wire(svc: AttachmentService, ws_id=None) -> None:
     svc._repo = AsyncMock()
     svc._link_repo = AsyncMock()
     svc._storage = _MockStorage()
+    # Default: empty workspace so the quota check passes unless a test overrides it.
+    svc._repo.sum_size_bytes = AsyncMock(return_value=0)
 
 
 # ---------------------------------------------------------------------------
@@ -180,6 +182,72 @@ class TestUpload:
             uploaded_by=user_id,
         )
         assert out.url == f"/api/internal/attachments/{att.id}/download"
+
+
+# ---------------------------------------------------------------------------
+# Storage quota tests
+# ---------------------------------------------------------------------------
+
+
+class TestStorageQuota:
+    @pytest.mark.asyncio
+    async def test_upload_rejected_when_over_quota(self, mock_session) -> None:
+        ws_id, org_id, user_id = _ids(3)
+        svc = AttachmentService(mock_session)
+        _wire(svc)
+        limit = svc._settings.workspace_storage_quota_bytes
+        # Workspace already at the limit; even a 1-byte upload should be rejected.
+        svc._repo.sum_size_bytes = AsyncMock(return_value=limit)
+
+        with pytest.raises(AppError) as ei:
+            await svc.upload(
+                fileobj=b"x",
+                filename="more.pdf",
+                mime_type="application/pdf",
+                size_bytes=1,
+                organization_id=org_id,
+                workspace_id=ws_id,
+                uploaded_by=user_id,
+            )
+        assert ei.value.status_code == 413
+        assert ei.value.code == "E_STORAGE_QUOTA_EXCEEDED"
+        # Nothing should have been persisted.
+        svc._repo.create.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_upload_allowed_up_to_exact_quota(self, mock_session) -> None:
+        ws_id, org_id, user_id = _ids(3)
+        svc = AttachmentService(mock_session)
+        _wire(svc)
+        limit = svc._settings.workspace_storage_quota_bytes
+        # Used + new == limit exactly → allowed (boundary is inclusive).
+        svc._repo.sum_size_bytes = AsyncMock(return_value=limit - 100)
+        att = _make_attachment(ws_id=ws_id, org_id=org_id, uploaded_by=user_id)
+        svc._repo.create = AsyncMock(return_value=att)
+
+        out = await svc.upload(
+            fileobj=b"x" * 100,
+            filename="fits.pdf",
+            mime_type="application/pdf",
+            size_bytes=100,
+            organization_id=org_id,
+            workspace_id=ws_id,
+            uploaded_by=user_id,
+        )
+        svc._repo.create.assert_awaited_once()
+        assert out.is_temporary is True
+
+    @pytest.mark.asyncio
+    async def test_storage_usage_returns_used_and_limit(self, mock_session) -> None:
+        (ws_id,) = _ids(1)
+        svc = AttachmentService(mock_session)
+        _wire(svc)
+        svc._repo.sum_size_bytes = AsyncMock(return_value=42)
+
+        out = await svc.storage_usage(workspace_id=ws_id)
+        assert out.used_bytes == 42
+        assert out.limit_bytes == svc._settings.workspace_storage_quota_bytes
+        svc._repo.sum_size_bytes.assert_awaited_once_with(workspace_id=ws_id)
 
 
 # ---------------------------------------------------------------------------
