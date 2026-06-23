@@ -67,8 +67,11 @@ def _build_session_mock(entries: list) -> tuple[MagicMock, AsyncMock, MagicMock]
 
 # _run_watchdog does lazy imports; patch their *source* modules so the
 # deferred `from ... import ...` inside the function gets our fakes.
+# The watchdog imports ``worker_session_factory as async_session_factory``
+# from app.db.session, so we must patch ``worker_session_factory`` (the
+# source symbol) — patching ``async_session_factory`` would have no effect.
 _PATCHES = {
-    "session_factory": "app.db.session.async_session_factory",
+    "session_factory": "app.db.session.worker_session_factory",
     "te_repo_cls":     "app.modules.task.repository.TaskTimeEntryRepository",
     "get_settings":    "app.core.config.get_settings",
     "set_bypass":      "app.db.rls.set_rls_bypass",

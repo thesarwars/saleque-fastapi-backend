@@ -63,6 +63,7 @@ from app.modules.analytics.schemas import (
     LeadsBySourceItem,
     RevenueKpi,
     RevenueSeriesOut,
+    RevenueSeriesPoint,
 )
 from app.modules.deal.service import DealService
 from app.modules.lead.service import LeadService
@@ -141,6 +142,23 @@ def _prior_bounds(
 # ---------------------------------------------------------------------------
 # Conversion-rate helper
 # ---------------------------------------------------------------------------
+
+
+# Number of days at or below which daily bucketing is used; above → monthly.
+_DAILY_GRANULARITY_THRESHOLD_DAYS = 90
+
+
+def _granularity(current_start: datetime.datetime, current_end: datetime.datetime) -> str:
+    """Choose ``"daily"`` or ``"monthly"`` based on the period length.
+
+    Ranges of 90 days or fewer use daily buckets (7d / 30d / 90d and short
+    custom ranges).  Ranges longer than 90 days (ytd / year / long custom)
+    use monthly buckets.
+    """
+    delta_days = (current_end - current_start).days
+    if delta_days <= _DAILY_GRANULARITY_THRESHOLD_DAYS:
+        return "daily"
+    return "monthly"
 
 
 def _conversion_rate(converted: int, new_leads: int) -> float:
@@ -347,12 +365,29 @@ class AnalyticsService:
 
         recent_activity = [_adapt_activity(a) for a in recent_activities]
 
+        # ------------------------------------------------------------------
+        # Step 8: revenue time series (T9)
+        # ------------------------------------------------------------------
+        gran = _granularity(current_start, current_end)
+        raw_points = await deal_svc.revenue_series(
+            current_start,
+            current_end,
+            win_ids,
+            granularity=gran,
+            tz_name=timezone_str,
+        )
+        revenue_series_out = RevenueSeriesOut(
+            points=[
+                RevenueSeriesPoint(date=p.bucket_start, amount_cents=p.amount_cents)
+                for p in raw_points
+            ],
+            currency=currency,
+        )
+
         return AnalyticsOverviewOut(
             currency=currency,
             kpis=kpis,
-            # Revenue time series is deferred to T9 (revenue-series query);
-            # return an empty series here so the shape is always valid.
-            revenueSeries=RevenueSeriesOut(points=[], currency=currency),
+            revenueSeries=revenue_series_out,
             leadsBySource=leads_by_source,
             dealsByStage=deals_by_stage,
             recentActivity=recent_activity,

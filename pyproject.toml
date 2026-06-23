@@ -61,6 +61,7 @@ asyncio_mode = "auto"
 testpaths = ["tests"]
 markers = [
     "integration: tests requiring external services (database, redis)",
+    "rls_strict: DB-level RLS tests that run under a non-superuser Postgres role",
 ]
 
 # ---------------------------------------------------------------------------

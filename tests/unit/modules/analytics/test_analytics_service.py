@@ -22,6 +22,7 @@ import ast
 import datetime
 import uuid
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -29,10 +30,12 @@ import pytest
 from app.modules.analytics.schemas import (
     AnalyticsOverviewOut,
     AnalyticsRange,
+    RevenueSeriesPoint,
 )
 from app.modules.analytics.service import (
     AnalyticsService,
     _conversion_rate,
+    _granularity,
     _prior_bounds,
     _resolve_bounds,
 )
@@ -46,6 +49,26 @@ ORG_ID = uuid.uuid7()
 STAGE_ID = uuid.uuid7()
 ACTOR_ID = uuid.uuid7()
 ACTIVITY_ID = uuid.uuid7()
+
+
+# ---------------------------------------------------------------------------
+# Helper: build a list of stub revenue series points
+# ---------------------------------------------------------------------------
+
+
+def _make_revenue_points(
+    num_points: int = 7,
+    amount_cents: int = 0,
+) -> list[SimpleNamespace]:
+    """Return a list of duck-typed RevenuePoint stubs with bucket_start + amount_cents."""
+    base = datetime.date(2026, 6, 17)
+    return [
+        SimpleNamespace(
+            bucket_start=(base + datetime.timedelta(days=i)).isoformat(),
+            amount_cents=amount_cents,
+        )
+        for i in range(num_points)
+    ]
 
 
 # ---------------------------------------------------------------------------
@@ -136,6 +159,7 @@ def _make_svc(
     cur_leads_by_source: list[tuple[str, int]] | None = None,
     recent_activities: list[Any] | None = None,
     pipelines: list[Any] | None = None,
+    revenue_points: list[Any] | None = None,
 ) -> AnalyticsService:
     """Construct an AnalyticsService with all sub-services mocked."""
     if win_ids is None:
@@ -153,6 +177,8 @@ def _make_svc(
     if pipelines is None:
         stage = _make_stage_mock(STAGE_ID, "Proposal")
         pipelines = [_make_pipeline_mock([stage])]
+    if revenue_points is None:
+        revenue_points = _make_revenue_points(7)
 
     # Stub WorkspaceService
     ws_svc = AsyncMock()
@@ -170,6 +196,8 @@ def _make_svc(
     # deals_by_stage is a snapshot (no period args) — see STORY-054
     deal_svc.deals_by_stage = AsyncMock(return_value=cur_stage_counts)
     deal_svc.converted_lead_count = AsyncMock(side_effect=[cur_converted, prior_converted])
+    # revenue_series returns zero-filled or seeded points for the current period.
+    deal_svc.revenue_series = AsyncMock(return_value=revenue_points)
 
     # Stub LeadService
     lead_svc = AsyncMock()
@@ -222,6 +250,7 @@ async def _call_overview(
     cur_leads_by_source: list[tuple[str, int]] | None = None,
     recent_activities: list[Any] | None = None,
     pipelines: list[Any] | None = None,
+    revenue_points: list[Any] | None = None,
 ) -> AnalyticsOverviewOut:
     """Helper: patch sub-services and call overview()."""
     if win_ids is None:
@@ -239,6 +268,8 @@ async def _call_overview(
     if pipelines is None:
         stage = _make_stage_mock(STAGE_ID, "Proposal")
         pipelines = [_make_pipeline_mock([stage])]
+    if revenue_points is None:
+        revenue_points = _make_revenue_points(7)
 
     ws_svc = AsyncMock()
     ws_svc.get_workspace_timezone_currency = AsyncMock(return_value=(timezone, currency))
@@ -253,6 +284,8 @@ async def _call_overview(
     # deals_by_stage is a snapshot (no period args) — see STORY-054
     deal_svc.deals_by_stage = AsyncMock(return_value=cur_stage_counts)
     deal_svc.converted_lead_count = AsyncMock(side_effect=[cur_converted, prior_converted])
+    # revenue_series: zero-filled by default (7 daily buckets)
+    deal_svc.revenue_series = AsyncMock(return_value=revenue_points)
 
     lead_svc = AsyncMock()
     lead_svc.lead_ids_in_period = AsyncMock(side_effect=[cur_lead_ids, prior_lead_ids])
@@ -304,8 +337,14 @@ async def test_payload_shape_matches_schema(mock_session: AsyncMock) -> None:
     # Revenue KPI has currency label
     assert "currency" in data["kpis"]["revenue"]
 
-    # revenueSeries has points list
+    # revenueSeries has a non-empty points list (implemented — no longer deferred)
     assert "points" in data["revenueSeries"]
+    assert len(data["revenueSeries"]["points"]) > 0, (
+        "revenueSeries.points must be non-empty (STORY-054 T9 implemented)"
+    )
+    first_point = data["revenueSeries"]["points"][0]
+    assert "date" in first_point
+    assert "amount_cents" in first_point
 
     # Leads by source items have source + count
     assert len(data["leadsBySource"]) > 0
@@ -711,3 +750,148 @@ def test_resolve_bounds_custom_missing_params_raises() -> None:
     today = datetime.date(2026, 6, 23)
     with pytest.raises(ValueError, match="from_ and to are required"):
         _resolve_bounds(AnalyticsRange.custom, None, None, today, tz)
+
+
+# ===========================================================================
+# 11. Granularity helper: daily vs monthly
+# ===========================================================================
+
+
+def test_granularity_7d_is_daily() -> None:
+    """7-day range (≤ 90 days) → daily bucketing."""
+    start = datetime.datetime(2026, 6, 17, 0, 0, tzinfo=datetime.UTC)
+    end = datetime.datetime(2026, 6, 24, 0, 0, tzinfo=datetime.UTC)
+    assert _granularity(start, end) == "daily"
+
+
+def test_granularity_30d_is_daily() -> None:
+    """30-day range (≤ 90 days) → daily bucketing."""
+    start = datetime.datetime(2026, 5, 24, 0, 0, tzinfo=datetime.UTC)
+    end = datetime.datetime(2026, 6, 23, 0, 0, tzinfo=datetime.UTC)
+    assert _granularity(start, end) == "daily"
+
+
+def test_granularity_90d_is_daily() -> None:
+    """90-day range (exactly at threshold) → daily bucketing."""
+    start = datetime.datetime(2026, 3, 25, 0, 0, tzinfo=datetime.UTC)
+    end = datetime.datetime(2026, 6, 23, 0, 0, tzinfo=datetime.UTC)
+    assert _granularity(start, end) == "daily"
+
+
+def test_granularity_ytd_is_monthly() -> None:
+    """YTD range (> 90 days for mid-year) → monthly bucketing."""
+    # Jan 1 to Jun 23 = 173 days
+    start = datetime.datetime(2026, 1, 1, 0, 0, tzinfo=datetime.UTC)
+    end = datetime.datetime(2026, 6, 23, 0, 0, tzinfo=datetime.UTC)
+    assert _granularity(start, end) == "monthly"
+
+
+def test_granularity_full_year_is_monthly() -> None:
+    """Full calendar year (365 days) → monthly bucketing."""
+    start = datetime.datetime(2026, 1, 1, 0, 0, tzinfo=datetime.UTC)
+    end = datetime.datetime(2027, 1, 1, 0, 0, tzinfo=datetime.UTC)
+    assert _granularity(start, end) == "monthly"
+
+
+# ===========================================================================
+# 12. revenueSeries: non-trivially populated in overview() output
+# ===========================================================================
+
+
+@pytest.mark.asyncio
+async def test_revenue_series_non_empty_in_overview(mock_session: AsyncMock) -> None:
+    """overview() returns a non-empty revenueSeries.points list (T9 implemented).
+
+    The stub returns 7 daily points; the orchestrator must assemble them into
+    RevenueSeriesPoint objects and populate revenueSeries correctly.
+    """
+    svc = AnalyticsService(mock_session)
+    result = await _call_overview(
+        svc,
+        range_=AnalyticsRange.seven_d,
+        revenue_points=_make_revenue_points(7, amount_cents=0),
+    )
+    assert len(result.revenueSeries.points) == 7
+    # All zero (stub returns zero-filled)
+    assert all(p.amount_cents == 0 for p in result.revenueSeries.points)
+    # Each point has a date string and amount_cents
+    for pt in result.revenueSeries.points:
+        assert isinstance(pt, RevenueSeriesPoint)
+        assert isinstance(pt.date, str)
+        assert isinstance(pt.amount_cents, int)
+
+
+@pytest.mark.asyncio
+async def test_revenue_series_with_revenue_in_overview(mock_session: AsyncMock) -> None:
+    """overview() propagates non-zero amount_cents from deal_svc.revenue_series."""
+    svc = AnalyticsService(mock_session)
+
+    # Build 7 points where day 3 has revenue
+    pts = _make_revenue_points(7, amount_cents=0)
+    pts[3].amount_cents = 50_000  # $500 on the 4th bucket
+
+    result = await _call_overview(
+        svc,
+        range_=AnalyticsRange.seven_d,
+        revenue_points=pts,
+    )
+    assert result.revenueSeries.points[3].amount_cents == 50_000
+    assert result.revenueSeries.currency == "USD"
+
+
+@pytest.mark.asyncio
+async def test_revenue_series_currency_matches_workspace(mock_session: AsyncMock) -> None:
+    """revenueSeries.currency matches the workspace currency, not hardcoded."""
+    svc = AnalyticsService(mock_session)
+    result = await _call_overview(
+        svc,
+        currency="EUR",
+        revenue_points=_make_revenue_points(7),
+    )
+    assert result.revenueSeries.currency == "EUR"
+
+
+@pytest.mark.asyncio
+async def test_revenue_series_empty_when_no_win_stages(mock_session: AsyncMock) -> None:
+    """When win_ids is empty the orchestrator calls revenue_series with empty frozenset.
+
+    deal_svc.revenue_series is still called (orchestrator does not short-circuit);
+    the stub returns zero-filled points.
+    """
+    svc = AnalyticsService(mock_session)
+
+    zero_pts = _make_revenue_points(7, amount_cents=0)
+    result = await _call_overview(
+        svc,
+        win_ids=set(),
+        cur_revenue=0,
+        prior_revenue=0,
+        cur_won=0,
+        prior_won=0,
+        revenue_points=zero_pts,
+    )
+    # Shape must be valid
+    assert isinstance(result.revenueSeries.points, list)
+    assert all(p.amount_cents == 0 for p in result.revenueSeries.points)
+
+
+@pytest.mark.asyncio
+async def test_revenue_series_monthly_range_in_overview(mock_session: AsyncMock) -> None:
+    """YTD range triggers monthly granularity; stub returns 6 monthly points."""
+    from types import SimpleNamespace
+
+    svc = AnalyticsService(mock_session)
+
+    monthly_pts = [
+        SimpleNamespace(bucket_start=f"2026-{m:02d}-01", amount_cents=1000 * m)
+        for m in range(1, 7)
+    ]
+
+    result = await _call_overview(
+        svc,
+        range_=AnalyticsRange.ytd,
+        revenue_points=monthly_pts,
+    )
+    assert len(result.revenueSeries.points) == 6
+    assert result.revenueSeries.points[0].date == "2026-01-01"
+    assert result.revenueSeries.points[-1].date == "2026-06-01"

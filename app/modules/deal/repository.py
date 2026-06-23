@@ -11,7 +11,7 @@ from app.modules.deal.models import Deal
 from app.modules.tag.models import RecordTag
 
 # ---------------------------------------------------------------------------
-# Named result type for deals_by_stage aggregate
+# Named result types
 # ---------------------------------------------------------------------------
 
 
@@ -23,6 +23,21 @@ class StageCount:
     def __init__(self, stage_id: uuid.UUID, count: int) -> None:
         self.stage_id = stage_id
         self.count = count
+
+
+class RevenuePoint:
+    """A single time-bucket of summed revenue (amount_cents).
+
+    ``bucket_start`` is the ISO-8601 date string label for the bucket
+    (YYYY-MM-DD for daily buckets; YYYY-MM-01 for monthly buckets).
+    ``amount_cents`` is the SUM of closed WON deals in that bucket.
+    """
+
+    __slots__ = ("bucket_start", "amount_cents")
+
+    def __init__(self, bucket_start: str, amount_cents: int) -> None:
+        self.bucket_start = bucket_start
+        self.amount_cents = amount_cents
 
 
 def _encode_cursor(value: str, deal_id: uuid.UUID) -> str:
@@ -460,3 +475,137 @@ class DealRepository:
         )
         result = await self._session.execute(stmt)
         return int(result.scalar_one())
+
+    async def revenue_series(
+        self,
+        period_start: datetime.datetime,
+        period_end: datetime.datetime,
+        win_stage_ids: frozenset[uuid.UUID],
+        *,
+        granularity: str,
+        tz_name: str,
+    ) -> list[RevenuePoint]:
+        """SUM(amount_cents) of WON deals bucketed by closed_at in the workspace timezone.
+
+        Parameters
+        ----------
+        period_start, period_end:
+            Half-open UTC interval [start, end) — same convention as revenue_summary.
+        win_stage_ids:
+            Set of pipeline_stage ids where win=True for the workspace.
+        granularity:
+            ``"daily"`` for per-day buckets or ``"monthly"`` for per-month buckets.
+        tz_name:
+            IANA timezone name (e.g. "America/New_York") used to anchor calendar
+            buckets so DST transitions are respected.
+
+        Returns
+        -------
+        list of RevenuePoint — zero-filled across the whole range (no gaps).
+        Empty list when win_stage_ids is empty.
+        """
+        if not win_stage_ids:
+            # Build zero-filled series without hitting the DB.
+            return _build_zero_series(period_start, period_end, granularity, tz_name)
+
+        # ------------------------------------------------------------------
+        # Aggregate with PostgreSQL date_trunc in the workspace timezone.
+        # We cast closed_at to the workspace timezone and then truncate to
+        # 'day' or 'month'.  The result is a timestamp in that timezone;
+        # we format it to an ISO date string.
+        # ------------------------------------------------------------------
+        trunc_unit = "day" if granularity == "daily" else "month"
+
+        # Use text() for the AT TIME ZONE / date_trunc expression which SQLAlchemy
+        # cannot represent portably.  The stage_id IN filter is parameterised.
+        # We cast the result bucket to TEXT so we can read it as a string.
+        stmt = text(
+            """
+            SELECT
+                to_char(
+                    date_trunc(:trunc_unit, closed_at AT TIME ZONE :tz),
+                    'YYYY-MM-DD'
+                )                              AS bucket,
+                COALESCE(SUM(amount_cents), 0) AS total_cents
+            FROM deals
+            WHERE
+                stage_id        = ANY(:win_ids)
+                AND closed_at  >= :period_start
+                AND closed_at   < :period_end
+                AND deleted_at IS NULL
+            GROUP BY 1
+            ORDER BY 1
+            """
+        ).bindparams(
+            trunc_unit=trunc_unit,
+            tz=tz_name,
+            win_ids=list(str(sid) for sid in win_stage_ids),
+            period_start=period_start,
+            period_end=period_end,
+        )
+        result = await self._session.execute(stmt)
+        rows = result.all()
+
+        # Index the DB result by bucket label so we can merge into the scaffold.
+        db_map: dict[str, int] = {row.bucket: int(row.total_cents) for row in rows}
+
+        # Build a zero-filled scaffold and fill in the DB values.
+        scaffold = _build_zero_series(period_start, period_end, granularity, tz_name)
+        for point in scaffold:
+            if point.bucket_start in db_map:
+                point.amount_cents = db_map[point.bucket_start]
+
+        return scaffold
+
+
+# ---------------------------------------------------------------------------
+# Helper: zero-filled bucket scaffold
+# ---------------------------------------------------------------------------
+
+
+def _build_zero_series(
+    period_start: datetime.datetime,
+    period_end: datetime.datetime,
+    granularity: str,
+    tz_name: str,
+) -> list[RevenuePoint]:
+    """Build a contiguous list of zero-filled RevenuePoint buckets.
+
+    Buckets are anchored in the workspace timezone (``tz_name``) so that
+    daily/monthly boundaries align with local calendar days/months, matching
+    the same DST-aware approach used by the analytics orchestrator.
+
+    ``period_start`` and ``period_end`` are UTC-aware datetimes; they are
+    converted to local time to find the first and last bucket labels.
+    """
+    from zoneinfo import ZoneInfo
+
+    tz = ZoneInfo(tz_name)
+    local_start = period_start.astimezone(tz)
+    # period_end is exclusive; subtract a tiny offset so we don't overshoot.
+    local_end = (period_end - datetime.timedelta(seconds=1)).astimezone(tz)
+
+    points: list[RevenuePoint] = []
+    if granularity == "daily":
+        current = local_start.date()
+        end_date = local_end.date()
+        while current <= end_date:
+            points.append(RevenuePoint(current.isoformat(), 0))
+            current += datetime.timedelta(days=1)
+    else:
+        # Monthly: iterate first day of each month.
+        current_year = local_start.year
+        current_month = local_start.month
+        end_year = local_end.year
+        end_month = local_end.month
+        while (current_year, current_month) <= (end_year, end_month):
+            label = f"{current_year:04d}-{current_month:02d}-01"
+            points.append(RevenuePoint(label, 0))
+            # Advance by one month.
+            if current_month == 12:
+                current_year += 1
+                current_month = 1
+            else:
+                current_month += 1
+
+    return points

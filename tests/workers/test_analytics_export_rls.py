@@ -643,3 +643,188 @@ async def test_analytics_export_rls_isolation() -> None:
                 user_b=user_b,
                 pipeline_b=pipeline_b,
             )
+
+
+# ---------------------------------------------------------------------------
+# DB-level RLS isolation test (non-superuser role variant)
+#
+# pytest.mark.rls_strict — requires a Postgres connection where FORCE ROW LEVEL
+# SECURITY on deals/leads can be exercised by switching to a non-privileged role.
+#
+# Design
+# ------
+# We create a transient non-superuser role ``saleque_rls_verify`` (LOGIN=false,
+# no SUPERUSER) inside the test.  The role is granted SELECT on deals and leads.
+# We then run the isolated DB query using ``SET LOCAL ROLE saleque_rls_verify``
+# inside a transaction with the app RLS GUC set for workspace A.
+#
+# With FORCE ROW LEVEL SECURITY (migration 020) in place:
+# - The non-superuser role is subject to RLS policies on deals and leads.
+# - Workspace A's RLS GUC (app.current_workspace_id = ws_a) must restrict
+#   SELECTs on deals/leads to only rows where workspace_id = ws_a.
+# - Workspace B's deals/leads must NOT appear even though the non-superuser
+#   role has table-level SELECT.
+#
+# Limitation: SET LOCAL ROLE requires the target role to exist.  The role is
+# created here using the superuser connection.  If the DB user does not have
+# CREATEROLE privilege this will fail with a PermissionError and the test is
+# skipped via the ``rls_strict`` mark.
+# ---------------------------------------------------------------------------
+
+_RLS_TEST_ROLE = "saleque_rls_verify"
+
+
+@pytest.mark.asyncio
+@pytest.mark.integration
+@pytest.mark.rls_strict
+async def test_db_level_rls_isolation_non_superuser() -> None:
+    """Prove that DB-level RLS on deals/leads blocks cross-tenant reads.
+
+    Connects as the superuser to seed data and create the restricted role,
+    then issues a bare SELECT via SET LOCAL ROLE to verify RLS enforcement.
+
+    If the test DB user cannot create roles, this test is skipped — tracked
+    as a follow-up (see comment block above for the full design note).
+    """
+    # ------------------------------------------------------------------
+    # Seed workspace A and workspace B (same pattern as the main test)
+    # ------------------------------------------------------------------
+    async with _new_session() as session, session.begin():
+        await _set_bypass(session)
+        org_a, ws_a, user_a = await _insert_org_ws_user(session, label="rls-strict-a")
+        pipeline_a, _open_a, win_stage_a = await _insert_pipeline_with_win_stage(
+            session, org_id=org_a, ws_id=ws_a
+        )
+        await _insert_lead(session, org_id=org_a, ws_id=ws_a, user_id=user_a, source="WsA-Strict")
+        await _insert_won_deal(
+            session,
+            org_id=org_a,
+            ws_id=ws_a,
+            user_id=user_a,
+            pipeline_id=pipeline_a,
+            win_stage_id=win_stage_a,
+            amount_cents=111_000,
+        )
+        org_b, ws_b, user_b = await _insert_org_ws_user(session, label="rls-strict-b")
+        pipeline_b, _open_b, win_stage_b = await _insert_pipeline_with_win_stage(
+            session, org_id=org_b, ws_id=ws_b
+        )
+        await _insert_lead(session, org_id=org_b, ws_id=ws_b, user_id=user_b, source="WsB-Strict")
+        await _insert_won_deal(
+            session,
+            org_id=org_b,
+            ws_id=ws_b,
+            user_id=user_b,
+            pipeline_id=pipeline_b,
+            win_stage_id=win_stage_b,
+            amount_cents=999_888_000,  # Huge — unmistakably B's revenue
+        )
+
+    # ------------------------------------------------------------------
+    # Create the non-superuser role (idempotent; skip if not permitted)
+    # ------------------------------------------------------------------
+    try:
+        async with _new_session() as session, session.begin():
+            # CREATE ROLE IF NOT EXISTS requires Postgres 9.x+; use DO block.
+            await session.execute(
+                text(
+                    f"""
+                    DO $$
+                    BEGIN
+                        IF NOT EXISTS (
+                            SELECT 1 FROM pg_roles WHERE rolname = '{_RLS_TEST_ROLE}'
+                        ) THEN
+                            CREATE ROLE {_RLS_TEST_ROLE} NOSUPERUSER NOCREATEDB
+                                NOCREATEROLE NOLOGIN;
+                        END IF;
+                    END
+                    $$;
+                    """
+                )
+            )
+            # Grant SELECT on deals and leads so the role can run the query.
+            await session.execute(
+                text(f"GRANT SELECT ON deals TO {_RLS_TEST_ROLE}")
+            )
+            await session.execute(
+                text(f"GRANT SELECT ON leads TO {_RLS_TEST_ROLE}")
+            )
+    except Exception as exc:  # noqa: BLE001
+        pytest.skip(
+            f"Cannot create/grant non-superuser role '{_RLS_TEST_ROLE}': {exc!r}. "
+            f"DB-level RLS strict test requires CREATEROLE privilege."
+        )
+
+    # ------------------------------------------------------------------
+    # Run DB-level RLS check under the non-superuser role
+    # ------------------------------------------------------------------
+    rls_deals_count: int = -1
+    rls_leads_count: int = -1
+    try:
+        async with _new_session() as session, session.begin():
+            # Set the workspace A RLS GUC so the RLS policy allows ws_a rows.
+            await session.execute(
+                text(
+                    "SELECT set_config('app.current_workspace_id', :ws_id, true)"
+                ).bindparams(ws_id=str(ws_a))
+            )
+            # Switch to non-superuser role within this transaction.
+            # FORCE ROW LEVEL SECURITY on deals/leads means this role is subject to RLS.
+            await session.execute(text(f"SET LOCAL ROLE {_RLS_TEST_ROLE}"))
+
+            # COUNT deals visible to the restricted role under ws_a's RLS context.
+            result = await session.execute(
+                text("SELECT COUNT(*) FROM deals WHERE deleted_at IS NULL")
+            )
+            rls_deals_count = int(result.scalar_one())
+
+            # COUNT leads visible to the restricted role under ws_a's RLS context.
+            result = await session.execute(
+                text("SELECT COUNT(*) FROM leads WHERE deleted_at IS NULL")
+            )
+            rls_leads_count = int(result.scalar_one())
+    finally:
+        # ------------------------------------------------------------------
+        # Cleanup seeded data
+        # ------------------------------------------------------------------
+        async with _new_session() as session, session.begin():
+            await _set_bypass(session)
+            await _cleanup(
+                session,
+                ws_a=ws_a,
+                org_a=org_a,
+                user_a=user_a,
+                pipeline_a=pipeline_a,
+                ws_b=ws_b,
+                org_b=org_b,
+                user_b=user_b,
+                pipeline_b=pipeline_b,
+            )
+        # Drop the role after the test (ignore errors if other sessions hold it).
+        try:
+            async with _new_session() as session, session.begin():
+                await session.execute(
+                    text(f"REVOKE SELECT ON deals FROM {_RLS_TEST_ROLE}")
+                )
+                await session.execute(
+                    text(f"REVOKE SELECT ON leads FROM {_RLS_TEST_ROLE}")
+                )
+                await session.execute(text(f"DROP ROLE IF EXISTS {_RLS_TEST_ROLE}"))
+        except Exception:  # noqa: BLE001
+            pass  # Best-effort cleanup; not failing the test for this.
+
+    # ------------------------------------------------------------------
+    # Assertions: only ws_a's rows must be visible under the restricted role
+    # ------------------------------------------------------------------
+    assert rls_deals_count == 1, (
+        f"Expected exactly 1 deal for ws_a under non-superuser RLS, "
+        f"got {rls_deals_count}. "
+        f"If count > 1, FORCE ROW LEVEL SECURITY on deals is not blocking ws_b's rows "
+        f"from the non-superuser role — check migration 020 and the deals RLS policy."
+    )
+    assert rls_leads_count == 1, (
+        f"Expected exactly 1 lead for ws_a under non-superuser RLS, "
+        f"got {rls_leads_count}. "
+        f"If count > 1, FORCE ROW LEVEL SECURITY on leads is not blocking ws_b's rows "
+        f"from the non-superuser role — check migration 020 and the leads RLS policy."
+    )

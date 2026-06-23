@@ -1669,3 +1669,185 @@ class TestDealAnalytics:
         assert prior == 2
 
         assert current - prior == 1
+
+    # ------------------------------------------------------------------
+    # revenue_series
+    # ------------------------------------------------------------------
+
+    @pytest.mark.asyncio
+    async def test_revenue_series_empty_win_stage_ids_returns_zero_filled(
+        self, mock_session: AsyncMock
+    ) -> None:
+        """Empty win_stage_ids must return zero-filled buckets without hitting the DB."""
+        svc = self._svc(mock_session)
+
+        period_start = datetime.datetime(2026, 6, 17, 0, 0, 0, tzinfo=datetime.UTC)
+        period_end = datetime.datetime(2026, 6, 24, 0, 0, 0, tzinfo=datetime.UTC)
+
+        points = await svc.revenue_series(
+            period_start,
+            period_end,
+            frozenset(),
+            granularity="daily",
+            tz_name="UTC",
+        )
+        # 7-day range → 7 daily buckets, all zero
+        assert len(points) == 7
+        assert all(p.amount_cents == 0 for p in points)
+        mock_session.execute.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_revenue_series_daily_bucket_count(self, mock_session: AsyncMock) -> None:
+        """A 7-day range in daily mode yields exactly 7 buckets."""
+        svc = self._svc(mock_session)
+        win_id = uuid.uuid7()
+
+        # Mock the execute to return an empty rows result (no WON deals)
+        rows_mock = MagicMock()
+        rows_mock.all = MagicMock(return_value=[])
+        mock_session.execute = AsyncMock(return_value=rows_mock)
+
+        period_start = datetime.datetime(2026, 6, 17, 0, 0, 0, tzinfo=datetime.UTC)
+        period_end = datetime.datetime(2026, 6, 24, 0, 0, 0, tzinfo=datetime.UTC)
+
+        points = await svc.revenue_series(
+            period_start,
+            period_end,
+            frozenset({win_id}),
+            granularity="daily",
+            tz_name="UTC",
+        )
+        assert len(points) == 7
+        # All zero (no deals in DB result)
+        assert all(p.amount_cents == 0 for p in points)
+        # Buckets are ascending date strings
+        assert points[0].bucket_start == "2026-06-17"
+        assert points[-1].bucket_start == "2026-06-23"
+
+    @pytest.mark.asyncio
+    async def test_revenue_series_monthly_bucket_count(self, mock_session: AsyncMock) -> None:
+        """A 3-month range in monthly mode yields exactly 3 buckets (Jan, Feb, Mar)."""
+        svc = self._svc(mock_session)
+        win_id = uuid.uuid7()
+
+        rows_mock = MagicMock()
+        rows_mock.all = MagicMock(return_value=[])
+        mock_session.execute = AsyncMock(return_value=rows_mock)
+
+        period_start = datetime.datetime(2026, 1, 1, 0, 0, 0, tzinfo=datetime.UTC)
+        period_end = datetime.datetime(2026, 4, 1, 0, 0, 0, tzinfo=datetime.UTC)
+
+        points = await svc.revenue_series(
+            period_start,
+            period_end,
+            frozenset({win_id}),
+            granularity="monthly",
+            tz_name="UTC",
+        )
+        assert len(points) == 3
+        assert points[0].bucket_start == "2026-01-01"
+        assert points[1].bucket_start == "2026-02-01"
+        assert points[2].bucket_start == "2026-03-01"
+
+    @pytest.mark.asyncio
+    async def test_revenue_series_only_won_deals_counted(self, mock_session: AsyncMock) -> None:
+        """Only deals in win_stage_ids contribute to revenue series.
+
+        The repository query filters by stage_id IN (win_ids).  Here we mock
+        the DB returning a single row for one day to verify it's picked up and
+        merged into the zero scaffold correctly.
+        """
+        svc = self._svc(mock_session)
+        win_id = uuid.uuid7()
+
+        # Simulate one won deal on 2026-06-19 worth 5000 cents
+        row = MagicMock()
+        row.bucket = "2026-06-19"
+        row.total_cents = 5000
+
+        rows_mock = MagicMock()
+        rows_mock.all = MagicMock(return_value=[row])
+        mock_session.execute = AsyncMock(return_value=rows_mock)
+
+        period_start = datetime.datetime(2026, 6, 17, 0, 0, 0, tzinfo=datetime.UTC)
+        period_end = datetime.datetime(2026, 6, 24, 0, 0, 0, tzinfo=datetime.UTC)
+
+        points = await svc.revenue_series(
+            period_start,
+            period_end,
+            frozenset({win_id}),
+            granularity="daily",
+            tz_name="UTC",
+        )
+        # Find the bucket for 2026-06-19
+        by_date = {p.bucket_start: p.amount_cents for p in points}
+        assert by_date["2026-06-19"] == 5000
+        # All other days are zero
+        for date_str, cents in by_date.items():
+            if date_str != "2026-06-19":
+                assert cents == 0
+
+    @pytest.mark.asyncio
+    async def test_revenue_series_dst_boundary_bucket_alignment(
+        self, mock_session: AsyncMock
+    ) -> None:
+        """DST transition does not cause extra or missing daily buckets.
+
+        America/New_York springs forward on 2027-03-14 (02:00 → 03:00).
+        A 7-day range that straddles this transition should still yield exactly
+        7 daily buckets — the DST change shifts UTC offsets but the LOCAL
+        calendar days are unaffected.
+        """
+        svc = self._svc(mock_session)
+        win_id = uuid.uuid7()
+
+        rows_mock = MagicMock()
+        rows_mock.all = MagicMock(return_value=[])
+        mock_session.execute = AsyncMock(return_value=rows_mock)
+
+        # 7-day window: 2027-03-11 05:00 UTC → 2027-03-18 04:00 UTC
+        # (local dates 2027-03-11 through 2027-03-17 in America/New_York)
+        period_start = datetime.datetime(2027, 3, 11, 5, 0, 0, tzinfo=datetime.UTC)
+        period_end = datetime.datetime(2027, 3, 18, 4, 0, 0, tzinfo=datetime.UTC)
+
+        points = await svc.revenue_series(
+            period_start,
+            period_end,
+            frozenset({win_id}),
+            granularity="daily",
+            tz_name="America/New_York",
+        )
+        # Should yield exactly 7 local-date buckets (no gaps or extra due to DST).
+        assert len(points) == 7
+        assert points[0].bucket_start == "2027-03-11"
+        assert points[-1].bucket_start == "2027-03-17"
+
+    @pytest.mark.asyncio
+    async def test_revenue_series_respects_workspace_rls_via_session(
+        self, mock_session: AsyncMock
+    ) -> None:
+        """revenue_series delegates to the repo which uses the session (RLS applies).
+
+        The session is the same RLS-scoped session passed to DealService.
+        We verify the session is used (execute is called) rather than a
+        different session, which would bypass RLS.
+        """
+        svc = self._svc(mock_session)
+        win_id = uuid.uuid7()
+
+        rows_mock = MagicMock()
+        rows_mock.all = MagicMock(return_value=[])
+        mock_session.execute = AsyncMock(return_value=rows_mock)
+
+        period_start = datetime.datetime(2026, 6, 1, 0, 0, 0, tzinfo=datetime.UTC)
+        period_end = datetime.datetime(2026, 6, 8, 0, 0, 0, tzinfo=datetime.UTC)
+
+        await svc.revenue_series(
+            period_start,
+            period_end,
+            frozenset({win_id}),
+            granularity="daily",
+            tz_name="UTC",
+        )
+        # The repository must have used the injected session
+        mock_session.execute.assert_awaited_once()

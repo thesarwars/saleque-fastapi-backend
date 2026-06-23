@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import AppError
 from app.modules.deal.models import Deal
-from app.modules.deal.repository import DealRepository, StageCount
+from app.modules.deal.repository import DealRepository, RevenuePoint, StageCount
 from app.modules.deal.schemas import (
     VALID_PRIORITIES,
     BoardOut,
@@ -566,3 +566,39 @@ class DealService:
         Returns 0 when lead_ids is empty.
         """
         return await self._repo.converted_lead_count(lead_ids)
+
+    async def revenue_series(
+        self,
+        period_start: datetime.datetime,
+        period_end: datetime.datetime,
+        win_stage_ids: frozenset[uuid.UUID],
+        *,
+        granularity: str,
+        tz_name: str,
+    ) -> list[RevenuePoint]:
+        """Revenue time-series: SUM(amount_cents) of WON deals per time bucket.
+
+        Delegates to the repository which issues a single date_trunc aggregate
+        on the deals table.  Zero-filled buckets are generated for the full
+        range so the chart has a continuous series.
+
+        Parameters
+        ----------
+        period_start, period_end:
+            Half-open UTC interval [start, end) — same convention as
+            revenue_summary / won_count.
+        win_stage_ids:
+            Set of pipeline_stage ids where win=True for the workspace.
+        granularity:
+            ``"daily"`` for ranges ≤ 90 days; ``"monthly"`` for longer ranges.
+        tz_name:
+            IANA timezone name of the workspace (e.g. "America/New_York").
+            Used to anchor daily/monthly bucket boundaries so DST is handled.
+        """
+        return await self._repo.revenue_series(
+            period_start,
+            period_end,
+            win_stage_ids,
+            granularity=granularity,
+            tz_name=tz_name,
+        )
