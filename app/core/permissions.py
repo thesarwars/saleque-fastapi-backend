@@ -82,6 +82,8 @@ PERMISSIONS: frozenset[str] = frozenset(
         # API keys
         "manage:api_key:own",
         "read:api_key:own",
+        # Search
+        "read:search:workspace",
         # Notifications
         "read:notification:own",
         "manage:notification:own",
@@ -120,6 +122,7 @@ ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
             "manage:campaign:workspace",
             "manage:ai:workspace",
             "manage:report:workspace",
+            "read:search:workspace",
             "read:lead:workspace",
             "create:lead",
             "update:lead:workspace",
@@ -161,6 +164,7 @@ ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
             "read:tag:workspace",
             "create:tag:workspace",
             "delete:tag:workspace",
+            "read:search:workspace",
             "read:lead:workspace",
             "create:lead",
             "update:lead:workspace",
@@ -194,6 +198,7 @@ ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
             "read:workspace:org",
             "read:tag:workspace",
             "create:tag:workspace",
+            "read:search:workspace",
             "read:lead:workspace",
             "create:lead",
             "update:lead:own",
@@ -225,6 +230,7 @@ ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
         {
             "read:workspace:org",
             "read:tag:workspace",
+            "read:search:workspace",
             "read:lead:workspace",
             "read:account:workspace",
             "read:deal:workspace",

@@ -21,7 +21,7 @@ async def _purge() -> dict:
     from sqlalchemy.ext.asyncio import AsyncSession
 
     from app.db.rls import set_rls_bypass
-    from app.db.session import async_session_factory
+    from app.db.session import worker_session_factory as async_session_factory
     from app.modules.attachment.service import AttachmentService
 
     token = set_rls_bypass(True)

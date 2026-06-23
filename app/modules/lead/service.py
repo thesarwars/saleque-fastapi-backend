@@ -306,13 +306,13 @@ class LeadService:
                     deal_potential_cents=deal_potential_cents,
                     notes=row.get("notes") or None,
                 )
-                await self.create(
+                created = await self.create(
                     payload,
                     organization_id=organization_id,
                     workspace_id=workspace_id,
                     owner_user_id=owner_user_id,
                 )
-                results.append(LeadImportRowResult(row=row_num, full_name=full_name, ok=True))
+                results.append(LeadImportRowResult(row=row_num, full_name=full_name, ok=True, id=created.id))
             except Exception as exc:
                 results.append(LeadImportRowResult(row=row_num, full_name=full_name, ok=False, error=str(exc)))
 

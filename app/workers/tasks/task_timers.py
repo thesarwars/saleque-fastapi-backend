@@ -32,7 +32,7 @@ async def _run_watchdog() -> dict:
 
     from app.core.config import get_settings
     from app.db.rls import reset_rls_context, set_rls_bypass
-    from app.db.session import async_session_factory
+    from app.db.session import worker_session_factory as async_session_factory
     from app.modules.task.models import TaskTimeEntry
     from app.modules.task.repository import TaskTimeEntryRepository
 

@@ -1189,3 +1189,112 @@ async def test_list_deals_tenancy_workspace_b_sees_empty() -> None:
     # Service must have been called with workspace B's ID
     call_kwargs = instance.list.call_args.kwargs
     assert call_kwargs["workspace_id"] == ws_b_id
+
+
+# ---------------------------------------------------------------------------
+# Search index enqueue — post-commit wiring (T4 STORY-053)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_create_deal_enqueues_search_upsert() -> None:
+    """create_deal calls enqueue_search_index('deal', deal.id, ws, 'upsert') after commit."""
+    app = _deal_app()
+    deal_id = uuid.uuid7()
+    deal_out = _make_deal_out(id=deal_id)
+
+    with patch("app.modules.deal.api.internal.DealService") as MockSvc, patch(
+        "app.modules.deal.api.internal.CustomFieldService"
+    ) as MockCF, patch(
+        "app.modules.deal.api.internal.enqueue_search_index"
+    ) as mock_enqueue:
+        instance = AsyncMock()
+        # MagicMock treats 'name' as a special constructor arg; set it after construction.
+        mock_model = MagicMock(spec=object)
+        mock_model.id = deal_id
+        mock_model.name = "Search Deal"
+        instance.create.return_value = mock_model
+        # model_validate must succeed: return the pre-built DealOut
+        with patch("app.modules.deal.api.internal.DealOut") as MockDO:
+            MockDO.model_validate.return_value = deal_out
+            MockSvc.return_value = instance
+            MockCF.return_value = AsyncMock()
+
+            transport = ASGITransport(app=app)
+            async with AsyncClient(transport=transport, base_url="http://test") as client:
+                response = await client.post(
+                    "/api/internal/deals",
+                    json={
+                        "pipeline_id": str(_PIPELINE_ID),
+                        "stage_id": str(_STAGE_ID),
+                        "name": "Search Deal",
+                    },
+                )
+
+    assert response.status_code == 201
+    mock_enqueue.assert_called_once_with("deal", deal_id, _WS_ID, "upsert")
+
+
+@pytest.mark.asyncio
+async def test_delete_deal_enqueues_search_delete() -> None:
+    """delete_deal calls enqueue_search_index('deal', deal_id, ws, 'delete') after commit."""
+    app = _deal_app()
+
+    with patch("app.modules.deal.api.internal.DealService") as MockSvc, patch(
+        "app.modules.deal.api.internal.enqueue_search_index"
+    ) as mock_enqueue:
+        instance = AsyncMock()
+        instance.delete.return_value = None
+        MockSvc.return_value = instance
+
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.delete(f"/api/internal/deals/{_DEAL_ID}")
+
+    assert response.status_code == 204
+    mock_enqueue.assert_called_once_with("deal", _DEAL_ID, _WS_ID, "delete")
+
+
+@pytest.mark.asyncio
+async def test_win_deal_enqueues_search_upsert() -> None:
+    """win_deal calls enqueue_search_index('deal', deal_id, ws, 'upsert') after commit."""
+    app = _deal_app()
+    deal_out = _make_deal_out()
+
+    with patch("app.modules.deal.api.internal.DealService") as MockSvc, patch(
+        "app.modules.deal.api.internal.enqueue_search_index"
+    ) as mock_enqueue:
+        instance = AsyncMock()
+        instance.win.return_value = deal_out
+        MockSvc.return_value = instance
+
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.post(
+                f"/api/internal/deals/{_DEAL_ID}/win",
+                json={},
+            )
+
+    assert response.status_code == 200
+    mock_enqueue.assert_called_once_with("deal", _DEAL_ID, _WS_ID, "upsert")
+
+
+@pytest.mark.asyncio
+async def test_lose_deal_enqueues_search_upsert() -> None:
+    """lose_deal calls enqueue_search_index('deal', deal_id, ws, 'upsert') after commit."""
+    app = _deal_app()
+    deal_out = _make_deal_out()
+
+    with patch("app.modules.deal.api.internal.DealService") as MockSvc, patch(
+        "app.modules.deal.api.internal.enqueue_search_index"
+    ) as mock_enqueue:
+        instance = AsyncMock()
+        instance.lose.return_value = deal_out
+        MockSvc.return_value = instance
+
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.post(
+                f"/api/internal/deals/{_DEAL_ID}/lose",
+                json={"close_reason": "Budget cut"},
+            )
+
+    assert response.status_code == 200
+    mock_enqueue.assert_called_once_with("deal", _DEAL_ID, _WS_ID, "upsert")

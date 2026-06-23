@@ -24,6 +24,7 @@ from app.modules.activity.schemas import (
 )
 from app.modules.activity.service import ActivityService
 from app.modules.auth.models import User
+from app.modules.search.service import enqueue_search_index
 
 logger = logging.getLogger(__name__)
 
@@ -99,6 +100,7 @@ async def create_activity(
         actor_user_id=user.id,
     )
     await session.commit()
+    enqueue_search_index("activity", activity.id, uuid.UUID(claims.workspace_id), "upsert")
     # Resolve the actor (name/email) so the timeline shows a real name.
     return await svc.serialize_one(activity)
 
@@ -120,6 +122,7 @@ async def edit_activity(
         activity_id, payload.body, workspace_id=uuid.UUID(claims.workspace_id)
     )
     await session.commit()
+    enqueue_search_index("activity", activity_id, uuid.UUID(claims.workspace_id), "upsert")
     return await svc.serialize_one(activity)
 
 
@@ -137,6 +140,7 @@ async def delete_activity(
     svc = ActivityService(session)
     await svc.delete_activity(activity_id, workspace_id=uuid.UUID(claims.workspace_id))
     await session.commit()
+    enqueue_search_index("activity", activity_id, uuid.UUID(claims.workspace_id), "delete")
 
 
 @router.post("/inbound/email", status_code=status.HTTP_200_OK)
@@ -233,5 +237,6 @@ async def inbound_email(
 
     if result.get("status") == "ok":
         await session.commit()
+        enqueue_search_index("activity", uuid.UUID(result["id"]), workspace_id, "upsert")
 
     return result

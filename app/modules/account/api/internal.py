@@ -20,8 +20,9 @@ from app.modules.account.schemas import (
 )
 from app.modules.account.service import AccountService
 from app.modules.audit_log.service import AuditLogService
-from app.modules.custom_field.service import CustomFieldService
 from app.modules.auth.models import User
+from app.modules.custom_field.service import CustomFieldService
+from app.modules.search.service import enqueue_search_index, enqueue_search_index_bulk
 
 router = APIRouter(prefix="/accounts", tags=["accounts"])
 
@@ -101,6 +102,7 @@ async def create_account(
     )
     await _audit(session, claims, user, "account.created", account.id, {"name": account.name})
     await session.commit()
+    enqueue_search_index("account", account.id, uuid.UUID(claims.workspace_id), "upsert")
     return AccountOut.model_validate(account)
 
 
@@ -120,6 +122,7 @@ async def bulk_accounts(
         result = await svc.bulk_delete(payload.ids, workspace_id=ws)
         await _audit(session, claims, user, "account.bulk_deleted", "bulk", {"count": result.succeeded})
         await session.commit()
+        enqueue_search_index_bulk(payload.ids, "account", ws, "delete")
         return JSONResponse(result.model_dump(mode="json"))
 
     if payload.action == "assign_owner":
@@ -130,6 +133,7 @@ async def bulk_accounts(
         result = await svc.bulk_assign_owner(payload.ids, payload.owner_user_id, workspace_id=ws)
         await _audit(session, claims, user, "account.bulk_assigned", "bulk", {"count": result.succeeded, "owner_user_id": str(payload.owner_user_id)})
         await session.commit()
+        enqueue_search_index_bulk(payload.ids, "account", ws, "upsert")
         return JSONResponse(result.model_dump(mode="json"))
 
     if payload.action == "tag":
@@ -140,6 +144,7 @@ async def bulk_accounts(
         result = await svc.bulk_tag(payload.ids, payload.tag_name, workspace_id=ws)
         await _audit(session, claims, user, "account.bulk_tagged", "bulk", {"count": result.succeeded, "tag": payload.tag_name})
         await session.commit()
+        enqueue_search_index_bulk(payload.ids, "account", ws, "upsert")
         return JSONResponse(result.model_dump(mode="json"))
 
     # action == "export"
@@ -189,6 +194,7 @@ async def update_account(
     )
     await session.refresh(account)
     await session.commit()
+    enqueue_search_index("account", account_id, uuid.UUID(claims.workspace_id), "upsert")
     return AccountOut.model_validate(account)
 
 
@@ -207,6 +213,7 @@ async def delete_account(
     await svc.delete(account_id, workspace_id=uuid.UUID(claims.workspace_id))
     await _audit(session, claims, user, "account.deleted", account_id)
     await session.commit()
+    enqueue_search_index("account", account_id, uuid.UUID(claims.workspace_id), "delete")
 
 
 @router.get(

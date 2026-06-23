@@ -679,3 +679,59 @@ async def test_create_activity_unmatched_kind_returns_201() -> None:
 
     assert response.status_code == 201
     assert response.json()["parent_kind"] == "unmatched"
+
+
+# ---------------------------------------------------------------------------
+# Search index enqueue — post-commit wiring (T4 STORY-053)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_create_activity_enqueues_search_upsert() -> None:
+    """create_activity calls enqueue_search_index('activity', activity.id, ws, 'upsert')."""
+    app = _activity_app()
+    activity_id = uuid.uuid7()
+    activity_out = _make_activity_out(id=activity_id)
+
+    with patch("app.modules.activity.api.internal.ActivityService") as MockSvc, patch(
+        "app.modules.activity.api.internal.enqueue_search_index"
+    ) as mock_enqueue:
+        instance = AsyncMock()
+        mock_model = MagicMock()
+        mock_model.id = activity_id
+        instance.create_activity.return_value = mock_model
+        instance.serialize_one.return_value = activity_out
+        MockSvc.return_value = instance
+
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.post(
+                "/api/internal/activities",
+                json={
+                    "parent_kind": "lead",
+                    "parent_id": str(_LEAD_ID),
+                    "kind": "note",
+                    "body": "A valid note",
+                },
+            )
+
+    assert response.status_code == 201
+    mock_enqueue.assert_called_once_with("activity", activity_id, _WS_ID, "upsert")
+
+
+@pytest.mark.asyncio
+async def test_delete_activity_enqueues_search_delete() -> None:
+    """delete_activity calls enqueue_search_index('activity', activity_id, ws, 'delete')."""
+    app = _activity_app()
+
+    with patch("app.modules.activity.api.internal.ActivityService") as MockSvc, patch(
+        "app.modules.activity.api.internal.enqueue_search_index"
+    ) as mock_enqueue:
+        instance = AsyncMock()
+        instance.delete_activity.return_value = None
+        MockSvc.return_value = instance
+
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.delete(f"/api/internal/activities/{_ACTIVITY_ID}")
+
+    assert response.status_code == 204
+    mock_enqueue.assert_called_once_with("activity", _ACTIVITY_ID, _WS_ID, "delete")
