@@ -660,7 +660,7 @@ async def test_analytics_export_rls_isolation() -> None:
 #
 # With FORCE ROW LEVEL SECURITY (migration 020) in place:
 # - The non-superuser role is subject to RLS policies on deals and leads.
-# - Workspace A's RLS GUC (app.current_workspace_id = ws_a) must restrict
+# - Workspace A's RLS GUC (app.workspace_id = ws_a) must restrict
 #   SELECTs on deals/leads to only rows where workspace_id = ws_a.
 # - Workspace B's deals/leads must NOT appear even though the non-superuser
 #   role has table-level SELECT.
@@ -763,9 +763,12 @@ async def test_db_level_rls_isolation_non_superuser() -> None:
     try:
         async with _new_session() as session, session.begin():
             # Set the workspace A RLS GUC so the RLS policy allows ws_a rows.
+            # The policy reads current_setting('app.workspace_id', ...) (see
+            # app/db/rls.py RLS_WORKSPACE_KEY and the deals/leads policies), so
+            # this MUST be 'app.workspace_id' — not 'app.current_workspace_id'.
             await session.execute(
                 text(
-                    "SELECT set_config('app.current_workspace_id', :ws_id, true)"
+                    "SELECT set_config('app.workspace_id', :ws_id, true)"
                 ).bindparams(ws_id=str(ws_a))
             )
             # Switch to non-superuser role within this transaction.
