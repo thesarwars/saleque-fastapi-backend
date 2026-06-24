@@ -699,6 +699,130 @@ class ActivityService:
 
         return {"status": "ok", "id": str(activity.id), "parent_kind": parent_kind}
 
+    # ------------------------------------------------------------------
+    # Trash lifecycle (EPIC-16 / STORY-061)
+    # ------------------------------------------------------------------
+
+    async def list_trash(
+        self,
+        workspace_id: uuid.UUID,
+        *,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> tuple[list[Activity], int]:
+        """Return (items, total) of soft-deleted activities for this workspace.
+
+        Each item has enough fields to build a TrashItem:
+        kind="activity", id, label (subject or kind), deleted_at, workspace_id.
+        """
+        return await self._repo.list_soft_deleted(
+            workspace_id=workspace_id, limit=limit, offset=offset
+        )
+
+    async def restore(
+        self,
+        activity_id: uuid.UUID,
+        *,
+        workspace_id: uuid.UUID,
+        organization_id: uuid.UUID,
+        actor_user_id: uuid.UUID | None = None,
+    ) -> Activity:
+        """Restore (un-delete) a soft-deleted activity.
+
+        Activity is a leaf — no children to cascade-restore.
+        Records an audit row in the same transaction.
+        """
+        activity = await self._repo.get_soft_deleted(activity_id, workspace_id=workspace_id)
+        if activity is None:
+            from app.core.exceptions import AppError
+            raise AppError("E_NOT_FOUND", "Soft-deleted activity not found", status_code=404)
+
+        activity = await self._repo.restore_row(activity)
+
+        from app.modules.audit_log.service import AuditLogService
+        audit = AuditLogService(self._session)
+        await audit.record(
+            action="activity.restored",
+            organization_id=organization_id,
+            user_id=actor_user_id,
+            resource_type="activity",
+            resource_id=str(activity_id),
+        )
+        return activity
+
+    async def hard_delete(
+        self,
+        activity_id: uuid.UUID,
+        *,
+        workspace_id: uuid.UUID,
+        organization_id: uuid.UUID,
+        actor_user_id: uuid.UUID | None = None,
+    ) -> None:
+        """Permanently delete a soft-deleted activity.
+
+        Activity is a leaf — no children to cascade-delete.
+        Attachment links are left for the orphan-purge worker.
+        Records an audit row in the same transaction.
+        """
+        activity = await self._repo.get_soft_deleted(activity_id, workspace_id=workspace_id)
+        if activity is None:
+            from app.core.exceptions import AppError
+            raise AppError("E_NOT_FOUND", "Soft-deleted activity not found", status_code=404)
+
+        await self._repo.hard_delete_row(activity)
+
+        from app.modules.audit_log.service import AuditLogService
+        audit = AuditLogService(self._session)
+        await audit.record(
+            action="activity.purged",
+            organization_id=organization_id,
+            user_id=actor_user_id,
+            resource_type="activity",
+            resource_id=str(activity_id),
+        )
+
+    async def restore_cascade_for_parent(
+        self,
+        *,
+        workspace_id: uuid.UUID,
+        parent_kind: str,
+        parent_id: uuid.UUID,
+    ) -> None:
+        """Restore all soft-deleted activities whose parent is (parent_kind, parent_id).
+
+        Called by parent services (lead/account/deal/task) during their cascade-restore.
+        No audit rows are written here — the parent service's restore() already audits
+        the parent action; individual activity restores at cascade level are low-signal.
+        """
+        activities = await self._repo.list_soft_deleted_for_parent(
+            workspace_id=workspace_id,
+            parent_kind=parent_kind,
+            parent_id=parent_id,
+        )
+        for activity in activities:
+            await self._repo.restore_row(activity)
+
+    async def hard_delete_cascade_for_parent(
+        self,
+        *,
+        workspace_id: uuid.UUID,
+        parent_kind: str,
+        parent_id: uuid.UUID,
+    ) -> None:
+        """Hard-delete all soft-deleted activities whose parent is (parent_kind, parent_id).
+
+        Called by parent services during their cascade hard-delete.
+        attachment_links rows for these activities become orphans handled by
+        the existing orphan-purge worker — no cross-module SQL is issued here.
+        """
+        activities = await self._repo.list_soft_deleted_for_parent(
+            workspace_id=workspace_id,
+            parent_kind=parent_kind,
+            parent_id=parent_id,
+        )
+        for activity in activities:
+            await self._repo.hard_delete_row(activity)
+
     async def _update_last_activity(
         self,
         parent_kind: str,

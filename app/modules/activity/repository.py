@@ -195,3 +195,78 @@ class ActivityRepository:
     async def soft_delete(self, activity: Activity) -> None:
         activity.deleted_at = datetime.datetime.now(datetime.UTC)
         await self._session.flush()
+
+    # ------------------------------------------------------------------
+    # Trash lifecycle (EPIC-16 / STORY-061)
+    # ------------------------------------------------------------------
+
+    async def list_soft_deleted(
+        self,
+        *,
+        workspace_id: uuid.UUID,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> tuple[list[Activity], int]:
+        """Return (rows, total) for soft-deleted activities in this workspace."""
+        base = select(Activity).where(
+            Activity.workspace_id == workspace_id,
+            Activity.deleted_at.is_not(None),
+        )
+        count_stmt = select(func.count()).select_from(Activity).where(
+            Activity.workspace_id == workspace_id,
+            Activity.deleted_at.is_not(None),
+        )
+        total_result = await self._session.execute(count_stmt)
+        total = total_result.scalar_one()
+
+        stmt = (
+            base
+            .order_by(Activity.deleted_at.desc(), Activity.id.desc())
+            .limit(limit)
+            .offset(offset)
+        )
+        result = await self._session.execute(stmt)
+        rows = list(result.scalars().all())
+        return rows, total
+
+    async def list_soft_deleted_for_parent(
+        self,
+        *,
+        workspace_id: uuid.UUID,
+        parent_kind: str,
+        parent_id: uuid.UUID,
+    ) -> list[Activity]:
+        """Return all soft-deleted activities for a given parent (used by cascade restore/purge)."""
+        result = await self._session.execute(
+            select(Activity).where(
+                Activity.workspace_id == workspace_id,
+                Activity.parent_kind == parent_kind,
+                Activity.parent_id == parent_id,
+                Activity.deleted_at.is_not(None),
+            )
+        )
+        return list(result.scalars().all())
+
+    async def restore_row(self, activity: Activity) -> Activity:
+        """Clear deleted_at to un-delete this activity."""
+        activity.deleted_at = None
+        await self._session.flush()
+        return activity
+
+    async def hard_delete_row(self, activity: Activity) -> None:
+        """Permanently DELETE the activity row from the database."""
+        await self._session.delete(activity)
+        await self._session.flush()
+
+    async def get_soft_deleted(
+        self, activity_id: uuid.UUID, *, workspace_id: uuid.UUID
+    ) -> Activity | None:
+        """Fetch a soft-deleted activity by id (deleted_at IS NOT NULL)."""
+        result = await self._session.execute(
+            select(Activity).where(
+                Activity.id == activity_id,
+                Activity.workspace_id == workspace_id,
+                Activity.deleted_at.is_not(None),
+            )
+        )
+        return result.scalar_one_or_none()

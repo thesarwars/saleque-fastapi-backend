@@ -20,6 +20,7 @@ from app.modules.pipeline.api.internal import router as pipeline_router
 from app.modules.search.api.internal import router as search_router
 from app.modules.tag.api.internal import record_tag_router, tag_router
 from app.modules.task.api.internal import router as task_router
+from app.modules.trash.api.internal import router as trash_router
 from app.modules.workspace.api.internal import router as workspace_router
 
 router = APIRouter()
@@ -45,3 +46,4 @@ router.include_router(search_router)
 router.include_router(analytics_router)
 router.include_router(onboarding_router)
 router.include_router(get_started_router)
+router.include_router(trash_router)

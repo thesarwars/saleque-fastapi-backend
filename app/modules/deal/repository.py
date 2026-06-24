@@ -283,6 +283,67 @@ class DealRepository:
         await self._session.flush()
 
     # ------------------------------------------------------------------
+    # Trash lifecycle (EPIC-16 / STORY-061)
+    # ------------------------------------------------------------------
+
+    async def list_soft_deleted(
+        self,
+        *,
+        workspace_id: uuid.UUID,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> tuple[list[Deal], int]:
+        """Return (rows, total) for soft-deleted deals in this workspace."""
+        count_stmt = (
+            select(func.count())
+            .select_from(Deal)
+            .where(
+                Deal.workspace_id == workspace_id,
+                Deal.deleted_at.is_not(None),
+            )
+        )
+        total_result = await self._session.execute(count_stmt)
+        total = total_result.scalar_one()
+
+        stmt = (
+            select(Deal)
+            .where(
+                Deal.workspace_id == workspace_id,
+                Deal.deleted_at.is_not(None),
+            )
+            .order_by(Deal.deleted_at.desc(), Deal.id.desc())
+            .limit(limit)
+            .offset(offset)
+        )
+        result = await self._session.execute(stmt)
+        rows = list(result.scalars().all())
+        return rows, total
+
+    async def get_soft_deleted(
+        self, deal_id: uuid.UUID, *, workspace_id: uuid.UUID
+    ) -> Deal | None:
+        """Fetch a soft-deleted deal by id (deleted_at IS NOT NULL)."""
+        result = await self._session.execute(
+            select(Deal).where(
+                Deal.id == deal_id,
+                Deal.workspace_id == workspace_id,
+                Deal.deleted_at.is_not(None),
+            )
+        )
+        return result.scalar_one_or_none()
+
+    async def restore_row(self, deal: Deal) -> Deal:
+        """Clear deleted_at to un-delete this deal."""
+        deal.deleted_at = None
+        await self._session.flush()
+        return deal
+
+    async def hard_delete_row(self, deal: Deal) -> None:
+        """Permanently DELETE the deal row from the database."""
+        await self._session.delete(deal)
+        await self._session.flush()
+
+    # ------------------------------------------------------------------
     # Board query: deals for a pipeline, per-stage, limited to 50 + cursor
     # ------------------------------------------------------------------
 

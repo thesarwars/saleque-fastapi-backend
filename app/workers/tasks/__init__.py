@@ -5,3 +5,4 @@ from app.workers.tasks import email as email  # noqa: F401
 from app.workers.tasks import notifications as notifications  # noqa: F401
 from app.workers.tasks import search as search  # noqa: F401
 from app.workers.tasks import task_timers as task_timers  # noqa: F401
+from app.workers.tasks import trash_purge as trash_purge  # noqa: F401

@@ -145,6 +145,99 @@ class LeadService:
         """Contacts-count rollup for the account module (per-account lead counts)."""
         return await self._repo.count_by_account_ids(account_ids, workspace_id=workspace_id)
 
+    # ------------------------------------------------------------------
+    # Trash lifecycle (EPIC-16 / STORY-061)
+    # ------------------------------------------------------------------
+
+    async def list_trash(
+        self,
+        workspace_id: uuid.UUID,
+        *,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> tuple[list[Lead], int]:
+        """Return (items, total) of soft-deleted leads for this workspace.
+
+        Each row has enough fields to build a TrashItem:
+        kind="lead", id, label=full_name, deleted_at, workspace_id.
+        """
+        return await self._repo.list_soft_deleted(
+            workspace_id=workspace_id, limit=limit, offset=offset
+        )
+
+    async def restore(
+        self,
+        lead_id: uuid.UUID,
+        *,
+        workspace_id: uuid.UUID,
+        organization_id: uuid.UUID,
+        actor_user_id: uuid.UUID | None = None,
+    ) -> Lead:
+        """Restore (un-delete) a soft-deleted lead.
+
+        Restores ONLY the lead row (deleted_at cleared). Children that were
+        independently soft-deleted before the lead was deleted are intentionally
+        left in the trash — they were deleted by user action and must not be
+        silently resurrected by a parent restore.
+        Records an audit row in the same transaction.
+        """
+        lead = await self._repo.get_soft_deleted(lead_id, workspace_id=workspace_id)
+        if lead is None:
+            raise AppError("E_NOT_FOUND", "Soft-deleted lead not found", status_code=404)
+
+        lead = await self._repo.restore_row(lead)
+
+        from app.modules.audit_log.service import AuditLogService
+        audit = AuditLogService(self._session)
+        await audit.record(
+            action="lead.restored",
+            organization_id=organization_id,
+            user_id=actor_user_id,
+            resource_type="lead",
+            resource_id=str(lead_id),
+        )
+        return lead
+
+    async def hard_delete(
+        self,
+        lead_id: uuid.UUID,
+        *,
+        workspace_id: uuid.UUID,
+        organization_id: uuid.UUID,
+        actor_user_id: uuid.UUID | None = None,
+    ) -> None:
+        """Permanently delete a soft-deleted lead and cascade-delete its activities.
+
+        Order: delete child activities first (FK-safe), then delete the lead.
+        attachment_links rows for these activities become orphans handled by
+        the existing orphan-purge worker — no cross-module SQL is issued here.
+        Records an audit row in the same transaction.
+        """
+        lead = await self._repo.get_soft_deleted(lead_id, workspace_id=workspace_id)
+        if lead is None:
+            raise AppError("E_NOT_FOUND", "Soft-deleted lead not found", status_code=404)
+
+        # Cascade: hard-delete child activities first
+        from app.modules.activity.service import ActivityService
+        activity_svc = ActivityService(self._session)
+        await activity_svc.hard_delete_cascade_for_parent(
+            workspace_id=workspace_id,
+            parent_kind="lead",
+            parent_id=lead_id,
+        )
+
+        await self._repo.hard_delete_row(lead)
+
+        from app.modules.audit_log.service import AuditLogService
+        audit = AuditLogService(self._session)
+        await audit.record(
+            action="lead.purged",
+            organization_id=organization_id,
+            user_id=actor_user_id,
+            resource_type="lead",
+            resource_id=str(lead_id),
+        )
+
     async def bulk_delete(
         self,
         ids: list[uuid.UUID],

@@ -132,6 +132,70 @@ forbidden_modules = [
 allow_indirect_imports = "True"
 
 # ---------------------------------------------------------------------------
+# import-linter: enforce trash module boundary (EPIC-16, STORY-061)
+# ---------------------------------------------------------------------------
+# Run: uv run lint-imports
+#
+# The trash module is orchestration-only — it must:
+#   (a) NOT import any other module's models (only services and schemas).
+#   (b) NOT import any other module's repositories (orchestration goes through
+#       service layers; repos belong to their own modules).
+#
+# These contracts PASS today (the code is correct) and will FAIL the moment
+# someone violates the boundary.
+# ---------------------------------------------------------------------------
+
+[[tool.importlinter.contracts]]
+name = "trash must not directly import other modules' models"
+type = "forbidden"
+source_modules = ["app.modules.trash"]
+forbidden_modules = [
+    "app.modules.activity.models",
+    "app.modules.attachment.models",
+    "app.modules.auth.models",
+    "app.modules.contact.models",
+    "app.modules.deal.models",
+    "app.modules.lead.models",
+    "app.modules.notification.models",
+    "app.modules.pipeline.models",
+    "app.modules.tag.models",
+    "app.modules.task.models",
+    "app.modules.workspace.models",
+]
+# Only direct imports are forbidden — trash may call services that internally
+# use models (that is the correct layering).  A DIRECT import of a foreign model
+# inside trash/repository.py or trash/api/internal.py is the violation we
+# want to catch here.
+allow_indirect_imports = "True"
+
+[[tool.importlinter.contracts]]
+name = "trash repository/schemas/api must not directly import other modules' repositories"
+type = "forbidden"
+source_modules = [
+    "app.modules.trash.repository",
+    "app.modules.trash.schemas",
+    "app.modules.trash.api",
+]
+forbidden_modules = [
+    "app.modules.activity.repository",
+    "app.modules.attachment.repository",
+    "app.modules.auth.repository",
+    "app.modules.contact.repository",
+    "app.modules.deal.repository",
+    "app.modules.lead.repository",
+    "app.modules.notification.repository",
+    "app.modules.pipeline.repository",
+    "app.modules.tag.repository",
+    "app.modules.task.repository",
+    "app.modules.workspace.repository",
+]
+# Only direct imports are forbidden — trash orchestrates via service layers,
+# which are free to use their own repos internally.  A DIRECT repo import inside
+# trash/repository.py, trash/schemas.py, or trash/api/internal.py is the
+# boundary violation we detect here.
+allow_indirect_imports = "True"
+
+# ---------------------------------------------------------------------------
 # import-linter: enforce get_started module boundary (EPIC-16, STORY-060)
 # ---------------------------------------------------------------------------
 # Run: uv run lint-imports
