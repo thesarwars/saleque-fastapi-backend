@@ -97,7 +97,9 @@ def suggest_mappings(
     return suggestions
 
 
-def split_targets(mappings: list[dict[str, str]]) -> tuple[dict[str, str], dict[str, str], list[str]]:
+def split_targets(
+    mappings: list[dict[str, str]],
+) -> tuple[dict[str, str], dict[str, str], list[str]]:
     """Partition mappings into (builtin {column->field}, custom {column->cf_id}, tag columns).
 
     Unmapped (empty target) columns are ignored.

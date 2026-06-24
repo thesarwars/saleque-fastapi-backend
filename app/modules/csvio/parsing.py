@@ -35,7 +35,9 @@ def decode_csv_bytes(content: bytes) -> str:
         return content.decode("latin-1")
 
 
-def read_header_and_sample(content: bytes, *, sample_rows: int = 50) -> tuple[list[str], list[dict[str, str]]]:
+def read_header_and_sample(
+    content: bytes, *, sample_rows: int = 50
+) -> tuple[list[str], list[dict[str, str]]]:
     """Return (columns, sampleRows) reading at most ``sample_rows`` data rows.
 
     ``columns`` is the header in file order. ``sampleRows`` is a list of

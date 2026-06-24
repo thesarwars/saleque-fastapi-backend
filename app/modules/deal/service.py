@@ -142,7 +142,8 @@ class DealService:
             for s in p.stages:
                 if s.deleted_at is None:
                     stage_names[s.id] = s.name
-        cache = (id_names, stage_names, by_pname, default_pipeline or (pipelines[0] if pipelines else None))
+        fallback = default_pipeline or (pipelines[0] if pipelines else None)
+        cache = (id_names, stage_names, by_pname, fallback)
         self._pl_index_cache = cache
         return cache
 
@@ -208,7 +209,9 @@ class DealService:
         if not name:
             return ("error", None, "name is required")
 
-        _id_names, _stage_names, by_pname, default_pipeline = await self._pipeline_index(workspace_id)
+        _id_names, _stage_names, by_pname, default_pipeline = (
+            await self._pipeline_index(workspace_id)
+        )
 
         # Resolve pipeline: mapped name -> default id -> workspace default.
         pipeline_obj = None
