@@ -478,6 +478,111 @@ class DealService:
         return BoardOut(stages=board_stages)
 
     # ------------------------------------------------------------------
+    # Trash lifecycle (EPIC-16 / STORY-061)
+    # ------------------------------------------------------------------
+
+    async def list_trash(
+        self,
+        workspace_id: uuid.UUID,
+        *,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> tuple[list[Deal], int]:
+        """Return (items, total) of soft-deleted deals for this workspace.
+
+        Each row has enough fields to build a TrashItem:
+        kind="deal", id, label=name, deleted_at, workspace_id.
+        """
+        return await self._repo.list_soft_deleted(
+            workspace_id=workspace_id, limit=limit, offset=offset
+        )
+
+    async def restore(
+        self,
+        deal_id: uuid.UUID,
+        *,
+        workspace_id: uuid.UUID,
+        organization_id: uuid.UUID,
+        actor_user_id: uuid.UUID | None = None,
+    ) -> Deal:
+        """Restore (un-delete) a soft-deleted deal.
+
+        Restores ONLY the deal row (deleted_at cleared). Children that were
+        independently soft-deleted before the deal was deleted are intentionally
+        left in the trash — they were deleted by user action and must not be
+        silently resurrected by a parent restore.
+        Records an audit row in the same transaction.
+        """
+        deal = await self._repo.get_soft_deleted(deal_id, workspace_id=workspace_id)
+        if deal is None:
+            raise AppError("E_NOT_FOUND", "Soft-deleted deal not found", status_code=404)
+
+        deal = await self._repo.restore_row(deal)
+
+        from app.modules.audit_log.service import AuditLogService
+        audit = AuditLogService(self._session)
+        await audit.record(
+            action="deal.restored",
+            organization_id=organization_id,
+            user_id=actor_user_id,
+            resource_type="deal",
+            resource_id=str(deal_id),
+        )
+        return deal
+
+    async def hard_delete(
+        self,
+        deal_id: uuid.UUID,
+        *,
+        workspace_id: uuid.UUID,
+        organization_id: uuid.UUID,
+        actor_user_id: uuid.UUID | None = None,
+    ) -> None:
+        """Permanently delete a soft-deleted deal and cascade-delete its tasks + activities.
+
+        Order: delete children first (FK-safe), then the deal.
+        - Direct activities on the deal are deleted first via ActivityService.
+        - Tasks (and their child activities) are deleted next via TaskService.
+        - Then the deal row itself is permanently deleted.
+        attachment_links rows for these activities become orphans handled by
+        the existing orphan-purge worker — no cross-module SQL is issued here.
+        Records an audit row in the same transaction.
+        """
+        deal = await self._repo.get_soft_deleted(deal_id, workspace_id=workspace_id)
+        if deal is None:
+            raise AppError("E_NOT_FOUND", "Soft-deleted deal not found", status_code=404)
+
+        # Cascade: hard-delete activities directly on the deal
+        from app.modules.activity.service import ActivityService
+        activity_svc = ActivityService(self._session)
+        await activity_svc.hard_delete_cascade_for_parent(
+            workspace_id=workspace_id,
+            parent_kind="deal",
+            parent_id=deal_id,
+        )
+
+        # Cascade: hard-delete tasks (and their child activities) for this deal
+        from app.modules.task.service import TaskService
+        task_svc = TaskService(self._session)
+        await task_svc.hard_delete_cascade_for_parent(
+            workspace_id=workspace_id,
+            parent_kind="deal",
+            parent_id=deal_id,
+        )
+
+        await self._repo.hard_delete_row(deal)
+
+        from app.modules.audit_log.service import AuditLogService
+        audit = AuditLogService(self._session)
+        await audit.record(
+            action="deal.purged",
+            organization_id=organization_id,
+            user_id=actor_user_id,
+            resource_type="deal",
+            resource_id=str(deal_id),
+        )
+
+    # ------------------------------------------------------------------
     # Account rollup (called by account module — EPIC-05 integration)
     # ------------------------------------------------------------------
 
@@ -501,6 +606,19 @@ class DealService:
     # by the caller and passed in as frozen id sets — no cross-module
     # joins happen here.
     # ------------------------------------------------------------------
+
+    async def count_deals_not_in_stage_ids(
+        self,
+        exclude_stage_ids: frozenset[uuid.UUID],
+    ) -> int:
+        """Return the count of non-deleted workspace deals NOT in the excluded stages.
+
+        Used by GetStartedService (EPIC-16, STORY-060) to check whether any deal
+        has advanced past the first stage of the default pipeline.  The caller
+        resolves the first-stage id set via PipelineService and passes it here.
+        Session-level RLS is applied upstream.
+        """
+        return await self._repo.count_deals_not_in_stage_ids(exclude_stage_ids)
 
     async def revenue_summary(
         self,

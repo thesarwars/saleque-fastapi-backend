@@ -71,7 +71,7 @@ async def test_signup_success(auth_service: AuthService, mock_redis: AsyncMock) 
     org_id = uuid.uuid7()
     workspace_id = uuid.uuid7()
     auth_service.organizations.bootstrap_for_user = AsyncMock(
-        return_value=BootstrapResult(organization_id=org_id, workspace_id=workspace_id)
+        return_value=BootstrapResult(organization_id=org_id, workspace_id=workspace_id, membership_id=uuid.uuid7())
     )
     auth_service.audit.record = AsyncMock()
 

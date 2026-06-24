@@ -225,6 +225,67 @@ class AccountRepository:
         )
         return list(result.scalars().all())
 
+    # ------------------------------------------------------------------
+    # Trash lifecycle (EPIC-16 / STORY-061)
+    # ------------------------------------------------------------------
+
+    async def list_soft_deleted(
+        self,
+        *,
+        workspace_id: uuid.UUID,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> tuple[list[Account], int]:
+        """Return (rows, total) for soft-deleted accounts in this workspace."""
+        count_stmt = (
+            select(func.count())
+            .select_from(Account)
+            .where(
+                Account.workspace_id == workspace_id,
+                Account.deleted_at.is_not(None),
+            )
+        )
+        total_result = await self._session.execute(count_stmt)
+        total = total_result.scalar_one()
+
+        stmt = (
+            select(Account)
+            .where(
+                Account.workspace_id == workspace_id,
+                Account.deleted_at.is_not(None),
+            )
+            .order_by(Account.deleted_at.desc(), Account.id.desc())
+            .limit(limit)
+            .offset(offset)
+        )
+        result = await self._session.execute(stmt)
+        rows = list(result.scalars().all())
+        return rows, total
+
+    async def get_soft_deleted(
+        self, account_id: uuid.UUID, *, workspace_id: uuid.UUID
+    ) -> Account | None:
+        """Fetch a soft-deleted account by id (deleted_at IS NOT NULL)."""
+        result = await self._session.execute(
+            select(Account).where(
+                Account.id == account_id,
+                Account.workspace_id == workspace_id,
+                Account.deleted_at.is_not(None),
+            )
+        )
+        return result.scalar_one_or_none()
+
+    async def restore_row(self, account: Account) -> Account:
+        """Clear deleted_at to un-delete this account."""
+        account.deleted_at = None
+        await self._session.flush()
+        return account
+
+    async def hard_delete_row(self, account: Account) -> None:
+        """Permanently DELETE the account row from the database."""
+        await self._session.delete(account)
+        await self._session.flush()
+
     async def bulk_soft_delete(self, accounts: list[Account]) -> None:
         now = datetime.datetime.now(datetime.timezone.utc)
         for account in accounts:

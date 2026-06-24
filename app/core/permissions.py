@@ -76,6 +76,9 @@ PERMISSIONS: frozenset[str] = frozenset(
         "read:analytics:org",
         "read:audit_log:org",
         "manage:report:workspace",
+        # Trash (restore is member+, hard-delete is org-admin only)
+        "restore:trash:workspace",
+        "delete:trash:org",
         # Billing
         "manage:billing:org",
         "read:billing:org",
@@ -111,6 +114,8 @@ ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
             "read:role:org",
             "read:analytics:org",
             "read:audit_log:org",
+            "restore:trash:workspace",
+            "delete:trash:org",
             "read:billing:org",
             "manage:pipeline:org",
             "manage:pipeline:workspace",
@@ -155,6 +160,7 @@ ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
     "manager": frozenset(
         {
             "read:workspace:org",
+            "restore:trash:workspace",
             "manage:pipeline:workspace",
             "manage:campaign:workspace",
             "manage:ai:workspace",
@@ -196,6 +202,7 @@ ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
     "member": frozenset(
         {
             "read:workspace:org",
+            "restore:trash:workspace",
             "read:tag:workspace",
             "create:tag:workspace",
             "read:search:workspace",

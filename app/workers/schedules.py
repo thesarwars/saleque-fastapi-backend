@@ -23,4 +23,11 @@ celery_app.conf.beat_schedule = {
         "task": "search.reconcile",
         "schedule": crontab(hour=3, minute=0),  # 03:00 every day
     },
+    # Hard-delete records soft-deleted more than 30 days ago, daily at 04:15.
+    # Distinct minute from existing entries (:00, :30, 03:00).
+    # Runs under RLS bypass (enumeration) then per-(org, ws) RLS context (delete).
+    "trash-purge-daily": {
+        "task": "trash.purge",
+        "schedule": crontab(hour=4, minute=15),  # 04:15 every day
+    },
 }

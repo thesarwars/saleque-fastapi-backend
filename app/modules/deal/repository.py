@@ -283,6 +283,67 @@ class DealRepository:
         await self._session.flush()
 
     # ------------------------------------------------------------------
+    # Trash lifecycle (EPIC-16 / STORY-061)
+    # ------------------------------------------------------------------
+
+    async def list_soft_deleted(
+        self,
+        *,
+        workspace_id: uuid.UUID,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> tuple[list[Deal], int]:
+        """Return (rows, total) for soft-deleted deals in this workspace."""
+        count_stmt = (
+            select(func.count())
+            .select_from(Deal)
+            .where(
+                Deal.workspace_id == workspace_id,
+                Deal.deleted_at.is_not(None),
+            )
+        )
+        total_result = await self._session.execute(count_stmt)
+        total = total_result.scalar_one()
+
+        stmt = (
+            select(Deal)
+            .where(
+                Deal.workspace_id == workspace_id,
+                Deal.deleted_at.is_not(None),
+            )
+            .order_by(Deal.deleted_at.desc(), Deal.id.desc())
+            .limit(limit)
+            .offset(offset)
+        )
+        result = await self._session.execute(stmt)
+        rows = list(result.scalars().all())
+        return rows, total
+
+    async def get_soft_deleted(
+        self, deal_id: uuid.UUID, *, workspace_id: uuid.UUID
+    ) -> Deal | None:
+        """Fetch a soft-deleted deal by id (deleted_at IS NOT NULL)."""
+        result = await self._session.execute(
+            select(Deal).where(
+                Deal.id == deal_id,
+                Deal.workspace_id == workspace_id,
+                Deal.deleted_at.is_not(None),
+            )
+        )
+        return result.scalar_one_or_none()
+
+    async def restore_row(self, deal: Deal) -> Deal:
+        """Clear deleted_at to un-delete this deal."""
+        deal.deleted_at = None
+        await self._session.flush()
+        return deal
+
+    async def hard_delete_row(self, deal: Deal) -> None:
+        """Permanently DELETE the deal row from the database."""
+        await self._session.delete(deal)
+        await self._session.flush()
+
+    # ------------------------------------------------------------------
     # Board query: deals for a pipeline, per-stage, limited to 50 + cursor
     # ------------------------------------------------------------------
 
@@ -419,6 +480,35 @@ class DealRepository:
                 Deal.closed_at >= period_start,
                 Deal.closed_at < period_end,
                 Deal.deleted_at.is_(None),
+            )
+        )
+        result = await self._session.execute(stmt)
+        return int(result.scalar_one())
+
+    async def count_deals_not_in_stage_ids(
+        self,
+        exclude_stage_ids: frozenset[uuid.UUID],
+    ) -> int:
+        """COUNT of non-deleted deals NOT in the given stage id set.
+
+        Used by GetStartedService (EPIC-16, STORY-060) to check whether any deal
+        has advanced past the first pipeline stage.  The caller resolves the first-
+        stage id set (from PipelineService) and passes it here so this repository
+        method remains model-free with respect to the pipeline module.
+
+        Returns 0 when ``exclude_stage_ids`` is empty (no stages → nothing to
+        exclude → count would include all deals, which is not the intended
+        semantic, so we guard and return 0).
+        Workspace isolation is enforced by the session-level RLS policy.
+        """
+        if not exclude_stage_ids:
+            return 0
+        stmt = (
+            select(func.count())
+            .select_from(Deal)
+            .where(
+                Deal.deleted_at.is_(None),
+                Deal.stage_id.not_in(exclude_stage_ids),
             )
         )
         result = await self._session.execute(stmt)

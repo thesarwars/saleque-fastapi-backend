@@ -274,6 +274,88 @@ class TaskRepository:
         task.deleted_at = datetime.datetime.now(datetime.timezone.utc)
         await self._session.flush()
 
+    # ------------------------------------------------------------------
+    # Trash lifecycle (EPIC-16 / STORY-061)
+    # ------------------------------------------------------------------
+
+    async def list_soft_deleted(
+        self,
+        *,
+        workspace_id: uuid.UUID,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> tuple[list[Task], int]:
+        """Return (rows, total) for soft-deleted tasks in this workspace."""
+        count_stmt = (
+            select(func.count())
+            .select_from(Task)
+            .where(
+                Task.workspace_id == workspace_id,
+                Task.deleted_at.is_not(None),
+            )
+        )
+        total_result = await self._session.execute(count_stmt)
+        total = total_result.scalar_one()
+
+        stmt = (
+            select(Task)
+            .where(
+                Task.workspace_id == workspace_id,
+                Task.deleted_at.is_not(None),
+            )
+            .order_by(Task.deleted_at.desc(), Task.id.desc())
+            .limit(limit)
+            .offset(offset)
+        )
+        result = await self._session.execute(stmt)
+        rows = list(result.scalars().all())
+        return rows, total
+
+    async def list_soft_deleted_for_parent(
+        self,
+        *,
+        workspace_id: uuid.UUID,
+        parent_kind: str,
+        parent_id: uuid.UUID,
+    ) -> list[Task]:
+        """Return all soft-deleted tasks for a given parent (used by cascade restore/purge)."""
+        result = await self._session.execute(
+            select(Task).where(
+                Task.workspace_id == workspace_id,
+                Task.parent_kind == parent_kind,
+                Task.parent_id == parent_id,
+                Task.deleted_at.is_not(None),
+            )
+        )
+        return list(result.scalars().all())
+
+    async def get_soft_deleted(
+        self, task_id: uuid.UUID, *, workspace_id: uuid.UUID
+    ) -> Task | None:
+        """Fetch a soft-deleted task by id (deleted_at IS NOT NULL)."""
+        result = await self._session.execute(
+            select(Task).where(
+                Task.id == task_id,
+                Task.workspace_id == workspace_id,
+                Task.deleted_at.is_not(None),
+            )
+        )
+        return result.scalar_one_or_none()
+
+    async def restore_row(self, task: Task) -> Task:
+        """Clear deleted_at to un-delete this task."""
+        task.deleted_at = None
+        await self._session.flush()
+        return task
+
+    async def hard_delete_row(self, task: Task) -> None:
+        """Permanently DELETE the task row from the database.
+
+        TaskTimeEntry rows cascade-delete via FK ondelete="CASCADE".
+        """
+        await self._session.delete(task)
+        await self._session.flush()
+
     async def board_tasks_for_pipeline(
         self,
         *,
