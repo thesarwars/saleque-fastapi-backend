@@ -157,6 +157,36 @@ class AuthService:
     # Notification accessors (called by notification worker via service surface)
     # ------------------------------------------------------------------
 
+    async def complete_onboarding(
+        self,
+        user: "User",
+        *,
+        status: str,
+        skipped_steps: list[str] | None,
+        organization_id: uuid.UUID | None,
+        ip_address: str | None = None,
+    ) -> None:
+        """Set onboarding status/skipped_steps and record an audit row.
+
+        This is the single shared implementation used by both
+        POST /api/internal/me/onboarding  (auth module)
+        POST /api/internal/onboarding/complete  (onboarding module).
+
+        Callers are responsible for flushing/committing the session.
+        """
+        user.onboarding_status = status
+        user.onboarding_skipped_steps = skipped_steps or None
+        await self._session.flush()
+        await self.audit.record(
+            action=f"onboarding.{status}",
+            organization_id=organization_id,
+            user_id=user.id,
+            resource_type="user",
+            resource_id=str(user.id),
+            metadata={"skipped_steps": skipped_steps} if skipped_steps else None,
+            ip_address=ip_address,
+        )
+
     async def get_sms_opt_in(self, user_id: uuid.UUID) -> bool:
         """Return the sms_opt_in flag for a user (False if user not found)."""
         user = await self.users.get_by_id(user_id)

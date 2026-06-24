@@ -13,6 +13,7 @@ from app.modules.notification.api.internal import (
     preferences_router as notification_pref_router,
 )
 from app.modules.notification.api.internal import router as notification_router
+from app.modules.onboarding.api.internal import router as onboarding_router
 from app.modules.organization.api.internal import router as member_router
 from app.modules.pipeline.api.internal import router as pipeline_router
 from app.modules.search.api.internal import router as search_router
@@ -41,3 +42,4 @@ router.include_router(notification_router)
 router.include_router(notification_pref_router)
 router.include_router(search_router)
 router.include_router(analytics_router)
+router.include_router(onboarding_router)
