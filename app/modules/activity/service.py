@@ -216,6 +216,14 @@ class ActivityService:
         rows = await self._repo.recent(workspace_id=workspace_id, limit=limit)
         return await self._serialize_with_actors(rows)
 
+    async def count_inbound_emails(self, *, workspace_id: uuid.UUID) -> int:
+        """Return the count of non-deleted inbound email activities.
+
+        Used by GetStartedService (EPIC-16, STORY-060) for the connect-inbox
+        milestone. Delegates to the repository (workspace-scoped, RLS-enforced).
+        """
+        return await self._repo.count_inbound_emails(workspace_id=workspace_id)
+
     async def list_for_record(
         self,
         *,

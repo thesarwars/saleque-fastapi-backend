@@ -502,6 +502,19 @@ class DealService:
     # joins happen here.
     # ------------------------------------------------------------------
 
+    async def count_deals_not_in_stage_ids(
+        self,
+        exclude_stage_ids: frozenset[uuid.UUID],
+    ) -> int:
+        """Return the count of non-deleted workspace deals NOT in the excluded stages.
+
+        Used by GetStartedService (EPIC-16, STORY-060) to check whether any deal
+        has advanced past the first stage of the default pipeline.  The caller
+        resolves the first-stage id set via PipelineService and passes it here.
+        Session-level RLS is applied upstream.
+        """
+        return await self._repo.count_deals_not_in_stage_ids(exclude_stage_ids)
+
     async def revenue_summary(
         self,
         period_start: datetime.datetime,

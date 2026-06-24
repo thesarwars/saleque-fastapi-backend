@@ -208,6 +208,28 @@ class InviteService:
             workspace_id=workspace_id,
         )
 
+    async def count_pending(self, *, organization_id: uuid.UUID) -> int:
+        """Return the count of pending invites for the organization.
+
+        Used by GetStartedService (EPIC-16, STORY-060) to check whether the
+        teammate-invited milestone is complete.  A non-zero count means at least
+        one invite is pending (teammate invited but not yet accepted).
+        Note: accepted or revoked invites are not counted; caller should combine
+        with membership count if they need total invited-ever semantics.
+        """
+        return await self._repo.count_pending_for_org(organization_id)
+
+    async def count_sent(self, *, organization_id: uuid.UUID) -> int:
+        """Return the count of pending OR accepted invites for the organization.
+
+        Used by GetStartedService (EPIC-16, STORY-060) to determine whether
+        the teammate-invited milestone is complete.  Counts both pending and
+        accepted invites so that the milestone stays complete once a teammate
+        accepts and the invite status transitions from pending to accepted.
+        Revoked and expired invites are excluded.
+        """
+        return await self._repo.count_sent_for_org(organization_id)
+
     async def _resolve_default_workspace(self, organization_id: uuid.UUID) -> uuid.UUID:
         workspaces = await self._org_repo.list_workspaces_for_org(organization_id)
         if not workspaces:

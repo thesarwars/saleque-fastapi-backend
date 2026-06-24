@@ -310,6 +310,25 @@ class LeadRepository:
         result = await self._session.execute(stmt)
         return [(row.source_label, row.n) for row in result.all()]
 
+    async def count_all(self, *, workspace_id: uuid.UUID) -> int:
+        """COUNT of all non-deleted leads in the workspace.
+
+        Used by GetStartedService (EPIC-16, STORY-060) to check whether
+        the first-lead milestone is complete.  Workspace isolation is
+        enforced both by the explicit workspace_id filter and by the
+        session-level RLS policy applied upstream.
+        """
+        stmt = (
+            select(func.count())
+            .select_from(Lead)
+            .where(
+                Lead.workspace_id == workspace_id,
+                Lead.deleted_at.is_(None),
+            )
+        )
+        result = await self._session.execute(stmt)
+        return result.scalar_one()
+
     async def ids_in_period(
         self,
         period_start: datetime.datetime,

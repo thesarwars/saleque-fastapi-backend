@@ -424,6 +424,35 @@ class DealRepository:
         result = await self._session.execute(stmt)
         return int(result.scalar_one())
 
+    async def count_deals_not_in_stage_ids(
+        self,
+        exclude_stage_ids: frozenset[uuid.UUID],
+    ) -> int:
+        """COUNT of non-deleted deals NOT in the given stage id set.
+
+        Used by GetStartedService (EPIC-16, STORY-060) to check whether any deal
+        has advanced past the first pipeline stage.  The caller resolves the first-
+        stage id set (from PipelineService) and passes it here so this repository
+        method remains model-free with respect to the pipeline module.
+
+        Returns 0 when ``exclude_stage_ids`` is empty (no stages → nothing to
+        exclude → count would include all deals, which is not the intended
+        semantic, so we guard and return 0).
+        Workspace isolation is enforced by the session-level RLS policy.
+        """
+        if not exclude_stage_ids:
+            return 0
+        stmt = (
+            select(func.count())
+            .select_from(Deal)
+            .where(
+                Deal.deleted_at.is_(None),
+                Deal.stage_id.not_in(exclude_stage_ids),
+            )
+        )
+        result = await self._session.execute(stmt)
+        return int(result.scalar_one())
+
     async def deals_by_stage_counts(
         self,
     ) -> list[StageCount]:

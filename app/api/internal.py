@@ -7,6 +7,7 @@ from app.modules.attachment.api.internal import router as attachment_router
 from app.modules.auth.api.internal import router as auth_router
 from app.modules.custom_field.api.internal import cf_router, cf_value_router
 from app.modules.deal.api.internal import router as deal_router
+from app.modules.get_started.api.internal import router as get_started_router
 from app.modules.invite.api.internal import router as invite_router
 from app.modules.lead.api.internal import router as lead_router
 from app.modules.notification.api.internal import (
@@ -43,3 +44,4 @@ router.include_router(notification_pref_router)
 router.include_router(search_router)
 router.include_router(analytics_router)
 router.include_router(onboarding_router)
+router.include_router(get_started_router)

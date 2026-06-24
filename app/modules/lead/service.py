@@ -219,6 +219,15 @@ class LeadService:
     # Analytics aggregations (EPIC-14 / STORY-054)
     # ------------------------------------------------------------------
 
+    async def count_all(self, *, workspace_id: uuid.UUID) -> int:
+        """Return the total count of non-deleted leads in the workspace.
+
+        Used by GetStartedService (EPIC-16, STORY-060) to determine whether
+        the first-lead milestone is complete.  Delegates to the repository so
+        that session-level RLS is applied consistently.
+        """
+        return await self._repo.count_all(workspace_id=workspace_id)
+
     async def new_lead_count(
         self,
         period_start: datetime.datetime,

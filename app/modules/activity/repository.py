@@ -128,6 +128,25 @@ class ActivityRepository:
         )
         return result.scalar_one()
 
+    async def count_inbound_emails(self, *, workspace_id: uuid.UUID) -> int:
+        """Count non-deleted inbound email activities for the workspace.
+
+        Used by GetStartedService (EPIC-16, STORY-060) to determine whether the
+        connect-inbox milestone is complete: a workspace that has received at
+        least one inbound email has demonstrably connected its forwarding inbox.
+        Inbound emails are created with kind='email', direction='inbound'
+        (matched to a record or filed under the 'unmatched' inbox queue).
+        """
+        result = await self._session.execute(
+            select(func.count()).select_from(Activity).where(
+                Activity.workspace_id == workspace_id,
+                Activity.kind == "email",
+                Activity.direction == "inbound",
+                Activity.deleted_at.is_(None),
+            )
+        )
+        return result.scalar_one()
+
     async def get(
         self, activity_id: uuid.UUID, *, workspace_id: uuid.UUID
     ) -> Activity | None:
