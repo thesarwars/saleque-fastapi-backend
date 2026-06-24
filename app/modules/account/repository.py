@@ -286,6 +286,38 @@ class AccountRepository:
         await self._session.delete(account)
         await self._session.flush()
 
+    # ------------------------------------------------------------------
+    # CSV import/export (EPIC-18)
+    # ------------------------------------------------------------------
+
+    async def find_by_name(self, name: str, *, workspace_id: uuid.UUID) -> Account | None:
+        """Case-insensitive name lookup for CSV import dedupe (EPIC-18)."""
+        result = await self._session.execute(
+            select(Account)
+            .where(
+                func.lower(Account.name) == name.strip().lower(),
+                Account.workspace_id == workspace_id,
+                Account.deleted_at.is_(None),
+            )
+            .order_by(Account.created_at.asc())
+            .limit(1)
+        )
+        return result.scalar_one_or_none()
+
+    async def list_for_export(
+        self, *, workspace_id: uuid.UUID, after_id: uuid.UUID | None = None, batch: int = 500
+    ) -> list[Account]:
+        """Keyset page of non-deleted accounts ordered by id for streaming export."""
+        stmt = select(Account).where(
+            Account.workspace_id == workspace_id,
+            Account.deleted_at.is_(None),
+        )
+        if after_id is not None:
+            stmt = stmt.where(Account.id > after_id)
+        stmt = stmt.order_by(Account.id.asc()).limit(batch)
+        result = await self._session.execute(stmt)
+        return list(result.scalars().all())
+
     async def bulk_soft_delete(self, accounts: list[Account]) -> None:
         now = datetime.datetime.now(datetime.timezone.utc)
         for account in accounts:

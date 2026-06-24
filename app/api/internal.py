@@ -6,6 +6,8 @@ from app.modules.activity.api.internal import router as activity_router
 from app.modules.analytics.api.internal import router as analytics_router
 from app.modules.attachment.api.internal import router as attachment_router
 from app.modules.auth.api.internal import router as auth_router
+from app.modules.csvio.api.internal import record_router as csvio_record_router
+from app.modules.csvio.api.internal import router as csvio_router
 from app.modules.custom_field.api.internal import cf_router, cf_value_router
 from app.modules.deal.api.internal import router as deal_router
 from app.modules.get_started.api.internal import router as get_started_router
@@ -49,3 +51,5 @@ router.include_router(onboarding_router)
 router.include_router(get_started_router)
 router.include_router(trash_router)
 router.include_router(audit_log_router)
+router.include_router(csvio_router)
+router.include_router(csvio_record_router)

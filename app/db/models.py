@@ -5,6 +5,7 @@ from app.modules.activity.models import Activity
 from app.modules.attachment.models import Attachment, AttachmentLink
 from app.modules.audit_log.models import AuditLog
 from app.modules.auth.models import OAuthAccount, User, UserSession
+from app.modules.csvio.models import CsvJob
 from app.modules.custom_field.models import CustomField, CustomFieldValue
 from app.modules.invite.models import Invite
 from app.modules.lead.models import Lead
@@ -20,6 +21,7 @@ __all__ = [
     "Attachment",
     "AttachmentLink",
     "AuditLog",
+    "CsvJob",
     "CustomField",
     "CustomFieldValue",
     "Invite",

@@ -5,6 +5,7 @@ import uuid
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.csv_coerce import parse_amount_to_cents
 from app.core.exceptions import AppError
 from app.modules.deal.models import Deal
 from app.modules.deal.repository import DealRepository, RevenuePoint, StageCount
@@ -105,6 +106,212 @@ class DealService:
         )
         await self._enrich_deal(deal, workspace_id)
         return deal
+
+    # ------------------------------------------------------------------
+    # EPIC-18 CSV import/export — generalized (csvio orchestration)
+    # Deals NEVER dedupe (insert-only). Pipeline/stage are resolved layered:
+    # mapped name column -> wizard default ids -> workspace default pipeline.
+    # ------------------------------------------------------------------
+
+    EXPORT_COLUMNS: list[str] = [
+        "id", "name", "amount_cents", "currency", "priority", "source",
+        "contact_name", "contact_email", "pipeline", "stage", "close_date",
+        "created_at", "updated_at",
+    ]
+
+    def export_columns(self) -> list[str]:
+        return list(self.EXPORT_COLUMNS)
+
+    async def _pipeline_index(self, workspace_id: uuid.UUID):
+        """Build {pipeline_id: (name, {stage_id: name})} + name lookups, cached per instance."""
+        cache = getattr(self, "_pl_index_cache", None)
+        if cache is not None:
+            return cache
+        from app.modules.pipeline.service import PipelineService
+
+        pipelines = await PipelineService(self._session).list(workspace_id=workspace_id)
+        id_names: dict[uuid.UUID, str] = {}
+        stage_names: dict[uuid.UUID, str] = {}
+        by_pname: dict[str, object] = {}
+        default_pipeline = None
+        for p in pipelines:
+            id_names[p.id] = p.name
+            by_pname[p.name.strip().lower()] = p
+            if p.is_default and default_pipeline is None:
+                default_pipeline = p
+            for s in p.stages:
+                if s.deleted_at is None:
+                    stage_names[s.id] = s.name
+        cache = (id_names, stage_names, by_pname, default_pipeline or (pipelines[0] if pipelines else None))
+        self._pl_index_cache = cache
+        return cache
+
+    async def iter_export(
+        self,
+        *,
+        workspace_id: uuid.UUID,
+        ids: list[uuid.UUID] | None = None,
+    ):
+        id_names, stage_names, _by_pname, _default = await self._pipeline_index(workspace_id)
+        if ids is not None:
+            rows = await self._repo.get_by_ids(ids, workspace_id=workspace_id)
+            for deal in rows:
+                yield deal.id, self._export_row(deal, id_names, stage_names)
+            return
+        after: uuid.UUID | None = None
+        while True:
+            batch = await self._repo.list_for_export(workspace_id=workspace_id, after_id=after)
+            if not batch:
+                break
+            for deal in batch:
+                yield deal.id, self._export_row(deal, id_names, stage_names)
+            after = batch[-1].id
+
+    @staticmethod
+    def _export_row(deal: Deal, id_names: dict, stage_names: dict) -> list[str]:
+        return [
+            str(deal.id),
+            deal.name,
+            f"{deal.amount_cents / 100:.2f}" if deal.amount_cents is not None else "",
+            deal.currency,
+            deal.priority,
+            deal.source or "",
+            deal.contact_name or "",
+            deal.contact_email or "",
+            id_names.get(deal.pipeline_id, ""),
+            stage_names.get(deal.stage_id, ""),
+            deal.close_date.isoformat() if deal.close_date else "",
+            deal.created_at.isoformat(),
+            deal.updated_at.isoformat(),
+        ]
+
+    async def import_row(
+        self,
+        values: dict[str, str],
+        *,
+        organization_id: uuid.UUID,
+        workspace_id: uuid.UUID,
+        owner_user_id: uuid.UUID,
+        dedupe_on_match: str = "skip",  # ignored — deals never dedupe
+        defaults: dict[str, str] | None = None,
+        custom_fields: dict[str, str] | None = None,
+        tags: list[str] | None = None,
+    ) -> tuple[str, uuid.UUID | None, str | None]:
+        """Insert one deal row (never dedupes). Resolves pipeline/stage layered.
+
+        custom_fields: {cf_id_str: raw_value} — best-effort; a CF error appends
+        to the error message but the row stays created.
+        tags: list of tag names to apply — best-effort (auto-create if absent).
+        """
+        defaults = defaults or {}
+        name = (values.get("name") or "").strip()
+        if not name:
+            return ("error", None, "name is required")
+
+        _id_names, _stage_names, by_pname, default_pipeline = await self._pipeline_index(workspace_id)
+
+        # Resolve pipeline: mapped name -> default id -> workspace default.
+        pipeline_obj = None
+        pname = (values.get("pipeline") or "").strip().lower()
+        if pname and pname in by_pname:
+            pipeline_obj = by_pname[pname]
+        elif defaults.get("pipeline_id"):
+            try:
+                pid = uuid.UUID(defaults["pipeline_id"])
+                pipeline_obj = next((p for p in by_pname.values() if p.id == pid), None)
+            except ValueError:
+                pipeline_obj = None
+        if pipeline_obj is None:
+            pipeline_obj = default_pipeline
+        if pipeline_obj is None:
+            return ("error", None, "no pipeline available to assign the deal")
+
+        live_stages = [s for s in pipeline_obj.stages if s.deleted_at is None]
+        # Resolve stage: mapped name -> default id -> default/first stage of pipeline.
+        stage_obj = None
+        sname = (values.get("stage") or "").strip().lower()
+        if sname:
+            stage_obj = next((s for s in live_stages if s.name.strip().lower() == sname), None)
+        if stage_obj is None and defaults.get("stage_id"):
+            try:
+                sid = uuid.UUID(defaults["stage_id"])
+                stage_obj = next((s for s in live_stages if s.id == sid), None)
+            except ValueError:
+                stage_obj = None
+        if stage_obj is None:
+            stage_obj = next((s for s in live_stages if s.is_default), None) or (
+                min(live_stages, key=lambda s: s.position) if live_stages else None
+            )
+        if stage_obj is None:
+            return ("error", None, "no stage available in the resolved pipeline")
+
+        priority = values.get("priority") or "Medium"
+        if priority not in VALID_PRIORITIES:
+            priority = "Medium"
+
+        extra_errors: list[str] = []
+
+        try:
+            payload = DealCreateIn(
+                pipeline_id=pipeline_obj.id,
+                stage_id=stage_obj.id,
+                name=name,
+                amount_cents=parse_amount_to_cents(values.get("amount_cents")) or 0,
+                currency=values.get("currency") or "USD",
+                priority=priority,
+                source=values.get("source") or None,
+                contact_name=values.get("contact_name") or None,
+                contact_email=values.get("contact_email") or None,
+            )
+            created = await self.create(
+                payload,
+                organization_id=organization_id,
+                workspace_id=workspace_id,
+                owner_user_id=owner_user_id,
+            )
+            record_id = created.id
+            row_status = "created"
+
+            # Best-effort: apply custom field values.
+            if custom_fields:
+                from app.modules.custom_field.service import CustomFieldService
+
+                cf_svc = CustomFieldService(self._session)
+                for cf_id_str, raw_val in custom_fields.items():
+                    try:
+                        await cf_svc.set_value(
+                            workspace_id=workspace_id,
+                            field_id=uuid.UUID(cf_id_str),
+                            record_kind="deal",
+                            record_id=record_id,
+                            value=raw_val,
+                        )
+                    except Exception as cf_exc:  # noqa: BLE001
+                        extra_errors.append(f"cf:{cf_id_str}: {cf_exc}")
+
+            # Best-effort: apply tags.
+            if tags:
+                from app.modules.tag.service import TagService
+
+                tag_svc = TagService(self._session)
+                for tag_name in tags:
+                    try:
+                        await tag_svc.tag_record(
+                            workspace_id=workspace_id,
+                            record_kind="deal",
+                            record_id=record_id,
+                            name=tag_name,
+                            allow_create=True,
+                        )
+                    except Exception as tag_exc:  # noqa: BLE001
+                        extra_errors.append(f"tag:{tag_name}: {tag_exc}")
+
+            err_msg = "; ".join(extra_errors) if extra_errors else None
+            if extra_errors:
+                row_status = "error"
+            return (row_status, record_id, err_msg)
+        except Exception as exc:  # noqa: BLE001
+            return ("error", None, str(exc))
 
     async def get(self, deal_id: uuid.UUID, *, workspace_id: uuid.UUID) -> Deal:
         deal = await self._get_or_404(deal_id, workspace_id)

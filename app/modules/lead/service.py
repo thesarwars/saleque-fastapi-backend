@@ -8,6 +8,7 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.csv_coerce import parse_amount_to_cents
 from app.core.exceptions import AppError
 from app.modules.lead.models import Lead
 from app.modules.lead.repository import LeadRepository, LeadSourceBucket
@@ -414,6 +415,181 @@ class LeadService:
                 ]
             )
         return buf.getvalue()
+
+    # ------------------------------------------------------------------
+    # EPIC-18 CSV import/export — generalized (csvio orchestration)
+    # ------------------------------------------------------------------
+
+    # Builtin export columns (record-id first, timestamps last). Money is
+    # emitted in dollar units so re-import round-trips via parse_amount_to_cents.
+    EXPORT_COLUMNS: list[str] = [
+        "id", "full_name", "company_name", "title", "email", "phone",
+        "linkedin_url", "status", "source", "deal_potential_cents",
+        "currency", "next_action", "notes", "created_at", "updated_at",
+    ]
+
+    def export_columns(self) -> list[str]:
+        return list(self.EXPORT_COLUMNS)
+
+    async def iter_export(
+        self,
+        *,
+        workspace_id: uuid.UUID,
+        ids: list[uuid.UUID] | None = None,
+    ):
+        """Yield (record_id, builtin_cells) for export, streaming in id batches."""
+        if ids is not None:
+            rows = await self._repo.get_by_ids(ids, workspace_id=workspace_id)
+            for lead in rows:
+                yield lead.id, self._export_row(lead)
+            return
+        after: uuid.UUID | None = None
+        while True:
+            batch = await self._repo.list_for_export(workspace_id=workspace_id, after_id=after)
+            if not batch:
+                break
+            for lead in batch:
+                yield lead.id, self._export_row(lead)
+            after = batch[-1].id
+
+    @staticmethod
+    def _export_row(lead: Lead) -> list[str]:
+        dp = lead.deal_potential_cents
+        return [
+            str(lead.id),
+            lead.full_name,
+            lead.company_name or "",
+            lead.title or "",
+            lead.email or "",
+            lead.phone or "",
+            lead.linkedin_url or "",
+            lead.status,
+            lead.source or "",
+            f"{dp / 100:.2f}" if dp is not None else "",
+            lead.currency,
+            lead.next_action or "",
+            lead.notes or "",
+            lead.created_at.isoformat(),
+            lead.updated_at.isoformat(),
+        ]
+
+    async def import_row(
+        self,
+        values: dict[str, str],
+        *,
+        organization_id: uuid.UUID,
+        workspace_id: uuid.UUID,
+        owner_user_id: uuid.UUID,
+        dedupe_on_match: str = "skip",
+        defaults: dict[str, str] | None = None,
+        custom_fields: dict[str, str] | None = None,
+        tags: list[str] | None = None,
+    ) -> tuple[str, uuid.UUID | None, str | None]:
+        """Import one mapped lead row. Returns (status, record_id, error).
+
+        Dedupe: by email (case-insensitive) else (full_name, account_id).
+        on_match='skip' leaves the existing record untouched; 'update' refreshes
+        the mapped fields.
+
+        custom_fields: {cf_id_str: raw_value} — best-effort; a CF error appends
+        to the error message but the row stays created/updated.
+        tags: list of tag names to apply — best-effort (auto-create if absent).
+        """
+        full_name = (values.get("full_name") or "").strip()
+        if not full_name:
+            return ("error", None, "full_name is required")
+
+        email = (values.get("email") or "").strip().lower() or None
+        status = values.get("status") or "Natural"
+        if status not in VALID_STATUSES:
+            status = "Natural"
+        deal_potential_cents = parse_amount_to_cents(values.get("deal_potential_cents"))
+
+        fields = dict(
+            full_name=full_name,
+            company_name=values.get("company_name") or None,
+            title=values.get("title") or None,
+            email=email,
+            phone=values.get("phone") or None,
+            linkedin_url=values.get("linkedin_url") or None,
+            status=status,
+            source=values.get("source") or None,
+            deal_potential_cents=deal_potential_cents,
+            next_action=values.get("next_action") or None,
+            notes=values.get("notes") or None,
+        )
+
+        # Dedupe lookup
+        existing = None
+        if email:
+            existing = await self._repo.find_by_email(email, workspace_id=workspace_id)
+        if existing is None and not email:
+            existing = await self._repo.find_by_name_account(
+                full_name, None, workspace_id=workspace_id
+            )
+
+        extra_errors: list[str] = []
+
+        try:
+            if existing is not None:
+                if dedupe_on_match == "update":
+                    update_vals = {k: v for k, v in fields.items() if v is not None}
+                    await self._repo.update(existing, **update_vals)
+                    record_id = existing.id
+                    row_status = "updated"
+                else:
+                    return ("skipped", existing.id, None)
+            else:
+                payload = LeadCreateIn(**{k: v for k, v in fields.items() if v is not None})
+                created = await self.create(
+                    payload,
+                    organization_id=organization_id,
+                    workspace_id=workspace_id,
+                    owner_user_id=owner_user_id,
+                )
+                record_id = created.id
+                row_status = "created"
+
+            # Best-effort: apply custom field values.
+            if custom_fields:
+                from app.modules.custom_field.service import CustomFieldService
+
+                cf_svc = CustomFieldService(self._session)
+                for cf_id_str, raw_val in custom_fields.items():
+                    try:
+                        await cf_svc.set_value(
+                            workspace_id=workspace_id,
+                            field_id=uuid.UUID(cf_id_str),
+                            record_kind="lead",
+                            record_id=record_id,
+                            value=raw_val,
+                        )
+                    except Exception as cf_exc:  # noqa: BLE001
+                        extra_errors.append(f"cf:{cf_id_str}: {cf_exc}")
+
+            # Best-effort: apply tags.
+            if tags:
+                from app.modules.tag.service import TagService
+
+                tag_svc = TagService(self._session)
+                for name in tags:
+                    try:
+                        await tag_svc.tag_record(
+                            workspace_id=workspace_id,
+                            record_kind="lead",
+                            record_id=record_id,
+                            name=name,
+                            allow_create=True,
+                        )
+                    except Exception as tag_exc:  # noqa: BLE001
+                        extra_errors.append(f"tag:{name}: {tag_exc}")
+
+            err_msg = "; ".join(extra_errors) if extra_errors else None
+            if extra_errors:
+                row_status = "error"
+            return (row_status, record_id, err_msg)
+        except Exception as exc:  # noqa: BLE001 — per-row capture, never fatal
+            return ("error", None, str(exc))
 
     async def import_csv(
         self,

@@ -89,6 +89,30 @@ class DealRepository:
         )
         return result.scalar_one_or_none()
 
+    async def get_by_ids(self, ids: list[uuid.UUID], *, workspace_id: uuid.UUID) -> list[Deal]:
+        result = await self._session.execute(
+            select(Deal).where(
+                Deal.id.in_(ids),
+                Deal.workspace_id == workspace_id,
+                Deal.deleted_at.is_(None),
+            )
+        )
+        return list(result.scalars().all())
+
+    async def list_for_export(
+        self, *, workspace_id: uuid.UUID, after_id: uuid.UUID | None = None, batch: int = 500
+    ) -> list[Deal]:
+        """Keyset page of non-deleted deals ordered by id for streaming export (EPIC-18)."""
+        stmt = select(Deal).where(
+            Deal.workspace_id == workspace_id,
+            Deal.deleted_at.is_(None),
+        )
+        if after_id is not None:
+            stmt = stmt.where(Deal.id > after_id)
+        stmt = stmt.order_by(Deal.id.asc()).limit(batch)
+        result = await self._session.execute(stmt)
+        return list(result.scalars().all())
+
     @staticmethod
     def _apply_filters(
         stmt: Select,
