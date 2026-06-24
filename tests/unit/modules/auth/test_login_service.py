@@ -55,6 +55,7 @@ def active_context() -> ActiveContext:
         workspace_id=ws_id,
         workspace_name="Default",
         workspace_slug="default",
+        membership_id=uuid.uuid7(),
         roles=["owner"],
     )
 

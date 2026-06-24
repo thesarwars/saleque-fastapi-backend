@@ -72,7 +72,7 @@ async def test_oauth_callback_new_user(auth_service: AuthService, mock_redis: As
 
     auth_service.users.create = AsyncMock(side_effect=_create_user)
     auth_service.organizations.bootstrap_for_user = AsyncMock(
-        return_value=BootstrapResult(organization_id=uuid.uuid7(), workspace_id=uuid.uuid7())
+        return_value=BootstrapResult(organization_id=uuid.uuid7(), workspace_id=uuid.uuid7(), membership_id=uuid.uuid7())
     )
 
     async def _create_session(row: object) -> object:
@@ -122,6 +122,7 @@ async def test_oauth_callback_new_user(auth_service: AuthService, mock_redis: As
             workspace_id=ws_id,
             workspace_name="Default",
             workspace_slug="default",
+            membership_id=uuid.uuid7(),
             roles=["owner"],
         )
         state = sign_oauth_state(
