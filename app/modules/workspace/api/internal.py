@@ -141,6 +141,21 @@ async def update_workspace(
     return _workspace_out(workspace)
 
 
+@router.delete(
+    "/workspaces/{workspace_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[require("manage:workspace:org")],
+)
+async def delete_workspace(
+    workspace_id: uuid.UUID,
+    claims: Annotated[AccessClaims, Depends(get_access_claims)],
+    session: Annotated[AsyncSession, Depends(get_db)],
+) -> None:
+    svc = WorkspaceService(session)
+    await svc.delete(workspace_id, organization_id=uuid.UUID(claims.org_id))
+    await session.commit()
+
+
 @router.get("/workspaces/{workspace_id}/forwarding-address")
 async def get_forwarding_address(
     workspace_id: uuid.UUID,

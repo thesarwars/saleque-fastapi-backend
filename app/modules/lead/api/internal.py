@@ -59,7 +59,7 @@ async def list_leads(
     tag_id: Optional[uuid.UUID] = Query(default=None),
     q: Optional[str] = Query(default=None),
     cursor: Optional[str] = Query(default=None),
-    limit: int = Query(default=20, ge=1, le=100),
+    limit: int = Query(default=20, ge=1, le=500),
 ) -> LeadListOut:
     svc = LeadService(session)
     return await svc.list(
