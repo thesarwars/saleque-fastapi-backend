@@ -1,14 +1,16 @@
-"""Celery task: hard-delete records soft-deleted more than 30 days ago (EPIC-16, STORY-061, T9).
+"""Celery task: purge records soft-deleted more than 30 days ago (EPIC-16, STORY-061, T9).
 
 Purge policy
 ------------
 Records in leads / accounts / deals / tasks / activities whose ``deleted_at``
-is older than ``now() - 30 days`` are permanently removed.
+is older than ``now() - 30 days`` and whose ``purged_at`` is NULL are purged.
+No rows are ever physically deleted — purge sets ``purged_at`` so the record
+is invisible in the trash but remains in the database forever.
 
-Hard-delete path
-----------------
-For each stale record the task delegates to the owning service's ``hard_delete()``
-method, which handles cascade deletion and writes a per-record "<kind>.purged"
+Purge path
+----------
+For each stale record the task delegates to the owning service's ``purge()``
+method, which sets ``purged_at`` and writes a per-record "<kind>.purged"
 audit row in the same transaction.  An additional normalised "record.purged" audit
 row is also written (as specified in STORY-061 T9) with::
 
@@ -112,7 +114,10 @@ _KIND_TABLE: dict[str, str] = {
     retry_jitter=True,
 )
 def purge_trash(self, *, dry_run: bool = False) -> dict:
-    """Hard-delete records soft-deleted more than 30 days ago across all workspaces.
+    """Purge records soft-deleted more than 30 days ago across all workspaces.
+
+    Sets purged_at on each stale record (no physical DELETE). Rows remain in
+    the database forever but are invisible everywhere after purging.
 
     Parameters
     ----------
@@ -154,6 +159,7 @@ async def _purge_async(*, dry_run: bool = False, task=None) -> dict:
                     FROM {table}
                     WHERE deleted_at IS NOT NULL
                       AND deleted_at < :cutoff
+                      AND purged_at IS NULL
                     ORDER BY organization_id, workspace_id, id
                     """  # noqa: S608
                 )
@@ -238,8 +244,9 @@ async def _purge_async(*, dry_run: bool = False, task=None) -> dict:
                     svc = _svc_map[kind]
                     for record_id in record_ids:
                         try:
-                            # hard_delete performs cascade + writes <kind>.purged audit.
-                            await svc.hard_delete(
+                            # purge sets purged_at and writes <kind>.purged audit.
+                            # Never issues a physical DELETE — rows stay in DB forever.
+                            await svc.purge(
                                 record_id,
                                 workspace_id=ws_id,
                                 organization_id=org_id,
@@ -264,7 +271,7 @@ async def _purge_async(*, dry_run: bool = False, task=None) -> dict:
                             kind_purged[kind] += 1
                             total_purged += 1
                             logger.debug(
-                                "trash.purge: hard-deleted kind=%s id=%s ws=%s org=%s",
+                                "trash.purge: purged (set purged_at) kind=%s id=%s ws=%s org=%s",
                                 kind,
                                 record_id,
                                 ws_id,

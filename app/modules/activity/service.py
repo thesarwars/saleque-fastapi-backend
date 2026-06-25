@@ -750,6 +750,30 @@ class ActivityService:
         )
         return activity
 
+    async def purge(
+        self,
+        activity_id: uuid.UUID,
+        *,
+        workspace_id: uuid.UUID,
+        organization_id: uuid.UUID,
+        actor_user_id: uuid.UUID | None = None,
+    ) -> None:
+        """Mark a trashed activity as purged (sets purged_at). Does NOT delete from DB."""
+        activity = await self._repo.get_soft_deleted(activity_id, workspace_id=workspace_id)
+        if activity is None:
+            from app.core.exceptions import AppError
+            raise AppError("E_NOT_FOUND", "Soft-deleted activity not found", status_code=404)
+        await self._repo.purge_row(activity)
+        from app.modules.audit_log.service import AuditLogService
+        audit = AuditLogService(self._session)
+        await audit.record(
+            action="activity.purged",
+            organization_id=organization_id,
+            user_id=actor_user_id,
+            resource_type="activity",
+            resource_id=str(activity_id),
+        )
+
     async def hard_delete(
         self,
         activity_id: uuid.UUID,

@@ -208,6 +208,29 @@ class AccountService:
         )
         return account
 
+    async def purge(
+        self,
+        account_id: uuid.UUID,
+        *,
+        workspace_id: uuid.UUID,
+        organization_id: uuid.UUID,
+        actor_user_id: uuid.UUID | None = None,
+    ) -> None:
+        """Mark a trashed account as purged (sets purged_at). Does NOT delete from DB."""
+        account = await self._repo.get_soft_deleted(account_id, workspace_id=workspace_id)
+        if account is None:
+            raise AppError("E_NOT_FOUND", "Soft-deleted account not found", status_code=404)
+        await self._repo.purge_row(account)
+        from app.modules.audit_log.service import AuditLogService
+        audit = AuditLogService(self._session)
+        await audit.record(
+            action="account.purged",
+            organization_id=organization_id,
+            user_id=actor_user_id,
+            resource_type="account",
+            resource_id=str(account_id),
+        )
+
     async def hard_delete(
         self,
         account_id: uuid.UUID,

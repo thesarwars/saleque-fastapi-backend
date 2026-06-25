@@ -199,6 +199,28 @@ class LeadService:
         )
         return lead
 
+    async def purge(
+        self,
+        lead_id: uuid.UUID,
+        *,
+        workspace_id: uuid.UUID,
+        organization_id: uuid.UUID,
+        actor_user_id: uuid.UUID | None = None,
+    ) -> None:
+        """Mark a trashed lead as purged (sets purged_at). Does NOT delete from DB."""
+        lead = await self._repo.get_soft_deleted(lead_id, workspace_id=workspace_id)
+        if lead is None:
+            raise AppError("E_NOT_FOUND", "Soft-deleted lead not found", status_code=404)
+        await self._repo.purge_row(lead)
+        from app.modules.audit_log.service import AuditLogService
+        await AuditLogService(self._session).record(
+            action="lead.purged",
+            organization_id=organization_id,
+            user_id=actor_user_id,
+            resource_type="lead",
+            resource_id=str(lead_id),
+        )
+
     async def hard_delete(
         self,
         lead_id: uuid.UUID,

@@ -740,6 +740,29 @@ class DealService:
         )
         return deal
 
+    async def purge(
+        self,
+        deal_id: uuid.UUID,
+        *,
+        workspace_id: uuid.UUID,
+        organization_id: uuid.UUID,
+        actor_user_id: uuid.UUID | None = None,
+    ) -> None:
+        """Mark a trashed deal as purged (sets purged_at). Does NOT delete from DB."""
+        deal = await self._repo.get_soft_deleted(deal_id, workspace_id=workspace_id)
+        if deal is None:
+            raise AppError("E_NOT_FOUND", "Soft-deleted deal not found", status_code=404)
+        await self._repo.purge_row(deal)
+        from app.modules.audit_log.service import AuditLogService
+        audit = AuditLogService(self._session)
+        await audit.record(
+            action="deal.purged",
+            organization_id=organization_id,
+            user_id=actor_user_id,
+            resource_type="deal",
+            resource_id=str(deal_id),
+        )
+
     async def hard_delete(
         self,
         deal_id: uuid.UUID,

@@ -292,6 +292,7 @@ class TaskRepository:
             .where(
                 Task.workspace_id == workspace_id,
                 Task.deleted_at.is_not(None),
+                Task.purged_at.is_(None),
             )
         )
         total_result = await self._session.execute(count_stmt)
@@ -302,6 +303,7 @@ class TaskRepository:
             .where(
                 Task.workspace_id == workspace_id,
                 Task.deleted_at.is_not(None),
+                Task.purged_at.is_(None),
             )
             .order_by(Task.deleted_at.desc(), Task.id.desc())
             .limit(limit)
@@ -332,12 +334,13 @@ class TaskRepository:
     async def get_soft_deleted(
         self, task_id: uuid.UUID, *, workspace_id: uuid.UUID
     ) -> Task | None:
-        """Fetch a soft-deleted task by id (deleted_at IS NOT NULL)."""
+        """Fetch a soft-deleted, not-yet-purged task by id."""
         result = await self._session.execute(
             select(Task).where(
                 Task.id == task_id,
                 Task.workspace_id == workspace_id,
                 Task.deleted_at.is_not(None),
+                Task.purged_at.is_(None),
             )
         )
         return result.scalar_one_or_none()
@@ -347,6 +350,11 @@ class TaskRepository:
         task.deleted_at = None
         await self._session.flush()
         return task
+
+    async def purge_row(self, task: Task) -> None:
+        """Set purged_at to mark this task as purged (not visible in trash). Never hard-deletes."""
+        task.purged_at = datetime.datetime.now(datetime.timezone.utc)
+        await self._session.flush()
 
     async def hard_delete_row(self, task: Task) -> None:
         """Permanently DELETE the task row from the database.

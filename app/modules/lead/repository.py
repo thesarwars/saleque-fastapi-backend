@@ -312,6 +312,7 @@ class LeadRepository:
             .where(
                 Lead.workspace_id == workspace_id,
                 Lead.deleted_at.is_not(None),
+                Lead.purged_at.is_(None),
             )
         )
         total_result = await self._session.execute(count_stmt)
@@ -322,6 +323,7 @@ class LeadRepository:
             .where(
                 Lead.workspace_id == workspace_id,
                 Lead.deleted_at.is_not(None),
+                Lead.purged_at.is_(None),
             )
             .order_by(Lead.deleted_at.desc(), Lead.id.desc())
             .limit(limit)
@@ -334,12 +336,13 @@ class LeadRepository:
     async def get_soft_deleted(
         self, lead_id: uuid.UUID, *, workspace_id: uuid.UUID
     ) -> Lead | None:
-        """Fetch a soft-deleted lead by id (deleted_at IS NOT NULL)."""
+        """Fetch a soft-deleted, not-yet-purged lead by id."""
         result = await self._session.execute(
             select(Lead).where(
                 Lead.id == lead_id,
                 Lead.workspace_id == workspace_id,
                 Lead.deleted_at.is_not(None),
+                Lead.purged_at.is_(None),
             )
         )
         return result.scalar_one_or_none()
@@ -349,6 +352,11 @@ class LeadRepository:
         lead.deleted_at = None
         await self._session.flush()
         return lead
+
+    async def purge_row(self, lead: Lead) -> None:
+        """Set purged_at to mark this lead as purged (not visible in trash). Never hard-deletes."""
+        lead.purged_at = datetime.datetime.now(datetime.UTC)
+        await self._session.flush()
 
     async def hard_delete_row(self, lead: Lead) -> None:
         """Permanently DELETE the lead row from the database."""
