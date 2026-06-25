@@ -1,7 +1,7 @@
 """EPIC-18: csv_jobs table for CSV import/export job tracking.
 
-Revision ID: 021_epic18_csv_jobs
-Revises: 020_force_rls_leads_deals
+Revision ID: 023_epic18_csv_jobs
+Revises: 022_epic16_audit_log_indexes
 Create Date: 2026-06-24
 
 Design notes
@@ -25,8 +25,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision: str = "021_epic18_csv_jobs"
-down_revision: str | None = "020_force_rls_leads_deals"
+revision: str = "023_epic18_csv_jobs"
+down_revision: str | None = "022_epic16_audit_log_indexes"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

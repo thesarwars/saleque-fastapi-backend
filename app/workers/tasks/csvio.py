@@ -41,6 +41,7 @@ import io
 import logging
 import uuid
 
+import app.db.models  # noqa: F401 — ensures all ORM models are registered before any mapper is used
 from app.db.rls import RlsContext, apply_session_rls, reset_rls_context, set_rls_bypass
 from app.db.session import worker_session_factory
 from app.modules.attachment.storage import get_storage
@@ -307,6 +308,7 @@ def import_run(
     mappings: list[dict],
     dedupe_on_match: str,
     defaults: dict,
+    no_header: bool = False,
 ) -> dict:
     """Import CRM records from a previously uploaded CSV file.
 
@@ -325,6 +327,7 @@ def import_run(
             mappings=mappings,
             dedupe_on_match=dedupe_on_match,
             defaults=defaults,
+            no_header=no_header,
             task=self,
         )
     )
@@ -344,6 +347,7 @@ async def _import_run_async(
     mappings: list[dict],
     dedupe_on_match: str,
     defaults: dict,
+    no_header: bool = False,
     task,
 ) -> dict:
     job_uuid = uuid.UUID(job_id)
@@ -368,6 +372,8 @@ async def _import_run_async(
         # Step 2: Load file from storage.
         storage = get_storage()
         content = storage.open(upload_token)
+        # Derive file type from the storage key extension set during preview upload.
+        _is_xlsx = upload_token.lower().endswith(".xlsx")
 
         # Step 3: Partition mappings.
         builtin_map, custom_map, tag_cols = csv_mapping.split_targets(mappings)
@@ -378,7 +384,7 @@ async def _import_run_async(
         processed = 0
 
         # Materialise all rows first (file is small enough; bounded by 10MB upload cap).
-        all_rows = list(csv_parsing.iter_rows(content))
+        all_rows = list(csv_parsing.iter_rows(content, xlsx=_is_xlsx, no_header=no_header))
 
         batch_start = 0
         while batch_start < len(all_rows):
@@ -414,23 +420,28 @@ async def _import_run_async(
                                 if name:
                                     tag_names.append(name)
 
-                    # Call per-module import_row with CF + tag kwargs.
-                    status, rid, err = await svc.import_row(
-                        values,
-                        organization_id=org_uuid,
-                        workspace_id=ws_uuid,
-                        owner_user_id=user_uuid,
-                        dedupe_on_match=dedupe_on_match,
-                        defaults=defaults,
-                        custom_fields=cf_dict if cf_dict else None,
-                        tags=tag_names if tag_names else None,
-                    )
+                    # Use a savepoint per row so a DB error on one row rolls back
+                    # only that row's savepoint — the outer batch transaction stays open.
+                    try:
+                        async with session.begin_nested():
+                            row_status, rid, err = await svc.import_row(
+                                values,
+                                organization_id=org_uuid,
+                                workspace_id=ws_uuid,
+                                owner_user_id=user_uuid,
+                                dedupe_on_match=dedupe_on_match,
+                                defaults=defaults,
+                                custom_fields=cf_dict if cf_dict else None,
+                                tags=tag_names if tag_names else None,
+                            )
+                    except Exception as row_exc:  # noqa: BLE001
+                        row_status, rid, err = "error", None, str(row_exc)
 
-                    counters[status] = counters.get(status, 0) + 1
+                    counters[row_status] = counters.get(row_status, 0) + 1
                     processed += 1
                     result_rows.append([
                         str(line_no),
-                        status,
+                        row_status,
                         str(rid) if rid else "",
                         err or "",
                     ])

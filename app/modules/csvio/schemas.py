@@ -150,3 +150,5 @@ class ImportRunIn(BaseModel):
     dedupe: DedupeConfig = Field(default_factory=DedupeConfig)
     # Per-import defaults, e.g. {"pipeline_id": "...", "stage_id": "..."} for deals.
     defaults: dict[str, str] = Field(default_factory=dict)
+    # When True the first row is data, not a header; columns are labelled A, B, C …
+    no_header: bool = False

@@ -27,7 +27,7 @@ from __future__ import annotations
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Response, UploadFile
+from fastapi import APIRouter, Depends, Form, Response, UploadFile
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.dependencies import get_access_claims, get_current_user, get_db
@@ -295,6 +295,7 @@ async def import_preview(
     user: Annotated[User, Depends(get_current_user)],  # noqa: ARG001
     claims: Annotated[AccessClaims, Depends(get_access_claims)],
     session: Annotated[AsyncSession, Depends(get_db)],
+    no_header: Annotated[bool, Form()] = False,
 ) -> ImportPreviewOut:
     """Parse an uploaded CSV and return columns, sample rows, suggested mappings.
 
@@ -317,27 +318,46 @@ async def import_preview(
             status_code=400,
         )
 
-    columns, sample = csv_parsing.read_header_and_sample(content, sample_rows=50)
+    # Accept .csv and .xlsx; reject anything else.
+    # Use filename extension as primary signal; magic bytes as fallback.
+    fname = (file.filename or "").lower()
+    is_xlsx = fname.endswith(".xlsx") or csv_parsing.is_xlsx_content(content)
+    is_csv = fname.endswith(".csv")
+    if not is_xlsx and not is_csv:
+        raise AppError(
+            "E_VALIDATION",
+            "Only .csv and .xlsx files are supported.",
+            status_code=400,
+        )
+
+    try:
+        columns, sample = csv_parsing.read_header_and_sample(
+            content, sample_rows=50, xlsx=is_xlsx, no_header=no_header
+        )
+    except ValueError as exc:
+        raise AppError("E_VALIDATION", str(exc), status_code=400) from exc
 
     # Build custom-field label map for suggestions.
     cf_svc = CustomFieldService(session)
     cf_list = await cf_svc.list_fields(
-        workspace_id=ws_id, applies_to=singular, limit=200
+        workspace_id=ws_id, applies_to=singular, limit=100
     )
     cf_labels: dict[str, str] = {
         str(f.id): (f.name or "") for f in cf_list.items
     }
 
-    raw_suggestions = csv_mapping.suggest_mappings(singular, columns, cf_labels)
+    raw_suggestions = csv_mapping.suggest_mappings(singular, columns, cf_labels, sample_rows=sample)
     suggested_mappings = [ColumnMapping(**m) for m in raw_suggestions]
 
     # Persist uploaded bytes so /import/run can stream from storage.
+    ext = "xlsx" if (is_xlsx or fname.endswith(".xlsx")) else "csv"
+    media_type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" if ext == "xlsx" else "text/csv"
     storage = get_storage()
     upload_token = storage.save(
         str(ws_id),
-        f"csv-import-upload-{singular}.csv",
+        f"csv-import-upload-{singular}.{ext}",
         content,
-        "text/csv",
+        media_type,
     )
 
     return ImportPreviewOut(
@@ -413,6 +433,7 @@ async def import_run(
         mappings=[m.model_dump() for m in body.mappings],
         dedupe_on_match=body.dedupe.on_match,
         defaults=body.defaults,
+        no_header=body.no_header,
     )
 
     return JobEnqueueOut(job_id=job.id, status="pending")
