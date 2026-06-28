@@ -86,6 +86,22 @@ class WorkspaceRepository:
         await self._session.flush()
         return workspace
 
+    async def list_accessible_workspaces_for_org(
+        self, organization_id: uuid.UUID
+    ) -> list[Workspace]:
+        result = await self._session.execute(
+            select(Workspace).where(
+                Workspace.organization_id == organization_id,
+                Workspace.deleted_at.is_(None),
+            )
+        )
+        return list(result.scalars().all())
+
+    async def delete_workspace(self, workspace: Workspace) -> None:
+        import datetime
+        workspace.deleted_at = datetime.datetime.now(datetime.timezone.utc)
+        await self._session.flush()
+
     async def list_accessible_workspaces(
         self, user_id: uuid.UUID
     ) -> list[tuple[Organization, Workspace]]:

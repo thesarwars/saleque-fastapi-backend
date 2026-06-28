@@ -35,9 +35,20 @@ class Timestamped:
 
 
 class SoftDelete:
-    """Adds deleted_at for soft-delete support."""
+    """Adds deleted_at and purged_at for soft-delete support.
+
+    Lifecycle:
+      active  : deleted_at IS NULL
+      in-trash: deleted_at IS NOT NULL, purged_at IS NULL
+      purged  : deleted_at IS NOT NULL, purged_at IS NOT NULL  (invisible, but in DB)
+    """
 
     deleted_at: Mapped[datetime.datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+        default=None,
+    )
+    purged_at: Mapped[datetime.datetime | None] = mapped_column(
         DateTime(timezone=True),
         nullable=True,
         default=None,

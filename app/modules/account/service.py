@@ -6,6 +6,7 @@ import uuid
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.csv_coerce import parse_amount_to_cents, parse_int
 from app.core.exceptions import AppError
 from app.modules.account.models import Account
 from app.modules.account.repository import AccountRepository
@@ -207,6 +208,29 @@ class AccountService:
         )
         return account
 
+    async def purge(
+        self,
+        account_id: uuid.UUID,
+        *,
+        workspace_id: uuid.UUID,
+        organization_id: uuid.UUID,
+        actor_user_id: uuid.UUID | None = None,
+    ) -> None:
+        """Mark a trashed account as purged (sets purged_at). Does NOT delete from DB."""
+        account = await self._repo.get_soft_deleted(account_id, workspace_id=workspace_id)
+        if account is None:
+            raise AppError("E_NOT_FOUND", "Soft-deleted account not found", status_code=404)
+        await self._repo.purge_row(account)
+        from app.modules.audit_log.service import AuditLogService
+        audit = AuditLogService(self._session)
+        await audit.record(
+            action="account.purged",
+            organization_id=organization_id,
+            user_id=actor_user_id,
+            resource_type="account",
+            resource_id=str(account_id),
+        )
+
     async def hard_delete(
         self,
         account_id: uuid.UUID,
@@ -364,3 +388,159 @@ class AccountService:
                 account.updated_at.isoformat(),
             ])
         return buf.getvalue()
+
+    # ------------------------------------------------------------------
+    # EPIC-18 CSV import/export — generalized (csvio orchestration)
+    # ------------------------------------------------------------------
+
+    EXPORT_COLUMNS: list[str] = [
+        "id", "name", "region", "industry", "segment", "status",
+        "size_employees", "revenue_cents", "email", "phone", "website",
+        "address", "created_at", "updated_at",
+    ]
+
+    def export_columns(self) -> list[str]:
+        return list(self.EXPORT_COLUMNS)
+
+    async def iter_export(
+        self,
+        *,
+        workspace_id: uuid.UUID,
+        ids: list[uuid.UUID] | None = None,
+    ):
+        if ids is not None:
+            for acc in await self._repo.get_by_ids(ids, workspace_id=workspace_id):
+                yield acc.id, self._export_row(acc)
+            return
+        after: uuid.UUID | None = None
+        while True:
+            batch = await self._repo.list_for_export(workspace_id=workspace_id, after_id=after)
+            if not batch:
+                break
+            for acc in batch:
+                yield acc.id, self._export_row(acc)
+            after = batch[-1].id
+
+    @staticmethod
+    def _export_row(account: Account) -> list[str]:
+        rev = account.revenue_cents
+        return [
+            str(account.id),
+            account.name,
+            account.region or "",
+            account.industry or "",
+            account.segment or "",
+            account.status,
+            str(account.size_employees) if account.size_employees is not None else "",
+            f"{rev / 100:.2f}" if rev is not None else "",
+            account.email or "",
+            account.phone or "",
+            account.website or "",
+            account.address or "",
+            account.created_at.isoformat(),
+            account.updated_at.isoformat(),
+        ]
+
+    async def import_row(
+        self,
+        values: dict[str, str],
+        *,
+        organization_id: uuid.UUID,
+        workspace_id: uuid.UUID,
+        owner_user_id: uuid.UUID,
+        dedupe_on_match: str = "skip",
+        defaults: dict[str, str] | None = None,
+        custom_fields: dict[str, str] | None = None,
+        tags: list[str] | None = None,
+    ) -> tuple[str, uuid.UUID | None, str | None]:
+        """Import one mapped account row. Dedupe by name (case-insensitive).
+
+        custom_fields: {cf_id_str: raw_value} — best-effort; a CF error appends
+        to the error message but the row stays created/updated.
+        tags: list of tag names to apply — best-effort (auto-create if absent).
+        """
+        name = (values.get("name") or "").strip()
+        if not name:
+            return ("error", None, "name is required")
+
+        status = values.get("status") or "Seed"
+        if status not in VALID_STATUSES:
+            status = "Seed"
+
+        fields = dict(
+            name=name,
+            region=values.get("region") or None,
+            industry=values.get("industry") or None,
+            segment=values.get("segment") or None,
+            status=status,
+            size_employees=parse_int(values.get("size_employees")),
+            revenue_cents=parse_amount_to_cents(values.get("revenue_cents")),
+            email=values.get("email") or None,
+            phone=values.get("phone") or None,
+            website=values.get("website") or None,
+            address=values.get("address") or None,
+        )
+
+        extra_errors: list[str] = []
+
+        existing = await self._repo.find_by_name(name, workspace_id=workspace_id)
+        try:
+            if existing is not None:
+                if dedupe_on_match == "update":
+                    update_vals = {k: v for k, v in fields.items() if v is not None}
+                    await self._repo.update(existing, **update_vals)
+                    record_id = existing.id
+                    row_status = "updated"
+                else:
+                    return ("skipped", existing.id, None)
+            else:
+                payload = AccountCreateIn(**{k: v for k, v in fields.items() if v is not None})
+                created = await self.create(
+                    payload,
+                    organization_id=organization_id,
+                    workspace_id=workspace_id,
+                    owner_user_id=owner_user_id,
+                )
+                record_id = created.id
+                row_status = "created"
+
+            # Best-effort: apply custom field values.
+            if custom_fields:
+                from app.modules.custom_field.service import CustomFieldService
+
+                cf_svc = CustomFieldService(self._session)
+                for cf_id_str, raw_val in custom_fields.items():
+                    try:
+                        await cf_svc.set_value(
+                            workspace_id=workspace_id,
+                            field_id=uuid.UUID(cf_id_str),
+                            record_kind="account",
+                            record_id=record_id,
+                            value=raw_val,
+                        )
+                    except Exception as cf_exc:  # noqa: BLE001
+                        extra_errors.append(f"cf:{cf_id_str}: {cf_exc}")
+
+            # Best-effort: apply tags.
+            if tags:
+                from app.modules.tag.service import TagService
+
+                tag_svc = TagService(self._session)
+                for name_tag in tags:
+                    try:
+                        await tag_svc.tag_record(
+                            workspace_id=workspace_id,
+                            record_kind="account",
+                            record_id=record_id,
+                            name=name_tag,
+                            allow_create=True,
+                        )
+                    except Exception as tag_exc:  # noqa: BLE001
+                        extra_errors.append(f"tag:{name_tag}: {tag_exc}")
+
+            err_msg = "; ".join(extra_errors) if extra_errors else None
+            if extra_errors:
+                row_status = "error"
+            return (row_status, record_id, err_msg)
+        except Exception as exc:  # noqa: BLE001
+            return ("error", None, str(exc))

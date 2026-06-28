@@ -93,6 +93,27 @@ class WorkspaceService:
             raise AppError("E_NOT_FOUND", "Workspace not found", status_code=404)
         return workspace
 
+    async def delete(
+        self,
+        workspace_id: uuid.UUID,
+        *,
+        organization_id: uuid.UUID,
+    ) -> None:
+        workspace = await self._repo.get_workspace(workspace_id)
+        if workspace is None or workspace.organization_id != organization_id:
+            raise AppError("E_NOT_FOUND", "Workspace not found", status_code=404)
+
+        # Guard: cannot delete the last workspace in the org
+        all_workspaces = await self._repo.list_accessible_workspaces_for_org(organization_id)
+        if len(all_workspaces) <= 1:
+            raise AppError(
+                "E_LAST_WORKSPACE",
+                "Cannot delete the last workspace in your organization",
+                status_code=409,
+            )
+
+        await self._repo.delete_workspace(workspace)
+
     async def get_workspace_timezone_currency(
         self,
         workspace_id: uuid.UUID,
