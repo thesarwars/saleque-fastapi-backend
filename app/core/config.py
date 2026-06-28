@@ -188,6 +188,25 @@ class Settings(BaseSettings):
     aws_access_key_id: str = Field(default="test", alias="AWS_ACCESS_KEY_ID")
     aws_secret_access_key: str = Field(default="test", alias="AWS_SECRET_ACCESS_KEY")
 
+    # EPIC-26 realtime
+    realtime_ticket_ttl_seconds: int = Field(default=30, alias="REALTIME_TICKET_TTL_SECONDS")
+    realtime_rate_limit_per_sec: int = Field(default=100, alias="REALTIME_RATE_LIMIT_PER_SEC")
+    presence_ttl_seconds: int = Field(default=60, alias="PRESENCE_TTL_SECONDS")
+
+    # EPIC-26 Web Push (VAPID) — keys are held in a secrets manager in prod.
+    # vapid_private_key: base64url raw EC P-256 scalar (py_vapid `from_raw` form).
+    # vapid_public_key:  base64url uncompressed EC point (browser applicationServerKey).
+    vapid_private_key: str = Field(default="", alias="VAPID_PRIVATE_KEY")
+    vapid_public_key: str = Field(default="", alias="VAPID_PUBLIC_KEY")
+    vapid_subject: str = Field(
+        default="mailto:notifications@saleque.app", alias="VAPID_SUBJECT"
+    )
+
+    @property
+    def push_enabled(self) -> bool:
+        """Web Push is available only when both VAPID keys are configured."""
+        return bool(self.vapid_private_key and self.vapid_public_key)
+
 
 @lru_cache
 def get_settings() -> Settings:

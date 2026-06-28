@@ -8,6 +8,7 @@ import uuid
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import get_settings
 from app.core.exceptions import AppError
 from app.modules.audit_log.service import AuditLogService
 from app.modules.notification.event_kinds import DEFAULTS, EVENT_KINDS, filter_to_event_kinds
@@ -207,7 +208,7 @@ class NotificationPreferenceService:
             quiet_hours_end=eff["quiet_hours_end"],
             timezone=eff["timezone"],
             produces_notifications=meta["produces_notifications"],
-            push_available=False,
+            push_available=get_settings().push_enabled,
         )
 
     async def get_matrix(
@@ -257,7 +258,7 @@ class NotificationPreferenceService:
                 "Enable SMS opt-in before turning on SMS notifications.",
                 status_code=409,
             )
-        if fields.get("push") is True:
+        if fields.get("push") is True and not get_settings().push_enabled:
             raise AppError(
                 "E_PUSH_UNAVAILABLE",
                 "Push notifications are not available yet.",

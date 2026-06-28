@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import datetime
+import logging
 import uuid
 from typing import Annotated, Optional
 
@@ -34,7 +35,44 @@ from app.modules.deal.schemas import (
 from app.modules.deal.service import DealService
 from app.modules.search.service import enqueue_search_index
 
+logger = logging.getLogger(__name__)
+
 router = APIRouter(prefix="/deals", tags=["deals"])
+
+
+async def _publish_deal_update(
+    workspace_id: uuid.UUID,
+    deal_id: uuid.UUID | str,
+    action: str,
+    *,
+    stage_id: uuid.UUID | None = None,
+) -> None:
+    """Best-effort realtime fan-out so other tabs/users see the change live.
+
+    Publishes a ``record_update`` event onto the per-workspace channel
+    (EPIC-26 / STORY-069) — e.g. so a deal another user drags on the Kanban
+    updates in your tab.  Never raises: a realtime hiccup must not fail a
+    mutation that already committed.  Runs in the web process, so it uses the
+    web-bound ``get_redis()`` singleton (the default).
+    """
+    from app.modules.realtime import pubsub
+
+    try:
+        await pubsub.publish(
+            pubsub.workspace_channel(workspace_id),
+            {
+                "type": "record_update",
+                "entity": "deal",
+                "id": str(deal_id),
+                "action": action,
+                "stage_id": str(stage_id) if stage_id else None,
+            },
+        )
+    except Exception:
+        logger.debug(
+            "realtime: failed to publish deal record_update for %s", deal_id,
+            exc_info=True,
+        )
 
 
 async def _audit(
@@ -220,6 +258,7 @@ async def update_deal(
     await session.refresh(deal)
     await session.commit()
     enqueue_search_index("deal", deal_id, ws, "upsert")
+    await _publish_deal_update(ws, deal_id, action, stage_id=deal.stage_id)
     return DealOut.model_validate(deal)
 
 
@@ -288,6 +327,7 @@ async def win_deal(
     )
     await session.commit()
     enqueue_search_index("deal", deal_id, ws, "upsert")
+    await _publish_deal_update(ws, deal_id, DEAL_WON, stage_id=deal.stage_id)
     return DealOut.model_validate(deal)
 
 
@@ -333,4 +373,5 @@ async def lose_deal(
     )
     await session.commit()
     enqueue_search_index("deal", deal_id, ws, "upsert")
+    await _publish_deal_update(ws, deal_id, DEAL_LOST, stage_id=deal.stage_id)
     return DealOut.model_validate(deal)
