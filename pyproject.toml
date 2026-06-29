@@ -309,3 +309,19 @@ forbidden_modules = ["app.modules.realtime"]
 # Prevent circular dependency: realtime depends on notification (via service);
 # notification must never import back into realtime.
 allow_indirect_imports = "True"
+
+[[tool.importlinter.contracts]]
+name = "report-consumers must not import report module (dependency direction guard)"
+type = "forbidden"
+source_modules = [
+    "app.modules.deal",
+    "app.modules.lead",
+    "app.modules.task",
+    "app.modules.activity",
+]
+forbidden_modules = ["app.modules.report"]
+# Necessary-but-not-sufficient guard: enforces that the report module is a
+# consumer/orchestrator of other modules, not a dependency of them.  The
+# report module calls deal/lead/task/activity services; none of those modules
+# should ever import back into report (would create a circular dependency).
+allow_indirect_imports = "True"
