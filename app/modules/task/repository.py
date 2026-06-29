@@ -3,11 +3,11 @@ from __future__ import annotations
 import base64
 import datetime
 import uuid
-from typing import Optional
 
-from sqlalchemy import Select, func, or_, select, update
+from sqlalchemy import Numeric, Select, extract, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.schemas import AggregationSpec, AggRow, AggTotals, Dimension, Measure
 from app.modules.tag.models import RecordTag
 from app.modules.task.models import Task, TaskTimeEntry
 
@@ -127,7 +127,7 @@ class TaskRepository:
         due_at_to: datetime.datetime | None = None,
         cursor: str | None = None,
         limit: int = 20,
-    ) -> tuple[list[Task], Optional[str]]:
+    ) -> tuple[list[Task], str | None]:
         stmt: Select = self._apply_filters(
             select(Task),
             workspace_id=workspace_id,
@@ -157,7 +157,7 @@ class TaskRepository:
 
         result = await self._session.execute(stmt)
         rows = list(result.scalars().all())
-        next_cursor: Optional[str] = None
+        next_cursor: str | None = None
         if len(rows) > limit:
             rows = rows[:limit]
             last = rows[-1]
@@ -205,7 +205,7 @@ class TaskRepository:
         day_end: datetime.datetime,
         cursor: str | None = None,
         limit: int = 50,
-    ) -> tuple[list[Task], Optional[str]]:
+    ) -> tuple[list[Task], str | None]:
         """Tasks assigned to the user, not completed, due within [day_start, day_end)."""
         stmt = select(Task).where(
             Task.workspace_id == workspace_id,
@@ -228,7 +228,7 @@ class TaskRepository:
 
         result = await self._session.execute(stmt)
         rows = list(result.scalars().all())
-        next_cursor: Optional[str] = None
+        next_cursor: str | None = None
         if len(rows) > limit:
             rows = rows[:limit]
             last = rows[-1]
@@ -238,7 +238,7 @@ class TaskRepository:
     async def update(self, task: Task, **fields) -> Task:
         for key, value in fields.items():
             setattr(task, key, value)
-        task.updated_at = datetime.datetime.now(datetime.timezone.utc)
+        task.updated_at = datetime.datetime.now(datetime.UTC)
         await self._session.flush()
         return task
 
@@ -271,7 +271,7 @@ class TaskRepository:
         return task
 
     async def soft_delete(self, task: Task) -> None:
-        task.deleted_at = datetime.datetime.now(datetime.timezone.utc)
+        task.deleted_at = datetime.datetime.now(datetime.UTC)
         await self._session.flush()
 
     # ------------------------------------------------------------------
@@ -353,7 +353,7 @@ class TaskRepository:
 
     async def purge_row(self, task: Task) -> None:
         """Set purged_at to mark this task as purged (not visible in trash). Never hard-deletes."""
-        task.purged_at = datetime.datetime.now(datetime.timezone.utc)
+        task.purged_at = datetime.datetime.now(datetime.UTC)
         await self._session.flush()
 
     async def hard_delete_row(self, task: Task) -> None:
@@ -372,7 +372,7 @@ class TaskRepository:
         stage_id: uuid.UUID,
         cursor: str | None = None,
         limit: int = 50,
-    ) -> tuple[list[Task], Optional[str]]:
+    ) -> tuple[list[Task], str | None]:
         stmt = select(Task).where(
             Task.workspace_id == workspace_id,
             Task.pipeline_id == pipeline_id,
@@ -392,12 +392,177 @@ class TaskRepository:
 
         result = await self._session.execute(stmt)
         rows = list(result.scalars().all())
-        next_cursor: Optional[str] = None
+        next_cursor: str | None = None
         if len(rows) > limit:
             rows = rows[:limit]
             last = rows[-1]
             next_cursor = _encode_cursor(last.updated_at.isoformat(), last.id)
         return rows, next_cursor
+
+
+    # ------------------------------------------------------------------
+    # EPIC-21 / STORY-074 T4 — Generic aggregation for report builder
+    # ------------------------------------------------------------------
+
+    async def aggregate(
+        self,
+        spec: AggregationSpec,
+        *,
+        ws_tz: str = "UTC",
+    ) -> tuple[list[AggRow], AggTotals]:
+        """Generic GROUP-BY aggregation on the tasks table only (no joins).
+
+        Workspace-scoped (spec.workspace_id) and RLS-enforced via session.
+        deleted_at IS NULL always applied.
+
+        Column mapping (NOTE: Task has NO 'status' column; status maps to stage_id):
+          Dimension.owner       → owner_user_id
+          Dimension.status      → stage_id  (task workflow state = current stage)
+          Dimension.priority    → priority
+          Dimension.date_period → date_trunc(bucket, created_at AT TIME ZONE ws_tz)
+
+        Measure mapping:
+          count           → COUNT(*)
+          avg_cycle_time  → ROUND(EXTRACT(epoch FROM AVG(completed_at - created_at))
+                                  / 86400.0, 1)  [days, float]
+                            (AVG naturally excludes rows where completed_at IS NULL)
+        """
+        _dim_col_map = {
+            Dimension.owner: Task.owner_user_id,
+            # Dimension.status maps to stage_id — Task has no 'status' column.
+            # The stage_id is the workflow state for tasks (same pipeline/stage model).
+            Dimension.status: Task.stage_id,
+            Dimension.priority: Task.priority,
+        }
+
+        # --- Build dimension SELECT + GROUP BY expressions ---
+        dim_labels: list[str] = []
+        select_dim: list = []
+        group_by: list = []
+
+        for dim in spec.dimensions:
+            if dim == Dimension.date_period:
+                raw = func.date_trunc(
+                    spec.period_bucket.value,
+                    func.timezone(ws_tz, Task.created_at),
+                )
+                select_dim.append(raw.label("date_period"))
+                group_by.append(raw)
+                dim_labels.append("date_period")
+            else:
+                col = _dim_col_map[dim]
+                select_dim.append(col.label(dim.value))
+                group_by.append(col)
+                dim_labels.append(dim.value)
+
+        # --- Build measure SELECT expressions ---
+        measure_labels: list[str] = []
+        select_meas: list = []
+
+        for measure in spec.measures:
+            if measure == Measure.count:
+                select_meas.append(func.count().label("count"))
+                measure_labels.append("count")
+            elif measure == Measure.avg_cycle_time:
+                # ROUND requires NUMERIC cast; AVG(interval) excludes NULLs.
+                cycle = func.round(
+                    (
+                        extract("epoch", func.avg(Task.completed_at - Task.created_at))
+                        / 86400.0
+                    ).cast(Numeric),
+                    1,
+                ).label("avg_cycle_time")
+                select_meas.append(cycle)
+                measure_labels.append("avg_cycle_time")
+
+        # --- Build shared WHERE conditions ---
+        where: list = [Task.deleted_at.is_(None)]
+        if spec.workspace_id:
+            where.append(Task.workspace_id == uuid.UUID(str(spec.workspace_id)))
+        if spec.date_from:
+            where.append(
+                Task.created_at
+                >= datetime.datetime.combine(
+                    spec.date_from, datetime.time.min, tzinfo=datetime.UTC
+                )
+            )
+        if spec.date_to:
+            where.append(
+                Task.created_at
+                < datetime.datetime.combine(
+                    spec.date_to + datetime.timedelta(days=1),
+                    datetime.time.min,
+                    tzinfo=datetime.UTC,
+                )
+            )
+
+        _filter_cols = {
+            "owner_user_id": Task.owner_user_id,
+            "stage_id": Task.stage_id,
+            "priority": Task.priority,
+            "pipeline_id": Task.pipeline_id,
+        }
+        for f in spec.filters:
+            col = _filter_cols.get(f.field)
+            if col is None:
+                raise ValueError(
+                    f"Filter field {f.field!r} is not allowed for task aggregation. "
+                    f"Allowed: {sorted(_filter_cols)}"
+                )
+            if f.op == "eq":
+                where.append(col == f.value)
+            elif f.op == "neq":
+                where.append(col != f.value)
+            elif f.op == "in":
+                where.append(col.in_(f.value))
+            elif f.op == "not_in":
+                where.append(col.notin_(f.value))
+
+        # --- Execute main GROUP BY query ---
+        main_stmt = (
+            select(*select_dim, *select_meas)
+            .select_from(Task)
+            .where(*where)
+            .group_by(*group_by)
+        )
+        result = await self._session.execute(main_stmt)
+        raw_rows = result.all()
+
+        agg_rows: list[AggRow] = []
+        for row in raw_rows:
+            dim_vals: dict[str, object] = {}
+            for lbl in dim_labels:
+                val = getattr(row, lbl)
+                if isinstance(val, uuid.UUID):
+                    val = str(val)
+                elif isinstance(val, datetime.datetime):
+                    val = val.strftime("%Y-%m-%d") if lbl == "date_period" else val.isoformat()
+                elif isinstance(val, datetime.date):
+                    val = val.isoformat()
+                dim_vals[lbl] = val
+
+            meas_vals: dict[str, object] = {}
+            for lbl in measure_labels:
+                val = getattr(row, lbl)
+                if val is not None and not isinstance(val, (int, float)):
+                    val = float(val)
+                meas_vals[lbl] = val
+
+            agg_rows.append(AggRow(dimension_values=dim_vals, measure_values=meas_vals))
+
+        # --- Execute totals query (same WHERE, no GROUP BY) ---
+        totals_stmt = select(*select_meas).select_from(Task).where(*where)
+        totals_result = await self._session.execute(totals_stmt)
+        totals_row = totals_result.one()
+
+        totals_vals: dict[str, object] = {}
+        for lbl in measure_labels:
+            val = getattr(totals_row, lbl)
+            if val is not None and not isinstance(val, (int, float)):
+                val = float(val)
+            totals_vals[lbl] = val
+
+        return agg_rows, AggTotals(totals=totals_vals)
 
 
 class TaskTimeEntryRepository:
@@ -502,7 +667,7 @@ class TaskTimeEntryRepository:
             .where(Task.id == task_id, Task.workspace_id == workspace_id)
             .values(
                 spent_seconds=Task.spent_seconds + delta_seconds,
-                updated_at=datetime.datetime.now(datetime.timezone.utc),
+                updated_at=datetime.datetime.now(datetime.UTC),
             )
         )
         await self._session.flush()

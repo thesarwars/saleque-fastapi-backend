@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.csv_coerce import parse_amount_to_cents
 from app.core.exceptions import AppError
+from app.core.schemas import AggregationSpec, AggRow, AggTotals
 from app.modules.deal.models import Deal
 from app.modules.deal.repository import DealRepository, RevenuePoint, StageCount
 from app.modules.deal.schemas import (
@@ -953,3 +954,20 @@ class DealService:
             granularity=granularity,
             tz_name=tz_name,
         )
+
+    # ------------------------------------------------------------------
+    # EPIC-21 / STORY-074 T4 — Report builder aggregation
+    # ------------------------------------------------------------------
+
+    async def aggregate(
+        self,
+        spec: AggregationSpec,
+        *,
+        ws_tz: str = "UTC",
+    ) -> tuple[list[AggRow], AggTotals]:
+        """Delegate to DealRepository.aggregate().
+
+        ``ws_tz`` is an IANA timezone string the caller resolves from
+        WorkspaceService.get_workspace_timezone_currency() before calling here.
+        """
+        return await self._repo.aggregate(spec, ws_tz=ws_tz)

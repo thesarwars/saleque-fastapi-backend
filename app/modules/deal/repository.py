@@ -4,9 +4,10 @@ import base64
 import datetime
 import uuid
 
-from sqlalchemy import Select, func, or_, select, text, update
+from sqlalchemy import Numeric, Select, extract, func, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.schemas import AggregationSpec, AggRow, AggTotals, Dimension, Measure
 from app.modules.deal.models import Deal
 from app.modules.tag.models import RecordTag
 
@@ -678,6 +679,193 @@ class DealRepository:
                 point.amount_cents = db_map[point.bucket_start]
 
         return scaffold
+
+    # ------------------------------------------------------------------
+    # EPIC-21 / STORY-074 T4 — Generic aggregation for report builder
+    # ------------------------------------------------------------------
+
+    async def aggregate(
+        self,
+        spec: AggregationSpec,
+        *,
+        ws_tz: str = "UTC",
+    ) -> tuple[list[AggRow], AggTotals]:
+        """Generic GROUP-BY aggregation on the deals table only (no joins).
+
+        Workspace-scoped (spec.workspace_id) and RLS-enforced via session.
+        deleted_at IS NULL always applied.  All user-supplied values are
+        bound parameters; column names derive from validated enum values only.
+
+        ``ws_tz`` is an IANA timezone string resolved by the caller from
+        WorkspaceService.get_workspace_timezone_currency() and passed in here.
+        The repo binds it as a parameter to date_trunc AT TIME ZONE.
+
+        Column mapping:
+          Dimension.owner       → owner_user_id
+          Dimension.stage       → stage_id
+          Dimension.source      → source
+          Dimension.priority    → priority
+          Dimension.date_period → date_trunc(bucket, created_at AT TIME ZONE ws_tz)
+
+        Measure mapping:
+          count           → COUNT(*)
+          sum_amount      → COALESCE(SUM(amount_cents), 0)  [cents, int]
+          avg_amount      → AVG(amount_cents)               [cents, float]
+          avg_cycle_time  → ROUND(EXTRACT(epoch FROM AVG(closed_at - created_at))
+                                  / 86400.0, 1)             [days, float]
+                            (AVG naturally excludes rows where closed_at IS NULL)
+        """
+        _dim_col_map = {
+            Dimension.owner: Deal.owner_user_id,
+            Dimension.stage: Deal.stage_id,
+            Dimension.source: Deal.source,
+            Dimension.priority: Deal.priority,
+        }
+
+        # --- Build dimension SELECT + GROUP BY expressions ---
+        dim_labels: list[str] = []
+        select_dim: list = []
+        group_by: list = []
+
+        for dim in spec.dimensions:
+            if dim == Dimension.date_period:
+                # func.timezone(zone, col) ≡ col AT TIME ZONE zone in PostgreSQL.
+                # zone and bucket come from validated sources (DB and enum) — safe.
+                raw = func.date_trunc(
+                    spec.period_bucket.value,
+                    func.timezone(ws_tz, Deal.created_at),
+                )
+                select_dim.append(raw.label("date_period"))
+                group_by.append(raw)
+                dim_labels.append("date_period")
+            else:
+                col = _dim_col_map[dim]
+                select_dim.append(col.label(dim.value))
+                group_by.append(col)
+                dim_labels.append(dim.value)
+
+        # --- Build measure SELECT expressions ---
+        measure_labels: list[str] = []
+        select_meas: list = []
+
+        for measure in spec.measures:
+            if measure == Measure.count:
+                select_meas.append(func.count().label("count"))
+                measure_labels.append("count")
+            elif measure == Measure.sum_amount:
+                select_meas.append(
+                    func.coalesce(func.sum(Deal.amount_cents), 0).label("sum_amount")
+                )
+                measure_labels.append("sum_amount")
+            elif measure == Measure.avg_amount:
+                select_meas.append(func.avg(Deal.amount_cents).label("avg_amount"))
+                measure_labels.append("avg_amount")
+            elif measure == Measure.avg_cycle_time:
+                # ROUND(x, n) requires NUMERIC in PG (ROUND(float8, n) not supported).
+                # AVG(interval) naturally ignores NULLs; closed_at IS NULL rows
+                # contribute 0 to count but are excluded from the avg interval.
+                cycle = func.round(
+                    (
+                        extract("epoch", func.avg(Deal.closed_at - Deal.created_at))
+                        / 86400.0
+                    ).cast(Numeric),
+                    1,
+                ).label("avg_cycle_time")
+                select_meas.append(cycle)
+                measure_labels.append("avg_cycle_time")
+
+        # --- Build shared WHERE conditions ---
+        where: list = [Deal.deleted_at.is_(None)]
+        if spec.workspace_id:
+            where.append(Deal.workspace_id == uuid.UUID(str(spec.workspace_id)))
+        if spec.date_from:
+            where.append(
+                Deal.created_at
+                >= datetime.datetime.combine(
+                    spec.date_from, datetime.time.min, tzinfo=datetime.UTC
+                )
+            )
+        if spec.date_to:
+            where.append(
+                Deal.created_at
+                < datetime.datetime.combine(
+                    spec.date_to + datetime.timedelta(days=1),
+                    datetime.time.min,
+                    tzinfo=datetime.UTC,
+                )
+            )
+
+        # ReportFilter whitelist: only these column names are allowed (user input → bound)
+        _filter_cols = {
+            "owner_user_id": Deal.owner_user_id,
+            "stage_id": Deal.stage_id,
+            "source": Deal.source,
+            "priority": Deal.priority,
+            "pipeline_id": Deal.pipeline_id,
+        }
+        for f in spec.filters:
+            col = _filter_cols.get(f.field)
+            if col is None:
+                raise ValueError(
+                    f"Filter field {f.field!r} is not allowed for deal aggregation. "
+                    f"Allowed: {sorted(_filter_cols)}"
+                )
+            if f.op == "eq":
+                where.append(col == f.value)
+            elif f.op == "neq":
+                where.append(col != f.value)
+            elif f.op == "in":
+                where.append(col.in_(f.value))
+            elif f.op == "not_in":
+                where.append(col.notin_(f.value))
+
+        # --- Execute main GROUP BY query ---
+        main_stmt = (
+            select(*select_dim, *select_meas)
+            .select_from(Deal)
+            .where(*where)
+            .group_by(*group_by)
+        )
+        result = await self._session.execute(main_stmt)
+        raw_rows = result.all()
+
+        agg_rows: list[AggRow] = []
+        for row in raw_rows:
+            dim_vals: dict[str, object] = {}
+            for lbl in dim_labels:
+                val = getattr(row, lbl)
+                if isinstance(val, uuid.UUID):
+                    val = str(val)
+                elif isinstance(val, datetime.datetime):
+                    # date_period is a date bucket — return YYYY-MM-DD string
+                    val = val.strftime("%Y-%m-%d") if lbl == "date_period" else val.isoformat()
+                elif isinstance(val, datetime.date):
+                    val = val.isoformat()
+                dim_vals[lbl] = val
+
+            meas_vals: dict[str, object] = {}
+            for lbl in measure_labels:
+                val = getattr(row, lbl)
+                # Decimal from PG NUMERIC/AVG → convert to float
+                if val is not None and not isinstance(val, (int, float)):
+                    val = float(val)
+                meas_vals[lbl] = val
+
+            agg_rows.append(AggRow(dimension_values=dim_vals, measure_values=meas_vals))
+
+        # --- Execute totals query (same WHERE, no GROUP BY) ---
+        totals_stmt = select(*select_meas).select_from(Deal).where(*where)
+        totals_result = await self._session.execute(totals_stmt)
+        totals_row = totals_result.one()
+
+        totals_vals: dict[str, object] = {}
+        for lbl in measure_labels:
+            val = getattr(totals_row, lbl)
+            if val is not None and not isinstance(val, (int, float)):
+                val = float(val)
+            totals_vals[lbl] = val
+
+        return agg_rows, AggTotals(totals=totals_vals)
 
 
 # ---------------------------------------------------------------------------

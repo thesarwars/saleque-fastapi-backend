@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.csv_coerce import parse_amount_to_cents
 from app.core.exceptions import AppError
+from app.core.schemas import AggregationSpec, AggRow, AggTotals
 from app.modules.lead.models import Lead
 from app.modules.lead.repository import LeadRepository, LeadSourceBucket
 from app.modules.lead.schemas import (
@@ -693,3 +694,20 @@ class LeadService:
         return LeadImportOut(
             imported=succeeded, failed=len(results) - succeeded, total=len(results), results=results
         )
+
+    # ------------------------------------------------------------------
+    # EPIC-21 / STORY-074 T4 — Report builder aggregation
+    # ------------------------------------------------------------------
+
+    async def aggregate(
+        self,
+        spec: AggregationSpec,
+        *,
+        ws_tz: str = "UTC",
+    ) -> tuple[list[AggRow], AggTotals]:
+        """Delegate to LeadRepository.aggregate().
+
+        ``ws_tz`` is an IANA timezone string the caller resolves from
+        WorkspaceService.get_workspace_timezone_currency() before calling here.
+        """
+        return await self._repo.aggregate(spec, ws_tz=ws_tz)
