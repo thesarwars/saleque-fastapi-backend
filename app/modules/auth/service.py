@@ -223,6 +223,18 @@ class AuthService:
             return None
         return user.email
 
+    async def get_user_full_name(self, user_id: uuid.UUID) -> str | None:
+        """Return the full_name for a user, or None if not found.
+
+        Used by the report service for owner-dimension label resolution:
+        owner_user_id (UUID) → human-readable display name.
+        Mirrors the get_user_email pattern; delegates to UserRepository.
+        """
+        user = await self.users.get_by_id(user_id)
+        if user is None:
+            return None
+        return user.full_name
+
     async def get_user_phone(self, user_id: uuid.UUID) -> str | None:
         """Return the E.164 phone for a user, or None if absent/not found."""
         user = await self.users.get_by_id(user_id)
