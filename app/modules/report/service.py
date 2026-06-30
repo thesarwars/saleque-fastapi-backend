@@ -19,12 +19,13 @@ import hashlib
 import io
 import json
 import uuid
+from typing import Any
 
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import AppError
-from app.core.schemas import AggRow, AggTotals, Dimension, ReportKind
+from app.core.schemas import AggRow, AggTotals, ReportKind
 from app.modules.activity.service import ActivityService
 from app.modules.auth.service import AuthService
 from app.modules.deal.service import DealService
@@ -210,7 +211,7 @@ class ReportService:
         report_id: uuid.UUID,
         *,
         workspace_id: uuid.UUID,
-        **fields,
+        **fields: Any,
     ) -> Report:
         """Apply partial updates to a saved report.
 

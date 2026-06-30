@@ -21,6 +21,7 @@ from app.modules.onboarding.api.internal import router as onboarding_router
 from app.modules.organization.api.internal import router as member_router
 from app.modules.pipeline.api.internal import router as pipeline_router
 from app.modules.realtime.api.internal import router as realtime_router
+from app.modules.report.api.internal import router as report_router
 from app.modules.search.api.internal import router as search_router
 from app.modules.tag.api.internal import record_tag_router, tag_router
 from app.modules.task.api.internal import router as task_router
@@ -48,6 +49,7 @@ router.include_router(notification_router)
 router.include_router(notification_pref_router)
 router.include_router(search_router)
 router.include_router(realtime_router)
+router.include_router(report_router)
 router.include_router(analytics_router)
 router.include_router(onboarding_router)
 router.include_router(get_started_router)

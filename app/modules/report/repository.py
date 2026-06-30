@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import datetime
 import uuid
+from typing import Any
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -46,7 +47,7 @@ class ReportRepository:
         workspace_id: uuid.UUID,
         owner_user_id: uuid.UUID,
         name: str,
-        definition: dict,
+        definition: dict[str, Any],
         visibility: str = "private",
     ) -> Report:
         """Insert a new Report row and return it after flush.
@@ -133,7 +134,7 @@ class ReportRepository:
     # Update
     # ------------------------------------------------------------------
 
-    async def update(self, report: Report, **fields) -> Report:
+    async def update(self, report: Report, **fields: Any) -> Report:
         """Apply ``fields`` as attribute updates to the report and flush.
 
         Touches ``updated_at`` so the row is always visible as recently
