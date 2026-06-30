@@ -6,6 +6,7 @@ import uuid
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import AppError
+from app.core.schemas import AggregationSpec, AggRow, AggTotals
 from app.modules.tag.repository import TagRepository
 from app.modules.tag.schemas import TagOut
 from app.modules.task.models import Task
@@ -60,7 +61,7 @@ async def _notify_task_assigned(
 
 
 def _utcnow() -> datetime.datetime:
-    return datetime.datetime.now(datetime.timezone.utc)
+    return datetime.datetime.now(datetime.UTC)
 
 
 class TaskService:
@@ -768,3 +769,20 @@ class TaskService:
                 )
             )
         return BoardOut(stages=board_stages)
+
+    # ------------------------------------------------------------------
+    # EPIC-21 / STORY-074 T4 — Report builder aggregation
+    # ------------------------------------------------------------------
+
+    async def aggregate(
+        self,
+        spec: AggregationSpec,
+        *,
+        ws_tz: str = "UTC",
+    ) -> tuple[list[AggRow], AggTotals]:
+        """Delegate to TaskRepository.aggregate().
+
+        ``ws_tz`` is an IANA timezone string the caller resolves from
+        WorkspaceService.get_workspace_timezone_currency() before calling here.
+        """
+        return await self._repo.aggregate(spec, ws_tz=ws_tz)
