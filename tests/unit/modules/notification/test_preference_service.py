@@ -5,7 +5,7 @@ from __future__ import annotations
 import datetime
 import uuid
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from app.core.exceptions import AppError
@@ -46,7 +46,12 @@ async def test_matrix_returns_all_registry_kinds_with_defaults() -> None:
     svc = _svc()
     svc._pref_repo.list_for_user = AsyncMock(return_value=[])
 
-    matrix = await svc.get_matrix(uuid.uuid7(), sms_opt_in=False)
+    # push_available mirrors VAPID config (EPIC-26 / STORY-070); pin it off here.
+    with patch(
+        "app.modules.notification.service.get_settings",
+        return_value=SimpleNamespace(push_enabled=False),
+    ):
+        matrix = await svc.get_matrix(uuid.uuid7(), sms_opt_in=False)
 
     assert len(matrix.items) == len(EVENT_KINDS)
     assert {i.event_kind for i in matrix.items} == set(EVENT_KINDS)
@@ -56,6 +61,22 @@ async def test_matrix_returns_all_registry_kinds_with_defaults() -> None:
     assert (task.in_app, task.email, task.sms, task.push) == (True, True, False, False)
     assert task.produces_notifications is True
     assert task.push_available is False
+
+
+@pytest.mark.asyncio
+async def test_matrix_push_available_reflects_vapid_configured() -> None:
+    """When VAPID is configured, push_available flips to True (STORY-070)."""
+    svc = _svc()
+    svc._pref_repo.list_for_user = AsyncMock(return_value=[])
+
+    with patch(
+        "app.modules.notification.service.get_settings",
+        return_value=SimpleNamespace(push_enabled=True),
+    ):
+        matrix = await svc.get_matrix(uuid.uuid7(), sms_opt_in=False)
+
+    task = next(i for i in matrix.items if i.event_kind == "task.assigned")
+    assert task.push_available is True
 
 
 @pytest.mark.asyncio
@@ -113,15 +134,44 @@ async def test_toggle_sms_with_opt_in_succeeds_and_audits() -> None:
 
 
 @pytest.mark.asyncio
-async def test_push_toggle_rejected() -> None:
+async def test_push_toggle_rejected_when_vapid_unconfigured() -> None:
     svc = _svc()
-    with pytest.raises(AppError) as ei:
+    with (
+        patch(
+            "app.modules.notification.service.get_settings",
+            return_value=SimpleNamespace(push_enabled=False),
+        ),
+        pytest.raises(AppError) as ei,
+    ):
         await svc.update(
             uuid.uuid7(), "task.assigned", PreferenceUpdateIn(push=True), sms_opt_in=True
         )
     assert ei.value.status_code == 422
     assert ei.value.code == "E_PUSH_UNAVAILABLE"
     svc._pref_repo.upsert.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_push_toggle_accepted_when_vapid_configured() -> None:
+    """With VAPID configured, enabling push persists the preference (STORY-070)."""
+    svc = _svc()
+    svc._pref_repo.upsert = AsyncMock(return_value=_row("task.assigned", push=True))
+
+    with patch(
+        "app.modules.notification.service.get_settings",
+        return_value=SimpleNamespace(push_enabled=True),
+    ):
+        out = await svc.update(
+            uuid.uuid7(),
+            "task.assigned",
+            PreferenceUpdateIn(push=True),
+            sms_opt_in=True,
+            organization_id=uuid.uuid7(),
+            ip_address="1.2.3.4",
+        )
+
+    assert out.push is True
+    svc._pref_repo.upsert.assert_awaited_once()
 
 
 @pytest.mark.asyncio

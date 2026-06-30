@@ -26,6 +26,7 @@ dependencies = [
     "boto3>=1.43.30",
     "openpyxl>=3.1.0",
     "pandas>=2.2.0",
+    "pywebpush>=2.3.0",
 ]
 
 [project.scripts]
@@ -254,4 +255,57 @@ forbidden_modules = [
 ]
 # Only direct imports are forbidden — get_started orchestrates via service
 # layers, which are free to use their own repos internally.
+allow_indirect_imports = "True"
+
+# ---------------------------------------------------------------------------
+# import-linter: enforce realtime module boundary (EPIC-26, STORY-069)
+# ---------------------------------------------------------------------------
+# Run: uv run lint-imports
+#
+# The realtime module owns web-push subscriptions and SSE ticket issuance.
+# It must NOT reach into other modules' models or repositories directly;
+# it reads notification data only via NotificationService.
+#
+# These contracts PASS today (the code is correct) and will FAIL if someone
+# adds a direct foreign model/repo import inside app/modules/realtime/.
+# ---------------------------------------------------------------------------
+
+[[tool.importlinter.contracts]]
+name = "realtime must not directly import other modules' models or repositories"
+type = "forbidden"
+source_modules = ["app.modules.realtime"]
+forbidden_modules = [
+    "app.modules.activity.models",
+    "app.modules.activity.repository",
+    "app.modules.attachment.models",
+    "app.modules.attachment.repository",
+    "app.modules.auth.models",
+    "app.modules.auth.repository",
+    "app.modules.deal.models",
+    "app.modules.deal.repository",
+    "app.modules.lead.models",
+    "app.modules.lead.repository",
+    "app.modules.notification.models",
+    "app.modules.notification.repository",
+    "app.modules.pipeline.models",
+    "app.modules.pipeline.repository",
+    "app.modules.tag.models",
+    "app.modules.tag.repository",
+    "app.modules.task.models",
+    "app.modules.task.repository",
+    "app.modules.workspace.repository",
+]
+# Only direct imports are forbidden — realtime may call services that
+# internally use models (the correct layering).  Realtime reads notification
+# data only via NotificationService, never by importing notification.models
+# or notification.repository directly.
+allow_indirect_imports = "True"
+
+[[tool.importlinter.contracts]]
+name = "notification must not import realtime"
+type = "forbidden"
+source_modules = ["app.modules.notification"]
+forbidden_modules = ["app.modules.realtime"]
+# Prevent circular dependency: realtime depends on notification (via service);
+# notification must never import back into realtime.
 allow_indirect_imports = "True"

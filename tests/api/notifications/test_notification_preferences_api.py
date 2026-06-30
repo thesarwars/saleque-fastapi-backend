@@ -157,8 +157,15 @@ async def test_patch_sms_without_opt_in_409() -> None:
 
 @pytest.mark.asyncio
 async def test_patch_push_rejected_422() -> None:
+    """When VAPID is unconfigured, enabling push is rejected (STORY-070)."""
     app = _app()
-    with _patched(sms_opt_in=True):
+    with (
+        _patched(sms_opt_in=True),
+        patch(
+            "app.modules.notification.service.get_settings",
+            return_value=SimpleNamespace(push_enabled=False),
+        ),
+    ):
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             resp = await client.patch(
                 "/api/internal/notification-preferences/task.assigned", json={"push": True}
