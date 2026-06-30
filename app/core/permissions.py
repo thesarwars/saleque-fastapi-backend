@@ -95,6 +95,9 @@ PERMISSIONS: frozenset[str] = frozenset(
         # Campaigns / AI
         "manage:campaign:workspace",
         "manage:ai:workspace",
+        # Integrations
+        "manage:integration:workspace",
+        "read:integration:workspace",
         # Wildcard (owner only)
         "*",
     }
@@ -128,6 +131,8 @@ ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
             "delete:tag:workspace",
             "manage:campaign:workspace",
             "manage:ai:workspace",
+            "manage:integration:workspace",
+            "read:integration:workspace",
             "read:report:workspace",
             "create:report:own",
             "manage:report:workspace",
@@ -168,6 +173,8 @@ ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
             "manage:pipeline:workspace",
             "manage:campaign:workspace",
             "manage:ai:workspace",
+            "manage:integration:workspace",
+            "read:integration:workspace",
             "read:report:workspace",
             "create:report:own",
             "manage:report:workspace",
@@ -211,6 +218,7 @@ ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
             "restore:trash:workspace",
             "read:tag:workspace",
             "create:tag:workspace",
+            "read:integration:workspace",
             "read:report:workspace",
             "create:report:own",
             "read:search:workspace",
@@ -245,6 +253,7 @@ ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
         {
             "read:workspace:org",
             "read:tag:workspace",
+            "read:integration:workspace",
             "read:report:workspace",
             "read:search:workspace",
             "read:lead:workspace",
