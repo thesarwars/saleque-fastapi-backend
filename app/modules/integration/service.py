@@ -275,6 +275,128 @@ class IntegrationService:
         return ConfigResponse(kind=kind, config=cfg)
 
     # ------------------------------------------------------------------
+    # Complete Slack OAuth (T8 — OAuth callback handler)
+    # ------------------------------------------------------------------
+
+    async def complete_slack_oauth(
+        self,
+        *,
+        code: str,
+        state: str,
+    ) -> str:
+        """Verify the Slack OAuth callback, exchange the code, and persist tokens.
+
+        Steps
+        -----
+        1. Verify the HMAC signature on ``state`` via ``verify_oauth_state``.
+        2. Confirm the Redis nonce exists (CSRF guard) and delete it atomically.
+        3. Extract ``workspace_id`` and ``organization_id`` from the state payload.
+        4. Exchange the authorization ``code`` for a bot token via SlackClient.
+        5. Encrypt the token and upsert the workspace_integrations row to
+           ``status='connected'``.
+        6. Return the frontend redirect URL for the browser.
+
+        Tokens are NEVER logged.
+
+        Raises
+        ------
+        AppError(400) : Invalid state signature, expired nonce, or Slack error.
+        """
+        from app.core.redis import get_redis
+        from app.core.security import hash_token, verify_oauth_state
+        from app.integrations.slack_client import SlackAPIError, SlackClient
+        from app.modules.auth.redis_keys import oauth_state_key
+
+        # Step 1: Verify HMAC signature.
+        try:
+            payload = verify_oauth_state(state, secret=self._settings.jwt_secret)
+        except ValueError as exc:
+            raise AppError(
+                code="E_OAUTH_STATE_INVALID",
+                message="Invalid OAuth state.",
+                status_code=400,
+            ) from exc
+
+        # Step 2: Check and atomically delete the Redis nonce (CSRF guard).
+        redis = get_redis()
+        nonce_key = oauth_state_key(hash_token(state))
+        deleted = await redis.delete(nonce_key)
+        if not deleted:
+            raise AppError(
+                code="E_OAUTH_STATE_EXPIRED",
+                message="OAuth state expired or already used.",
+                status_code=400,
+            )
+
+        # Step 3: Extract scoped IDs from the signed payload.
+        try:
+            workspace_id = uuid.UUID(str(payload["workspace_id"]))
+            organization_id = uuid.UUID(str(payload["organization_id"]))
+        except (KeyError, ValueError) as exc:
+            raise AppError(
+                code="E_OAUTH_STATE_INVALID",
+                message="OAuth state payload missing workspace context.",
+                status_code=400,
+            ) from exc
+
+        # Step 4: Exchange the code for a bot token.
+        if not self._settings.slack_enabled:
+            raise AppError(
+                code="E_NOT_AVAILABLE",
+                message="Slack integration is not configured.",
+                status_code=422,
+            )
+        slack = SlackClient(
+            client_id=self._settings.slack_client_id,
+            client_secret=self._settings.slack_client_secret,
+        )
+        try:
+            token_response = await slack.exchange_code(
+                code=code,
+                redirect_uri=self._settings.slack_oauth_redirect_uri,
+            )
+        except SlackAPIError as exc:
+            raise AppError(
+                code="E_SLACK_OAUTH_FAILED",
+                message="Slack OAuth code exchange failed.",
+                status_code=400,
+            ) from exc
+
+        # Extract fields from the Slack response — never log the raw token.
+        access_token: str = str(token_response.get("access_token", ""))
+        team: Any = token_response.get("team", {})
+        team_id: str = str(team.get("id", ""))
+        team_name: str = str(team.get("name", ""))
+        scopes: str = str(token_response.get("scope", ""))
+
+        # Step 5: Encrypt token and upsert the row.
+        access_token_encrypted = self._crypto.encrypt(access_token)
+        row = await self._repo.get_by_kind(workspace_id, "slack")
+        if row is None:
+            await self._repo.create(
+                organization_id=organization_id,
+                workspace_id=workspace_id,
+                kind="slack",
+                status="connected",
+                access_token_encrypted=access_token_encrypted,
+                scopes=scopes,
+                external_account_id=team_id,
+                external_account_name=team_name,
+            )
+        else:
+            await self._repo.update(
+                row,
+                status="connected",
+                access_token_encrypted=access_token_encrypted,
+                scopes=scopes,
+                external_account_id=team_id,
+                external_account_name=team_name,
+            )
+
+        # Step 6: Return the frontend redirect URL.
+        return f"{self._settings.frontend_url}/integrations?connected=slack"
+
+    # ------------------------------------------------------------------
     # Notify (called by deal event handlers — T8 / async workers)
     # ------------------------------------------------------------------
 

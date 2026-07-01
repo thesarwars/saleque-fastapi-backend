@@ -37,6 +37,43 @@ from app.modules.search.service import enqueue_search_index
 
 logger = logging.getLogger(__name__)
 
+
+def _enqueue_integration_event(
+    workspace_id: uuid.UUID,
+    organization_id: uuid.UUID,
+    event_kind: str,
+    deal: DealOut,
+) -> None:
+    """Fire-and-forget: enqueue an integration dispatch event post-commit.
+
+    Uses `.delay(...)` so the Celery task runs asynchronously and the web
+    request is never blocked on Slack delivery.  Any enqueue failure is
+    swallowed — integration delivery must never fail a deal mutation.
+    """
+    try:
+        from app.workers.tasks.integrations import dispatch_event
+
+        dispatch_event.delay(
+            str(workspace_id),
+            str(organization_id),
+            event_kind,
+            {
+                "deal_id": str(deal.id),
+                "deal_name": deal.name,
+                "amount_cents": deal.amount_cents,
+                "currency": deal.currency,
+                "owner_user_id": str(deal.owner_user_id),
+                "stage_id": str(deal.stage_id),
+            },
+        )
+    except Exception:
+        logger.debug(
+            "integration: failed to enqueue dispatch_event for deal=%s event=%s",
+            getattr(deal, "id", None),
+            event_kind,
+            exc_info=True,
+        )
+
 router = APIRouter(prefix="/deals", tags=["deals"])
 
 
@@ -259,7 +296,10 @@ async def update_deal(
     await session.commit()
     enqueue_search_index("deal", deal_id, ws, "upsert")
     await _publish_deal_update(ws, deal_id, action, stage_id=deal.stage_id)
-    return DealOut.model_validate(deal)
+    deal_out = DealOut.model_validate(deal)
+    if stage_changed:
+        _enqueue_integration_event(ws, uuid.UUID(claims.org_id), DEAL_STAGE_CHANGED, deal_out)
+    return deal_out
 
 
 @router.delete(
@@ -328,7 +368,9 @@ async def win_deal(
     await session.commit()
     enqueue_search_index("deal", deal_id, ws, "upsert")
     await _publish_deal_update(ws, deal_id, DEAL_WON, stage_id=deal.stage_id)
-    return DealOut.model_validate(deal)
+    deal_out = DealOut.model_validate(deal)
+    _enqueue_integration_event(ws, uuid.UUID(claims.org_id), DEAL_WON, deal_out)
+    return deal_out
 
 
 @router.post(
@@ -374,4 +416,6 @@ async def lose_deal(
     await session.commit()
     enqueue_search_index("deal", deal_id, ws, "upsert")
     await _publish_deal_update(ws, deal_id, DEAL_LOST, stage_id=deal.stage_id)
-    return DealOut.model_validate(deal)
+    deal_out = DealOut.model_validate(deal)
+    _enqueue_integration_event(ws, uuid.UUID(claims.org_id), DEAL_LOST, deal_out)
+    return deal_out

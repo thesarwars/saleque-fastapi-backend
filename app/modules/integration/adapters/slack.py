@@ -85,8 +85,15 @@ class SlackAdapter(Adapter):
             )
 
         # Build a signed CSRF state token and store a nonce in Redis.
+        # workspace_id and organization_id are embedded so the OAuth callback
+        # (T8) can scope the row update without a separate auth token.
         state = sign_oauth_state(
-            {"nonce": str(generate_uuid7()), "provider": "slack"},
+            {
+                "nonce": str(generate_uuid7()),
+                "provider": "slack",
+                "workspace_id": str(ctx.workspace_id),
+                "organization_id": str(ctx.organization_id),
+            },
             secret=ctx.settings.jwt_secret,
         )
         redis = get_redis()
