@@ -196,14 +196,24 @@ class IntegrationService:
         organization_id: uuid.UUID,
         kind: str,
     ) -> None:
-        """Revoke access and reset the integration to 'disconnected'.
+        """Revoke access, clear credentials, and soft-delete the integration row.
 
         Raises AppError(404) when the integration has no live row (i.e. was
-        never connected or has been soft-deleted).
+        never connected or has already been soft-deleted).
 
-        The adapter is responsible for clearing tokens and updating the row
-        status.  The row itself is NOT soft-deleted by this call — soft-delete
-        is a separate admin operation.
+        Sequence
+        --------
+        1. Adapter clears token columns, revokes the provider token, and sets
+           ``status='disconnected'`` on the row.
+        2. Service soft-deletes the row (sets ``deleted_at``) so the partial
+           unique index ``(workspace_id, kind) WHERE deleted_at IS NULL`` is
+           freed for a fresh connect/reconnect.
+
+        Reconnect path: ``connect()`` calls ``get_by_kind`` which filters
+        ``deleted_at IS NULL`` → returns None after disconnect → creates a
+        NEW row without violating the partial unique constraint.
+
+        No code path ever hard-deletes the row (no-permanent-deletes rule).
         """
         adapter = get_adapter(kind)
         row = await self._repo.get_by_kind(workspace_id, kind)
@@ -215,6 +225,9 @@ class IntegrationService:
             )
         ctx = self._make_ctx(workspace_id, organization_id, row)
         await adapter.disconnect(ctx)
+        # Row lifecycle is managed here, not in the adapter.  Soft-delete frees
+        # the partial unique index so a subsequent connect() can insert a fresh row.
+        await self._repo.soft_delete(row)
 
     # ------------------------------------------------------------------
     # Config

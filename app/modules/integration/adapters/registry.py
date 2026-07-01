@@ -27,6 +27,18 @@ from app.modules.integration.adapters.base import Adapter
 #: Start with an empty dict; concrete adapters self-register by appending here.
 ADAPTERS: dict[str, Adapter] = {}
 
+# T5 — Slack (OAuth-based, connectable)
+from app.modules.integration.adapters.slack import SlackAdapter  # noqa: E402
+
+ADAPTERS["slack"] = SlackAdapter()
+
+# T6 — Stripe and Google stubs (non-connectable / coming-soon)
+from app.modules.integration.adapters.stripe import StripeAdapter  # noqa: E402
+from app.modules.integration.adapters.google import GoogleAdapter  # noqa: E402
+
+ADAPTERS["stripe"] = StripeAdapter()
+ADAPTERS["google"] = GoogleAdapter()
+
 
 def get_adapter(kind: str) -> Adapter:
     """Return the registered Adapter for *kind*.
