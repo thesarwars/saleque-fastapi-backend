@@ -33,9 +33,10 @@ from app.modules.integration.adapters.slack import SlackAdapter  # noqa: E402
 ADAPTERS["slack"] = SlackAdapter()
 
 # T6 — Stripe and Google stubs (non-connectable / coming-soon)
-from app.modules.integration.adapters.stripe import StripeAdapter  # noqa: E402
 from app.modules.integration.adapters.google import GoogleAdapter  # noqa: E402
+from app.modules.integration.adapters.stripe import StripeAdapter  # noqa: E402
 
+# Registration order controls marketplace card ordering (slack, stripe, google).
 ADAPTERS["stripe"] = StripeAdapter()
 ADAPTERS["google"] = GoogleAdapter()
 
