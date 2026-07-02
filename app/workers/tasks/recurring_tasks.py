@@ -72,6 +72,26 @@ by ``recurrence_due_sweep`` instead). The worker itself re-validates
 ``recurrence_enabled``/``recurring_rule`` and is idempotent, so a caller that
 enqueues a bit too eagerly is still safe.
 
+Outbound calendar sync for spawned occurrences (review-gate FIX 1)
+---------------------------------------------------------------------
+``spawn_next_occurrence`` inserts the next occurrence via a direct
+``pg_insert(Task)`` — it never goes through the task API routes, so none of
+the ``enqueue_task_sync(...)`` calls those routes make on create/update/
+complete/delete would ever fire for a spawned instance. Without an explicit
+trigger here, every spawned recurring task would be durably created in
+Postgres but silently invisible on its assignee's Google Calendar. This
+worker therefore calls ``calendar_sync.enqueue_task_sync(inserted_id,
+workspace_id, organization_id)`` itself — mirroring the task API's own
+POST-COMMIT enqueue pattern — but ONLY after a SUCCESSFUL insert
+(``inserted_id is not None``) AND only once the ``session.begin()`` block
+above has actually committed (never from inside the open transaction: a
+rolled-back insert must never enqueue a sync for a task that doesn't
+durably exist). The ON-CONFLICT-DO-NOTHING replay/no-op path never reaches
+this call. ``enqueue_task_sync`` never raises (best-effort, swallowed) and
+the outbound sync worker re-resolves the task fresh and independently
+decides create/update/remove/no-op, so this is a cheap unconditional
+trigger, not a correctness gate.
+
 P5 — perf note
 ---------------
 ``test_bulk_spawn_perf_smoke`` spawns a few hundred instances in a loop and
@@ -97,6 +117,7 @@ from app.modules.task import recurrence
 from app.modules.task.models import Task
 from app.modules.task.repository import TaskRepository
 from app.workers.celery_app import celery_app
+from app.workers.tasks.calendar_sync import enqueue_task_sync
 
 logger = logging.getLogger(__name__)
 
@@ -166,6 +187,14 @@ async def _spawn_next_occurrence_async(
     ws_uuid = uuid.UUID(workspace_id)
     org_uuid = uuid.UUID(organization_id)
     tid = uuid.UUID(task_id)
+
+    # Stashed by the success path below (FIX 1) so the outbound calendar
+    # sync can be enqueued AFTER the ``session.begin()`` block below has
+    # committed — never from inside the open transaction. Stays ``None`` for
+    # every other return path (not found / off-switch / exhausted / replay
+    # no-op / etc.), so those never enqueue a sync.
+    spawned_task_id: uuid.UUID | None = None
+    spawn_result: dict | None = None
 
     token = set_rls_bypass(True)
     try:
@@ -333,12 +362,29 @@ async def _spawn_next_occurrence_async(
                 occurrence_idx,
                 next_dt.isoformat(),
             )
-            return {
+            # Stashed for the POST-COMMIT calendar-sync enqueue below (FIX
+            # 1) — NOT enqueued here, inside the still-open transaction.
+            spawned_task_id = inserted_id
+            spawn_result = {
                 "spawned": True,
                 "task_id": str(inserted_id),
                 "occurrence_idx": occurrence_idx,
                 "due_at": next_dt.isoformat(),
             }
+
+        # POST-COMMIT (FIX 1): the ``async with ... session.begin()`` block
+        # above has now committed, so the spawned task durably exists.
+        # Enqueue the SAME outbound Google Calendar sync the task API routes
+        # trigger on create/update/complete/delete — this direct pg_insert()
+        # bypasses those routes entirely, so nothing else would ever sync
+        # the new instance onto its assignee's calendar. Only reached on the
+        # successful-insert path (every other branch above returns early,
+        # leaving ``spawned_task_id`` at its ``None`` default) — the
+        # ON-CONFLICT-DO-NOTHING replay/no-op path never enqueues.
+        if spawned_task_id is not None:
+            enqueue_task_sync(spawned_task_id, ws_uuid, org_uuid)
+        assert spawn_result is not None  # noqa: S101 — only reached via the success path above
+        return spawn_result
     except Exception as exc:
         logger.exception(
             "tasks.spawn_next_occurrence: error task=%s ws=%s: %s",

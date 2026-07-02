@@ -377,6 +377,96 @@ async def test_spawn_creates_exactly_one_next_instance() -> None:
 
 
 # ---------------------------------------------------------------------------
+# Outbound calendar sync enqueue on spawn (review-gate FIX 1)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.integration
+async def test_spawn_enqueues_outbound_calendar_sync_for_new_task() -> None:
+    """A successful spawn must enqueue an outbound Google Calendar sync for
+    the NEWLY spawned task id.
+
+    ``spawn_next_occurrence`` inserts the next occurrence via a direct
+    ``pg_insert(Task)`` — it never goes through the task API routes, so
+    nothing else would ever trigger ``calendar_sync.enqueue_task_sync`` for
+    it (review-gate FIX 1: spawned recurring occurrences were previously
+    invisible on the assignee's Google Calendar).
+    """
+    from app.workers.tasks.recurring_tasks import _spawn_next_occurrence_async
+
+    async with _seeded_workspace("spawn-calendar-sync") as fx:
+        due = _utc(2026, 8, 3)  # a Monday
+        async with _new_session() as session, session.begin():
+            await _set_bypass(session)
+            root_id = await _insert_task(
+                session,
+                org_id=fx.org_id,
+                ws_id=fx.ws_id,
+                owner_user_id=fx.user_id,
+                pipeline_id=fx.pipeline_id,
+                stage_id=fx.done_stage_id,
+                name="Weekly standup notes (calendar sync)",
+                due_at=due,
+                completed_at=due,
+                recurring_rule="FREQ=WEEKLY;BYDAY=MO",
+                recurrence_spawn_on="completed_at",
+            )
+
+        with patch("app.workers.tasks.recurring_tasks.enqueue_task_sync") as mock_enqueue:
+            result = await _spawn_next_occurrence_async(
+                task_id=str(root_id), workspace_id=str(fx.ws_id), organization_id=str(fx.org_id)
+            )
+
+        assert result["spawned"] is True, result
+        new_task_id = uuid.UUID(result["task_id"])
+
+        mock_enqueue.assert_called_once_with(new_task_id, fx.ws_id, fx.org_id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.integration
+async def test_replay_no_op_does_not_enqueue_calendar_sync() -> None:
+    """A replayed spawn (ON CONFLICT DO NOTHING no-op) must NOT enqueue an
+    outbound calendar sync — only a genuinely NEW row triggers one, keeping
+    the D1 idempotency guarantee intact for the calendar-sync trigger too.
+    """
+    from app.workers.tasks.recurring_tasks import _spawn_next_occurrence_async
+
+    async with _seeded_workspace("spawn-calendar-sync-replay") as fx:
+        due = _utc(2026, 8, 3)
+        async with _new_session() as session, session.begin():
+            await _set_bypass(session)
+            root_id = await _insert_task(
+                session,
+                org_id=fx.org_id,
+                ws_id=fx.ws_id,
+                owner_user_id=fx.user_id,
+                pipeline_id=fx.pipeline_id,
+                stage_id=fx.done_stage_id,
+                name="Idempotent calendar-sync series",
+                due_at=due,
+                completed_at=due,
+                recurring_rule="FREQ=DAILY",
+                recurrence_spawn_on="completed_at",
+            )
+
+        kwargs = dict(
+            task_id=str(root_id), workspace_id=str(fx.ws_id), organization_id=str(fx.org_id)
+        )
+        with patch("app.workers.tasks.recurring_tasks.enqueue_task_sync") as mock_enqueue:
+            first = await _spawn_next_occurrence_async(**kwargs)
+            second = await _spawn_next_occurrence_async(**kwargs)
+
+        assert first["spawned"] is True
+        assert second["spawned"] is False
+        assert second["reason"] == "already_exists"
+        # Exactly ONE call total (from `first`'s successful spawn) — `second`
+        # (the replay no-op) must NOT have triggered a second enqueue.
+        mock_enqueue.assert_called_once()
+
+
+# ---------------------------------------------------------------------------
 # D1 — replay idempotency
 # ---------------------------------------------------------------------------
 
