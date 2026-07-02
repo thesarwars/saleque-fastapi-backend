@@ -7,15 +7,12 @@ GET  /api/internal/calendar/google/callback      OAuth callback (no JWT)        
 POST /api/internal/calendar/google/disconnect    disconnect (JWT)                    — T8 (done)
 GET  /api/internal/calendar/status               connection status (JWT)             — T8 (done)
 POST /api/internal/calendar/jobs/sync            admin trigger (JWT + manage:integration:workspace)
-                                                  — T11 (still a stub)
+                                                  — T11 (done)
 
-Connect/callback/disconnect/status now delegate to the real
-``CalendarService`` implementation (T8). Only ``/jobs/sync`` still surfaces a
-501 "not implemented" AppError by catching ``NotImplementedError`` from the
-``CalendarService.admin_trigger`` stub — T11 fills that in. The
-``except NotImplementedError`` clauses on the T8 routes are now dead code in
-practice (kept as a defensive fallback) since their service methods no longer
-raise it.
+Every route now delegates to the real ``CalendarService`` implementation
+(T8/T11). The ``except NotImplementedError`` clauses below are dead code in
+practice (kept as a defensive fallback) since no service method raises it
+anymore.
 
 Router registration note: this router is included from
 ``app/api/internal.py`` (the module-router aggregation seam) with the
@@ -42,6 +39,7 @@ from app.core.permissions import require
 from app.core.security import AccessClaims
 from app.modules.auth.models import User
 from app.modules.calendar.schemas import (
+    CalendarAdminSyncResponse,
     CalendarConnectStartResponse,
     CalendarStatusResponse,
 )
@@ -186,6 +184,7 @@ async def get_calendar_status(
 
 @router.post(
     "/jobs/sync",
+    response_model=CalendarAdminSyncResponse,
     status_code=status.HTTP_202_ACCEPTED,
     dependencies=[require("manage:integration:workspace")],
 )
@@ -193,17 +192,17 @@ async def trigger_calendar_sync(
     user: Annotated[User, Depends(get_current_user)],  # noqa: ARG001 — auth guard only
     claims: Annotated[AccessClaims, Depends(get_access_claims)],
     session: Annotated[AsyncSession, Depends(get_db)],
-) -> dict[str, str]:
+) -> CalendarAdminSyncResponse:
     """Admin-trigger an inbound poll + outbound reconcile sweep for the caller's workspace.
 
-    Filled by T11 — see ``CalendarService.admin_trigger``. Permission-guarded
-    by ``manage:integration:workspace`` (P1); 202 on successful enqueue, 403
-    for non-privileged callers (enforced by the ``require(...)`` dependency),
-    422 when Google Calendar sync is not configured.
+    See ``CalendarService.admin_trigger`` (T11). Permission-guarded by
+    ``manage:integration:workspace`` (P1); 202 on successful enqueue, 403 for
+    non-privileged callers (enforced by the ``require(...)`` dependency), 422
+    when Google Calendar sync is not configured. Enqueue-only — this route
+    never runs the inbound poll or outbound reconcile synchronously.
     """
     svc = CalendarService(session)
     try:
-        await svc.admin_trigger(workspace_id=uuid.UUID(claims.workspace_id))
+        return await svc.admin_trigger(workspace_id=uuid.UUID(claims.workspace_id))
     except NotImplementedError as exc:
         raise _not_implemented(exc) from exc
-    return {"status": "enqueued"}

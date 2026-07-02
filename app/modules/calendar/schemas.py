@@ -59,3 +59,16 @@ class CalendarConnectStartResponse(BaseModel):
     """
 
     auth_url: str
+
+
+class CalendarAdminSyncResponse(BaseModel):
+    """Response for ``POST /api/internal/calendar/jobs/sync`` (T11).
+
+    Enqueue-only — these counts describe what was scheduled, never whether
+    the underlying Celery jobs have finished (the endpoint returns 202
+    immediately after enqueuing).
+    """
+
+    status: str = "enqueued"
+    inbound_poll_enqueued: bool
+    outbound_reconcile_enqueued: int

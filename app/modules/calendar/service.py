@@ -51,6 +51,7 @@ from app.modules.calendar.repository import (
     CalendarEventSyncRepository,
 )
 from app.modules.calendar.schemas import (
+    CalendarAdminSyncResponse,
     CalendarConnectStartResponse,
     CalendarStatusResponse,
 )
@@ -1079,13 +1080,59 @@ class CalendarService:
         self,
         *,
         workspace_id: uuid.UUID,
-    ) -> None:
+    ) -> CalendarAdminSyncResponse:
         """Enqueue an inbound poll + outbound reconcile for *workspace_id*.
 
-        T11 fills this in: calls ``_require_calendar_enabled()`` first. The
-        route (``POST /api/internal/calendar/jobs/sync``) is guarded by the
-        ``manage:integration:workspace`` permission (P1) — this method
+        The route (``POST /api/internal/calendar/jobs/sync``) is guarded by
+        the ``manage:integration:workspace`` permission (P1) — this method
         assumes the caller has already been authorized and just does the
-        enqueue.
+        enqueue. 422s via ``_require_calendar_enabled()`` when Google
+        Calendar sync is not configured (P1's gate applies to admin jobs).
+
+        Enqueues TWO kinds of Celery jobs, ENQUEUE-ONLY (never runs either
+        synchronously):
+
+        1. ONE global ``calendar.poll_calendar_inbound`` sweep (the same task
+           the beat schedule fires every 10 minutes — see
+           ``app/workers/schedules.py``). This sweep is not workspace-scoped
+           by design (it iterates every connected user's calendar; see
+           ``CalendarService.poll_inbound``), so the admin trigger cannot
+           narrow it further — it forces an out-of-band run of the same job.
+        2. ONE ``calendar.sync_task_outbound`` reconcile per LIVE
+           ``calendar_events_sync`` mapping in *workspace_id*
+           (``CalendarEventSyncRepository.list_for_workspace`` — a normal
+           per-request session, explicitly filtered by ``workspace_id``, so
+           this half of the sweep IS bounded to the caller's workspace).
+           Enqueued via the existing ``enqueue_task_sync`` helper (never
+           rewritten — see ``app/workers/tasks/calendar_sync.py``), passing
+           each mapping's own ``task_id``/``workspace_id``/``organization_id``
+           plus its ``user_id`` as the optional ``assignee_user_id`` fallback
+           (harmless when the task is still live: ``sync_outbound`` always
+           re-resolves the assignee fresh from the task in that case).
+
+        Both imports are local (``PLC0415``) to avoid a circular import —
+        ``app/workers/tasks/calendar_sync.py`` imports ``CalendarService``
+        from this module at its own top level.
         """
-        raise NotImplementedError("T11 implements CalendarService.admin_trigger")
+        self._require_calendar_enabled()
+
+        from app.workers.tasks.calendar_sync import (  # noqa: PLC0415
+            enqueue_task_sync,
+            poll_calendar_inbound,
+        )
+
+        poll_calendar_inbound.delay()
+
+        mappings = await self._event_sync.list_for_workspace(workspace_id=workspace_id)
+        for mapping in mappings:
+            enqueue_task_sync(
+                mapping.task_id,
+                mapping.workspace_id,
+                mapping.organization_id,
+                assignee_user_id=mapping.user_id,
+            )
+
+        return CalendarAdminSyncResponse(
+            inbound_poll_enqueued=True,
+            outbound_reconcile_enqueued=len(mappings),
+        )

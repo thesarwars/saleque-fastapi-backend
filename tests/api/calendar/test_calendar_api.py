@@ -1,4 +1,4 @@
-"""Endpoint tests for the calendar API — EPIC-19, STORY-072 (T8).
+"""Endpoint tests for the calendar API — EPIC-19, STORY-072 (T8 + T11).
 
 Approach: dependency_overrides replace auth/DB; CalendarService is patched at
 the route module level to avoid any real DB/Redis/network calls (mirrors
@@ -7,7 +7,8 @@ the route module level to avoid any real DB/Redis/network calls (mirrors
 
 Test inventory
 ---------------
- 1. All four T8 routes are registered in the app route table.
+ 1. All five routes (T8 + T11's /jobs/sync) are registered in the app route
+    table.
  2. POST /google/connect — 401 without auth.
  3. POST /google/connect — 200 + CalendarConnectStartResponse shape.
  4. POST /google/connect — 422 propagates when the service reports the gate
@@ -23,6 +24,19 @@ Test inventory
     connected variants).
 11. GET  /status — 422 propagates when the service reports the gate is
     closed.
+
+T11 — POST /jobs/sync (admin trigger)
+--------------------------------------
+12. 401 without auth.
+13. 202 + CalendarAdminSyncResponse body for a privileged (admin) caller —
+    asserts CalendarService.admin_trigger was awaited with the caller's
+    workspace_id (P1/P2).
+14. 403 for a caller whose roles lack manage:integration:workspace (viewer);
+    CalendarService.admin_trigger is never invoked (enforced by the
+    ``require(...)`` dependency before the route body runs).
+15. 403 for a caller with an empty roles list.
+16. 422 propagates when the service reports the gate is closed (creds
+    unset).
 """
 
 from __future__ import annotations
@@ -33,15 +47,22 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from app.core.dependencies import get_db
+from app.core.dependencies import get_access_claims, get_db
 from app.core.exceptions import AppError
+from app.core.security import AccessClaims
 from app.main import create_app
 from app.modules.auth.models import User
-from app.modules.calendar.schemas import CalendarConnectStartResponse, CalendarStatusResponse
+from app.modules.calendar.schemas import (
+    CalendarAdminSyncResponse,
+    CalendarConnectStartResponse,
+    CalendarStatusResponse,
+)
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 
 _USER_ID = uuid.uuid7()
+_ORG_ID = uuid.uuid7()
+_WS_ID = uuid.uuid7()
 _BASE_URL = "/api/internal/calendar"
 _SVC_PATH = "app.modules.calendar.api.internal.CalendarService"
 
@@ -68,6 +89,31 @@ def _make_app() -> FastAPI:
     return app
 
 
+def _make_claims(roles: list[str] | None = None) -> AccessClaims:
+    return AccessClaims(
+        sub=str(_USER_ID),
+        org_id=str(_ORG_ID),
+        workspace_id=str(_WS_ID),
+        roles=["admin"] if roles is None else roles,
+        jti=str(uuid.uuid7()),
+    )
+
+
+def _make_app_with_claims(roles: list[str] | None = None) -> FastAPI:
+    """Build a test app with auth/DB/claims overridden — used by the T11
+    admin-trigger tests, which need a real ``AccessClaims`` (workspace_id +
+    roles) for the ``require("manage:integration:workspace")`` dependency to
+    evaluate (mirrors ``tests/api/integrations/test_integration_api.py``).
+    """
+    from app.core.dependencies import get_current_user
+
+    app = create_app()
+    app.dependency_overrides[get_db] = _mock_get_db
+    app.dependency_overrides[get_current_user] = lambda: _make_user()
+    app.dependency_overrides[get_access_claims] = lambda: _make_claims(roles=roles)
+    return app
+
+
 # ---------------------------------------------------------------------------
 # 1. Route registration
 # ---------------------------------------------------------------------------
@@ -84,6 +130,7 @@ def test_calendar_routes_registered() -> None:
         (f"{_BASE_URL}/google/callback", frozenset({"GET"})),
         (f"{_BASE_URL}/google/disconnect", frozenset({"POST"})),
         (f"{_BASE_URL}/status", frozenset({"GET"})),
+        (f"{_BASE_URL}/jobs/sync", frozenset({"POST"})),
     ]
     for path, methods in expected:
         assert (path, methods) in route_set, f"Route {list(methods)[0]} {path!r} not registered"
@@ -300,3 +347,86 @@ async def test_status_422_when_disabled() -> None:
             response = await client.get(f"{_BASE_URL}/status")
 
     assert response.status_code == 422
+
+
+# ---------------------------------------------------------------------------
+# 12-16. Admin trigger — POST /jobs/sync (T11)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_admin_sync_401_no_auth() -> None:
+    app = create_app()
+    app.dependency_overrides[get_db] = _mock_get_db
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.post(f"{_BASE_URL}/jobs/sync")
+    assert response.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_admin_sync_202_enqueued_privileged() -> None:
+    app = _make_app_with_claims(roles=["admin"])
+    admin_response = CalendarAdminSyncResponse(
+        inbound_poll_enqueued=True, outbound_reconcile_enqueued=2
+    )
+
+    with patch(_SVC_PATH) as MockSvc:
+        svc_instance = AsyncMock()
+        svc_instance.admin_trigger = AsyncMock(return_value=admin_response)
+        MockSvc.return_value = svc_instance
+
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.post(f"{_BASE_URL}/jobs/sync")
+
+    assert response.status_code == 202
+    data = response.json()
+    assert data["status"] == "enqueued"
+    assert data["inbound_poll_enqueued"] is True
+    assert data["outbound_reconcile_enqueued"] == 2
+    svc_instance.admin_trigger.assert_awaited_once_with(workspace_id=_WS_ID)
+
+
+@pytest.mark.asyncio
+async def test_admin_sync_403_viewer_lacks_permission() -> None:
+    app = _make_app_with_claims(roles=["viewer"])
+
+    with patch(_SVC_PATH) as MockSvc:
+        svc_instance = AsyncMock()
+        svc_instance.admin_trigger = AsyncMock()
+        MockSvc.return_value = svc_instance
+
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.post(f"{_BASE_URL}/jobs/sync")
+
+    assert response.status_code == 403
+    svc_instance.admin_trigger.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_admin_sync_403_no_roles() -> None:
+    app = _make_app_with_claims(roles=[])
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.post(f"{_BASE_URL}/jobs/sync")
+
+    assert response.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_admin_sync_422_when_disabled() -> None:
+    app = _make_app_with_claims(roles=["admin"])
+
+    with patch(_SVC_PATH) as MockSvc:
+        svc_instance = AsyncMock()
+        svc_instance.admin_trigger = AsyncMock(
+            side_effect=AppError(
+                "E_NOT_AVAILABLE", "Google Calendar sync is not configured.", status_code=422
+            )
+        )
+        MockSvc.return_value = svc_instance
+
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.post(f"{_BASE_URL}/jobs/sync")
+
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "E_NOT_AVAILABLE"

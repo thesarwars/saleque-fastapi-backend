@@ -295,6 +295,30 @@ class CalendarEventSyncRepository:
         )
         return list(result.scalars().all())
 
+    async def list_for_workspace(
+        self,
+        *,
+        workspace_id: uuid.UUID,
+    ) -> list[CalendarEventSync]:
+        """Return every LIVE mapping in *workspace_id*, across all assignees.
+
+        Used by the T11 admin sync trigger (``CalendarService.admin_trigger``)
+        to bound its outbound reconcile sweep to exactly this workspace: one
+        ``calendar.sync_task_outbound`` enqueue per row returned here, never a
+        cross-workspace scan (R4 — the explicit ``workspace_id`` filter is
+        what enforces that bound, since the admin route's caller session is a
+        normal per-request session, not a bypass worker session).
+        """
+        result = await self._session.execute(
+            select(CalendarEventSync)
+            .where(
+                CalendarEventSync.workspace_id == workspace_id,
+                CalendarEventSync.deleted_at.is_(None),
+            )
+            .order_by(CalendarEventSync.created_at.asc())
+        )
+        return list(result.scalars().all())
+
     # ------------------------------------------------------------------
     # Write
     # ------------------------------------------------------------------
