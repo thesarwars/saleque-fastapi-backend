@@ -1,20 +1,21 @@
-"""Internal API for the calendar module — EPIC-19, STORY-072 (T7 scaffold).
+"""Internal API for the calendar module — EPIC-19, STORY-072.
 
 Routes
 ------
-POST /api/internal/calendar/google/connect      initiate OAuth (JWT)                — T8
-GET  /api/internal/calendar/google/callback      OAuth callback (no JWT)             — T8
-POST /api/internal/calendar/google/disconnect    disconnect (JWT)                    — T8
-GET  /api/internal/calendar/status               connection status (JWT)             — T8
+POST /api/internal/calendar/google/connect      initiate OAuth (JWT)                — T8 (done)
+GET  /api/internal/calendar/google/callback      OAuth callback (no JWT)             — T8 (done)
+POST /api/internal/calendar/google/disconnect    disconnect (JWT)                    — T8 (done)
+GET  /api/internal/calendar/status               connection status (JWT)             — T8 (done)
 POST /api/internal/calendar/jobs/sync            admin trigger (JWT + manage:integration:workspace)
-                                                  — T11
+                                                  — T11 (still a stub)
 
-All five paths are mounted this round (T7) so app startup / OpenAPI schema
-generation succeed; each handler currently surfaces a 501 "not implemented"
-AppError by delegating to (and catching ``NotImplementedError`` from) the
-matching ``CalendarService`` stub method. T8/T11 replace the try/except with
-the real response — the dependency wiring (JWT guard, session, permission
-guard) is already correct and should not need to change.
+Connect/callback/disconnect/status now delegate to the real
+``CalendarService`` implementation (T8). Only ``/jobs/sync`` still surfaces a
+501 "not implemented" AppError by catching ``NotImplementedError`` from the
+``CalendarService.admin_trigger`` stub — T11 fills that in. The
+``except NotImplementedError`` clauses on the T8 routes are now dead code in
+practice (kept as a defensive fallback) since their service methods no longer
+raise it.
 
 Router registration note: this router is included from
 ``app/api/internal.py`` (the module-router aggregation seam) with the
@@ -72,7 +73,8 @@ async def connect_google_calendar(
 ) -> CalendarConnectStartResponse:
     """Initiate the Google Calendar OAuth flow for the authenticated user.
 
-    Filled by T8 — see ``CalendarService.connect_start``.
+    See ``CalendarService.connect_start``. 422 when Google Calendar sync is
+    not configured.
     """
     svc = CalendarService(session)
     try:
@@ -98,12 +100,15 @@ async def google_calendar_callback(
 ) -> Response:
     """Browser-redirect target for the Google Calendar OAuth flow.
 
-    Filled by T8 — see ``CalendarService.handle_callback``. Intentionally
-    NOT behind the standard workspace-auth guard: Google's servers redirect
-    the browser here directly (no ``Authorization`` header available). User
-    identity is resolved entirely from the signed ``state`` payload instead
-    (mirrors the Slack callback in
-    ``app/modules/integration/api/internal.py``).
+    See ``CalendarService.handle_callback``. Intentionally NOT behind the
+    standard workspace-auth guard: Google's servers redirect the browser
+    here directly (no ``Authorization`` header available). User identity is
+    resolved entirely from the signed ``state`` payload instead (mirrors the
+    Slack callback in ``app/modules/integration/api/internal.py``). Any
+    failure raised by the service (invalid/expired/tampered state, wrong
+    provider, exchange failure, ...) is caught below and turned into a
+    generic ``?google=error`` redirect — never leaking details to the
+    browser.
     """
     settings = get_settings()
     svc = CalendarService(session)
@@ -138,9 +143,9 @@ async def disconnect_google_calendar(
 ) -> None:
     """Disconnect the authenticated user's Google Calendar connection.
 
-    Filled by T8 — see ``CalendarService.disconnect``. Deliberately never
-    422s (H3), even once T8 lands — a stuck connection must always be
-    clearable.
+    See ``CalendarService.disconnect``. Deliberately never 422s (H3) — a
+    stuck connection must always be clearable, even when creds are unset.
+    Idempotent.
     """
     svc = CalendarService(session)
     try:
@@ -162,7 +167,8 @@ async def get_calendar_status(
 ) -> CalendarStatusResponse:
     """Return the authenticated user's Google Calendar connection status.
 
-    Filled by T8 — see ``CalendarService.get_status``.
+    See ``CalendarService.get_status``. 422 when Google Calendar sync is not
+    configured.
     """
     svc = CalendarService(session)
     try:
