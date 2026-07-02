@@ -76,6 +76,12 @@ class Settings(BaseSettings):
         alias="GOOGLE_OAUTH_REDIRECT_URI",
     )
 
+    # Slack integration (EPIC-24)
+    slack_client_id: str = Field(default="", alias="SLACK_CLIENT_ID")
+    slack_client_secret: str = Field(default="", alias="SLACK_CLIENT_SECRET")
+    slack_signing_secret: str = Field(default="", alias="SLACK_SIGNING_SECRET")
+    slack_oauth_redirect_uri: str = Field(default="", alias="SLACK_OAUTH_REDIRECT_URI")
+
     email_from_address: str = Field(default="noreply@saleque.local", alias="EMAIL_FROM")
     resend_api_key: str | None = Field(default=None, alias="RESEND_API_KEY")
     smtp_host: str = Field(default="localhost", alias="SMTP_HOST")
@@ -206,6 +212,11 @@ class Settings(BaseSettings):
     def push_enabled(self) -> bool:
         """Web Push is available only when both VAPID keys are configured."""
         return bool(self.vapid_private_key and self.vapid_public_key)
+
+    @property
+    def slack_enabled(self) -> bool:
+        """Slack integration is available only when client_id and client_secret are configured."""
+        return bool(self.slack_client_id and self.slack_client_secret)
 
 
 @lru_cache
