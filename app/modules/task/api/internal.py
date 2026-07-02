@@ -258,6 +258,14 @@ async def update_task(
 
     action = TASK_STAGE_CHANGED if stage_changed else TASK_UPDATED
     await _audit(session, claims, user, action, task_id, {"fields": sorted(updates.keys())})
+    # EPIC-19 / STORY-072 (M1 fix) — captured here (pre-commit, alongside the
+    # audit check) so the OLD assignee's Google Calendar event can be force-
+    # removed post-commit below. A live task's outbound sync always re-reads
+    # the CURRENT assignee fresh, so a bare enqueue_task_sync(task_id, ...)
+    # never sees the old assignee again once reassigned — without this, A's
+    # event would be orphaned on a reassignment/unassignment (A -> B or
+    # A -> None).
+    reassigned_from_id: uuid.UUID | None = None
     if assignee_changing:
         new_assignee = updates["assignee_user_id"]
         if new_assignee != old_assignee_id:
@@ -265,12 +273,23 @@ async def update_task(
                 session, claims, user, TASK_ASSIGNED, task_id,
                 {"assignee_user_id": str(new_assignee) if new_assignee is not None else None},
             )
+            if old_assignee_id is not None:
+                reassigned_from_id = old_assignee_id
     await session.commit()
     # Enqueue fan-out AFTER commit so the worker sees the committed rows.
     enqueue_fanout(new_notif_ids)
     enqueue_search_index("task", task_id, ws, "upsert")
     # EPIC-19 / STORY-072 (T9) — outbound Google Calendar sync (see create_task).
+    # Reconciles the CURRENT (new) assignee only.
     enqueue_task_sync(task_id, ws, uuid.UUID(claims.org_id))
+    if reassigned_from_id is not None:
+        # EPIC-19 / STORY-072 (M1 fix) — a SEPARATE, dedicated removal-only
+        # enqueue for the OLD assignee (see CalendarService.sync_outbound's
+        # remove_user_id branch / remove_outbound_for_user). Never combined
+        # with the normal enqueue above.
+        enqueue_task_sync(
+            task_id, ws, uuid.UUID(claims.org_id), remove_user_id=reassigned_from_id
+        )
     return TaskOut.model_validate(task)
 
 

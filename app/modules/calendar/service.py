@@ -188,9 +188,13 @@ class CalendarService:
         1. Verify the HMAC signature on ``state`` and that
            ``state["provider"] == "google_calendar"`` (H1 — reject a
            login-issued state replayed into this callback).
-        2. Atomically check-and-delete the single-use Redis nonce, asserting
-           its stored value equals ``state["user_id"]`` (H6, CSRF guard vs
-           account-linking).
+        2. Atomically check-and-delete the single-use Redis nonce via a
+           single ``GETDEL`` round-trip (m1 fix — a separate ``GET`` then
+           ``DELETE`` leaves a race window where two concurrent callback
+           requests replaying the SAME nonce could both observe it as
+           still-present before either delete fires; ``GETDEL`` closes that
+           window server-side), asserting its stored value equals
+           ``state["user_id"]`` (H6, CSRF guard vs account-linking).
         3. Set a per-user RLS context (``app.user_id`` from the state) BEFORE
            upserting the row (H4 — never write under a bootstrap-wide
            context; this route has no tenant JWT to derive one from).
@@ -236,12 +240,14 @@ class CalendarService:
                 "E_OAUTH_STATE_INVALID", "OAuth state payload is incomplete", status_code=400
             )
 
-        # H6 — single-use nonce: read-then-delete (burn it regardless of the
-        # outcome below so it can never be replayed), and assert its stored
+        # H6 / m1 fix — single-use nonce, consumed ATOMICALLY via GETDEL (one
+        # Redis round-trip that gets the value AND deletes the key in a
+        # single server-side operation — burns it regardless of the outcome
+        # below so it can never be replayed, and cannot race a second,
+        # concurrent callback for the same nonce), and assert its stored
         # value is the SAME user_id carried in the signed state.
         nonce_key = oauth_state_key(hash_token(str(nonce)))
-        stored_user_id = await self._redis.get(nonce_key)
-        await self._redis.delete(nonce_key)
+        stored_user_id = await self._redis.getdel(nonce_key)
         if not stored_user_id:
             raise AppError(
                 "E_OAUTH_STATE_EXPIRED",
@@ -383,6 +389,7 @@ class CalendarService:
         workspace_id: uuid.UUID,
         organization_id: uuid.UUID,
         assignee_user_id: uuid.UUID | None = None,
+        remove_user_id: uuid.UUID | None = None,
     ) -> None:
         """Mirror a task's ``due_at`` onto the assignee's Google Calendar.
 
@@ -397,6 +404,25 @@ class CalendarService:
         sanctioned cross-module seam — mirrors ``_notify_task_assigned``'s
         local import of ``NotificationService`` above), never via
         ``app.modules.task.models`` and never via a cross-module DB join.
+
+        ``remove_user_id`` — force-removal for a SPECIFIC old assignee (M1 fix)
+        -------------------------------------------------------------------------
+        When supplied, this call does ONLY a force-removal of
+        ``(task_id, remove_user_id)``'s Google event + mapping via
+        :meth:`remove_outbound_for_user` and returns immediately — it never
+        touches the task's current/resolved assignee. This exists because a
+        reassignment/unassignment (A -> B, or A -> None) on a still-LIVE task
+        is otherwise never reconciled for the OLD assignee A: the normal
+        resolution below always re-reads ``task.assignee_user_id`` fresh, so
+        a bare ``enqueue_task_sync(task_id, ...)`` call only ever sees the
+        NEW assignee (or nobody) and A's stale Google event/mapping is
+        orphaned forever. The task API's update route therefore issues a
+        SEPARATE, dedicated ``enqueue_task_sync(..., remove_user_id=A)`` call
+        IN ADDITION to (never instead of) the normal enqueue for the new
+        assignee — see ``update_task`` in
+        ``app/modules/task/api/internal.py``. Never mix ``remove_user_id``
+        with ``assignee_user_id`` in one call; the delete-route fallback and
+        this force-removal path are mutually exclusive concerns.
 
         ``assignee_user_id`` fallback (delete path)
         ---------------------------------------------
@@ -434,6 +460,12 @@ class CalendarService:
         content into a no-op Google API call entirely (no redundant
         ``update_event`` round-trip).
         """
+        if remove_user_id is not None:
+            # M1 fix — dedicated removal-only call; see the docstring section
+            # above. Never falls through to the normal resolution below.
+            await self.remove_outbound_for_user(task_id=task_id, user_id=remove_user_id)
+            return
+
         from app.modules.task.service import TaskService  # noqa: PLC0415 — cross-module seam
 
         task_svc = TaskService(self._session)
@@ -541,6 +573,77 @@ class CalendarService:
             etag=result.get("etag"),
             last_synced_hash=content_hash,
         )
+
+    async def remove_outbound_for_user(
+        self,
+        *,
+        task_id: uuid.UUID,
+        user_id: uuid.UUID,
+    ) -> None:
+        """Force-remove ``(task_id, user_id)``'s Google event + mapping (M1 fix).
+
+        UNCONDITIONAL — unlike :meth:`sync_outbound`'s normal decision tree,
+        this method never re-resolves the task's CURRENT assignee and never
+        checks whether the task is still live. It exists specifically to
+        clean up a PREVIOUS assignee's Google Calendar event after a
+        reassignment/unassignment, a case ``sync_outbound`` itself cannot
+        reach: on a still-live task, ``sync_outbound`` always re-reads
+        ``task.assignee_user_id`` fresh, so it only ever sees the NEW
+        assignee (or nobody) — the OLD assignee's mapping would otherwise be
+        orphaned forever, with the stale event left sitting on their Google
+        Calendar.
+
+        Steps
+        -----
+        1. Look up the LIVE ``(task_id, user_id)`` mapping. No mapping ->
+           no-op (idempotent — a replay after the mapping is already
+           soft-deleted, or a user who was never actually mapped, does
+           nothing).
+        2. If the mapping has a ``google_event_id``, best-effort
+           ``delete_event`` on *user_id*'s Google Calendar connection — H2:
+           the access token is decrypted in-memory only via
+           ``_ensure_fresh_access_token`` and never logged. Any failure
+           (network, already-gone event, no connection, no usable token) is
+           swallowed and logged (never a token value) — the mapping is
+           retired regardless, exactly like ``sync_outbound``'s own removal
+           path.
+        3. ``soft_delete_mapping`` (D4) — never a hard delete; frees the
+           partial-unique ``(task_id, user_id)`` slot for a future
+           re-mapping (e.g. if *user_id* is reassigned back onto this task
+           later).
+
+        No-op (after best-effort cleanup) when *user_id* has no connected
+        Google Calendar, or Google Calendar sync is not configured — the
+        mapping is still retired either way so tracking of a Google event
+        this module can no longer reach is never left dangling.
+        """
+        mapping = await self._event_sync.get_mapping(task_id=task_id, user_id=user_id)
+        if mapping is None:
+            return  # nothing mapped for this user -> nothing to remove (idempotent)
+
+        if mapping.google_event_id and self._settings.google_calendar_enabled:
+            connection = await self._connections.get_active_connection(
+                user_id=user_id, provider=GOOGLE_CALENDAR_PROVIDER
+            )
+            if connection is not None and connection.access_token_encrypted:
+                try:
+                    access_token = await self._ensure_fresh_access_token(connection)
+                    client = get_google_calendar_client()
+                    await client.delete_event(
+                        access_token, GOOGLE_CALENDAR_ID, mapping.google_event_id
+                    )
+                except (GoogleCalendarError, AppError):
+                    # Network/already-gone/expired-token-with-no-refresh — all
+                    # best-effort. Never let a Google-side failure block
+                    # retiring the local mapping (H2: no token value logged).
+                    logger.warning(
+                        "calendar_sync: force-remove failed task=%s user=%s (swallowed; "
+                        "mapping retired regardless)",
+                        task_id,
+                        user_id,
+                    )
+
+        await self._event_sync.soft_delete_mapping(mapping)
 
     async def _ensure_fresh_access_token(self, connection: CalendarConnection) -> str:
         """Return a usable plaintext access token, refreshing first if expired.

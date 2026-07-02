@@ -88,6 +88,7 @@ def sync_task_outbound(
     workspace_id: str,
     organization_id: str,
     assignee_user_id: str | None = None,
+    remove_user_id: str | None = None,
 ) -> dict:
     """Idempotently mirror one task's ``due_at`` onto its assignee's Google Calendar.
 
@@ -96,8 +97,17 @@ def sync_task_outbound(
     is no longer visible via ``TaskService.get()``, which always filters
     ``deleted_at IS NULL``). Create/update/complete enqueues omit it — the
     worker re-resolves the assignee fresh from the still-live task instead,
-    so it never races a reassignment that happened after the enqueue. See
-    ``CalendarService.sync_outbound`` for the full decision tree.
+    so it never races a reassignment that happened after the enqueue.
+
+    ``remove_user_id`` (M1 fix) is an OPTIONAL, MUTUALLY EXCLUSIVE alternative
+    to the normal sync: when supplied, this run does ONLY a force-removal of
+    that specific user's ``(task, user)`` mapping + Google event — see
+    ``CalendarService.sync_outbound``'s ``remove_user_id`` branch /
+    ``CalendarService.remove_outbound_for_user``. The task API's update route
+    enqueues this as a SEPARATE call (never combined with
+    ``assignee_user_id``) to clean up the OLD assignee's Google event after a
+    reassignment/unassignment, IN ADDITION to the normal current-assignee
+    enqueue. See ``CalendarService.sync_outbound`` for the full decision tree.
     """
     return asyncio.run(
         _sync_task_outbound_async(
@@ -105,6 +115,7 @@ def sync_task_outbound(
             workspace_id=workspace_id,
             organization_id=organization_id,
             assignee_user_id=assignee_user_id,
+            remove_user_id=remove_user_id,
             task=self,
         )
     )
@@ -116,6 +127,7 @@ async def _sync_task_outbound_async(
     workspace_id: str,
     organization_id: str,
     assignee_user_id: str | None = None,
+    remove_user_id: str | None = None,
     settings: Settings | None = None,
     task=None,  # noqa: ANN001
 ) -> dict:
@@ -123,6 +135,7 @@ async def _sync_task_outbound_async(
     ws_uuid = uuid.UUID(workspace_id)
     org_uuid = uuid.UUID(organization_id)
     assignee_uuid = uuid.UUID(assignee_user_id) if assignee_user_id else None
+    remove_uuid = uuid.UUID(remove_user_id) if remove_user_id else None
 
     token = set_rls_bypass(True)
     # Fresh, event-loop-scoped Redis client (see module docstring) — always
@@ -140,6 +153,7 @@ async def _sync_task_outbound_async(
                 workspace_id=ws_uuid,
                 organization_id=org_uuid,
                 assignee_user_id=assignee_uuid,
+                remove_user_id=remove_uuid,
             )
         return {"synced": True, "task_id": task_id}
     except Exception as exc:
@@ -163,6 +177,7 @@ def enqueue_task_sync(
     organization_id: uuid.UUID | str,
     *,
     assignee_user_id: uuid.UUID | str | None = None,
+    remove_user_id: uuid.UUID | str | None = None,
 ) -> None:
     """Enqueue the outbound Google Calendar sync Celery task.
 
@@ -176,6 +191,14 @@ def enqueue_task_sync(
     request it is attached to — best-effort, logged and swallowed.
     ``assignee_user_id`` should only be supplied by the delete route (see
     ``sync_task_outbound``'s docstring for why).
+
+    ``remove_user_id`` (M1 fix) is MUTUALLY EXCLUSIVE with
+    ``assignee_user_id`` — supply it for a SEPARATE, dedicated removal-only
+    enqueue that force-cleans up ONE specific user's Google event/mapping
+    (used by the task API's update route to clean up the OLD assignee on a
+    reassignment/unassignment, called IN ADDITION to a normal
+    ``enqueue_task_sync(task_id, ws, org)`` call for the new assignee — never
+    combined into a single call).
     """
     try:
         sync_task_outbound.delay(
@@ -183,6 +206,7 @@ def enqueue_task_sync(
             str(workspace_id),
             str(organization_id),
             str(assignee_user_id) if assignee_user_id is not None else None,
+            str(remove_user_id) if remove_user_id is not None else None,
         )
     except Exception:  # noqa: BLE001 — best-effort enqueue, never break the caller
         logger.warning(

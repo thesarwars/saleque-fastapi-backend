@@ -22,13 +22,16 @@ Callback (``handle_callback``)
     redirect URL.
  5. H1 — wrong `provider` in state (e.g. a login-issued "google" state)
     is rejected; the Redis nonce is never touched.
- 6. Missing/expired nonce (redis.get returns None) is rejected.
+ 6. Missing/expired nonce (redis.getdel returns None) is rejected.
  7. H6 — nonce VALUE != state.user_id is rejected (account-linking guard).
  8. Tampered signature is rejected.
  9. `error` query param short-circuits to a rejection (no nonce touched).
 10. Exchange failure (GoogleCalendarError) maps to a rejection, never leaks
     the token/code into the raised message.
 11. 422 when Google Calendar sync is not configured.
+11b. m1 fix — a SECOND callback replaying the SAME nonce is rejected: the
+    single-use nonce is consumed ATOMICALLY via one ``GETDEL`` round-trip
+    (redis.getdel), never a separate get-then-delete.
 12. Missing refresh_token on the exchange response falls back to the
     previously-stored encrypted refresh token instead of nulling it out.
 13. H2 — no secret token/code value ever appears in captured logs across the
@@ -198,8 +201,7 @@ class TestHandleCallback:
         nonce = str(uuid.uuid7())
         state = _sign_state(settings=enabled_settings, nonce=nonce, user_id=str(user_id))
 
-        mock_redis.get = AsyncMock(return_value=str(user_id))
-        mock_redis.delete = AsyncMock(return_value=1)
+        mock_redis.getdel = AsyncMock(return_value=str(user_id))
 
         svc._connections.upsert_connection = AsyncMock(return_value=MagicMock())
         svc._connections.get_active_connection = AsyncMock(return_value=None)
@@ -219,9 +221,9 @@ class TestHandleCallback:
 
         assert redirect_url == "http://localhost:3000/settings/profile?google=connected"
 
-        # H6 — nonce was consumed (read then deleted).
-        mock_redis.get.assert_awaited_once()
-        mock_redis.delete.assert_awaited_once()
+        # m1 fix / H6 — nonce was consumed ATOMICALLY via a single GETDEL
+        # round-trip (not a separate GET then DELETE).
+        mock_redis.getdel.assert_awaited_once()
 
         # H4 — per-user RLS context was set BEFORE the write, using the
         # state's user_id (not a bootstrap/bypass-wide context).
@@ -257,8 +259,7 @@ class TestHandleCallback:
             await svc.handle_callback(code="auth-code", state=state)
 
         assert exc_info.value.code == "E_OAUTH_STATE_INVALID"
-        mock_redis.get.assert_not_awaited()
-        mock_redis.delete.assert_not_awaited()
+        mock_redis.getdel.assert_not_awaited()
 
     async def test_missing_or_expired_nonce_is_rejected(
         self, mock_session: AsyncMock, mock_redis: AsyncMock, enabled_settings: Settings
@@ -268,15 +269,15 @@ class TestHandleCallback:
         nonce = str(uuid.uuid7())
         state = _sign_state(settings=enabled_settings, nonce=nonce, user_id=str(user_id))
 
-        mock_redis.get = AsyncMock(return_value=None)  # expired / never existed
-        mock_redis.delete = AsyncMock(return_value=0)
+        mock_redis.getdel = AsyncMock(return_value=None)  # expired / never existed
 
         with pytest.raises(AppError) as exc_info:
             await svc.handle_callback(code="auth-code", state=state)
 
         assert exc_info.value.code == "E_OAUTH_STATE_EXPIRED"
-        # single-use semantics: delete is still issued even on a miss.
-        mock_redis.delete.assert_awaited_once()
+        # m1 fix — single-use semantics: GETDEL is still issued even on a
+        # miss (one atomic call regardless of hit/miss).
+        mock_redis.getdel.assert_awaited_once()
 
     async def test_h6_nonce_value_mismatch_is_rejected(
         self, mock_session: AsyncMock, mock_redis: AsyncMock, enabled_settings: Settings
@@ -288,14 +289,13 @@ class TestHandleCallback:
         state = _sign_state(settings=enabled_settings, nonce=nonce, user_id=str(state_user_id))
 
         # Nonce exists but was minted for a DIFFERENT user — account-linking attack.
-        mock_redis.get = AsyncMock(return_value=str(other_user_id))
-        mock_redis.delete = AsyncMock(return_value=1)
+        mock_redis.getdel = AsyncMock(return_value=str(other_user_id))
 
         with pytest.raises(AppError) as exc_info:
             await svc.handle_callback(code="auth-code", state=state)
 
         assert exc_info.value.code == "E_OAUTH_STATE_INVALID"
-        mock_redis.delete.assert_awaited_once()
+        mock_redis.getdel.assert_awaited_once()
 
     async def test_tampered_signature_is_rejected(
         self, mock_session: AsyncMock, mock_redis: AsyncMock, enabled_settings: Settings
@@ -310,7 +310,7 @@ class TestHandleCallback:
             await svc.handle_callback(code="auth-code", state=tampered)
 
         assert exc_info.value.code == "E_OAUTH_STATE_INVALID"
-        mock_redis.get.assert_not_awaited()
+        mock_redis.getdel.assert_not_awaited()
 
     async def test_error_param_short_circuits(
         self, mock_session: AsyncMock, mock_redis: AsyncMock, enabled_settings: Settings
@@ -324,7 +324,50 @@ class TestHandleCallback:
             await svc.handle_callback(code=None, state=state, error="access_denied")
 
         assert exc_info.value.code == "E_OAUTH_DENIED"
-        mock_redis.get.assert_not_awaited()
+        mock_redis.getdel.assert_not_awaited()
+
+    async def test_replayed_nonce_second_callback_is_rejected(
+        self, mock_session: AsyncMock, mock_redis: AsyncMock, enabled_settings: Settings
+    ) -> None:
+        """m1 fix — a second callback reusing the SAME nonce (e.g. a replayed
+        request, or a race between two concurrent callbacks) must be
+        rejected, because GETDEL only ever returns the value on the FIRST
+        call; every subsequent call for the same key returns None."""
+        svc = _make_service(mock_session, enabled_settings, mock_redis)
+        user_id = uuid.uuid7()
+        nonce = str(uuid.uuid7())
+        state = _sign_state(settings=enabled_settings, nonce=nonce, user_id=str(user_id))
+
+        # A real Redis GETDEL is single-use: the second call against the
+        # same key returns None because the first call already deleted it.
+        mock_redis.getdel = AsyncMock(side_effect=[str(user_id), None])
+
+        svc._connections.upsert_connection = AsyncMock(return_value=MagicMock())
+        svc._connections.get_active_connection = AsyncMock(return_value=None)
+
+        client = _make_mock_client()
+        client.exchange_code = AsyncMock(
+            return_value=GoogleCalendarTokens(
+                access_token="SECRET-ACCESS-TOKEN",
+                refresh_token="SECRET-REFRESH-TOKEN",
+                expires_at=None,
+                scope="https://www.googleapis.com/auth/calendar.events",
+            )
+        )
+
+        with patch(f"{_SERVICE_MODULE}.get_google_calendar_client", return_value=client):
+            # First callback — succeeds, consumes the nonce.
+            redirect_url = await svc.handle_callback(code="auth-code", state=state)
+            assert redirect_url == "http://localhost:3000/settings/profile?google=connected"
+
+            # Second callback replaying the SAME state/nonce — rejected.
+            with pytest.raises(AppError) as exc_info:
+                await svc.handle_callback(code="auth-code", state=state)
+
+        assert exc_info.value.code == "E_OAUTH_STATE_EXPIRED"
+        assert mock_redis.getdel.await_count == 2
+        # The connection must only have been upserted ONCE (first callback).
+        svc._connections.upsert_connection.assert_awaited_once()
 
     async def test_exchange_failure_maps_to_rejection(
         self, mock_session: AsyncMock, mock_redis: AsyncMock, enabled_settings: Settings
@@ -334,8 +377,7 @@ class TestHandleCallback:
         nonce = str(uuid.uuid7())
         state = _sign_state(settings=enabled_settings, nonce=nonce, user_id=str(user_id))
 
-        mock_redis.get = AsyncMock(return_value=str(user_id))
-        mock_redis.delete = AsyncMock(return_value=1)
+        mock_redis.getdel = AsyncMock(return_value=str(user_id))
 
         client = _make_mock_client()
         client.exchange_code = AsyncMock(side_effect=GoogleCalendarError("status 400"))
@@ -368,8 +410,7 @@ class TestHandleCallback:
         nonce = str(uuid.uuid7())
         state = _sign_state(settings=enabled_settings, nonce=nonce, user_id=str(user_id))
 
-        mock_redis.get = AsyncMock(return_value=str(user_id))
-        mock_redis.delete = AsyncMock(return_value=1)
+        mock_redis.getdel = AsyncMock(return_value=str(user_id))
 
         crypto = TokenCrypto(enabled_settings.token_encryption_key)
         previous_refresh_ciphertext = crypto.encrypt("OLD-REFRESH-TOKEN")
@@ -410,8 +451,7 @@ class TestHandleCallback:
         nonce = str(uuid.uuid7())
         state = _sign_state(settings=enabled_settings, nonce=nonce, user_id=str(user_id))
 
-        mock_redis.get = AsyncMock(return_value=str(user_id))
-        mock_redis.delete = AsyncMock(return_value=1)
+        mock_redis.getdel = AsyncMock(return_value=str(user_id))
         svc._connections.upsert_connection = AsyncMock(return_value=MagicMock())
         svc._connections.get_active_connection = AsyncMock(return_value=None)
 
@@ -434,7 +474,7 @@ class TestHandleCallback:
         # Failure path too — exchange raises after a fresh nonce is consumed.
         nonce2 = str(uuid.uuid7())
         state2 = _sign_state(settings=enabled_settings, nonce=nonce2, user_id=str(user_id))
-        mock_redis.get = AsyncMock(return_value=str(user_id))
+        mock_redis.getdel = AsyncMock(return_value=str(user_id))
         client2 = _make_mock_client()
         client2.exchange_code = AsyncMock(side_effect=GoogleCalendarError("status 401"))
         with (

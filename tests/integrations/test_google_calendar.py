@@ -405,72 +405,105 @@ class TestTokensNeverLogged:
     async def test_no_secret_values_in_logs_across_all_operations(
         self, caplog: pytest.LogCaptureFixture
     ) -> None:
-        secret_access_token = "SECRET-ACCESS-TOKEN-do-not-log-9f8e7d"
-        secret_refresh_token = "SECRET-REFRESH-TOKEN-do-not-log-1a2b3c"
-        secret_code = "SECRET-AUTH-CODE-do-not-log-5x6y7z"
+        # m6 fix — defensive: an earlier test elsewhere in the suite that
+        # builds a FastAPI ``TestClient(create_app())`` triggers
+        # ``app/core/events.py::lifespan`` -> ``run_migrations()``, and
+        # Alembic's ``alembic/env.py`` calls
+        # ``logging.config.fileConfig(..., disable_existing_loggers=True)``
+        # (stdlib default) — which sets ``.disabled = True`` on EVERY logger
+        # that already existed at that point (including this module's
+        # ``app.integrations.google_calendar`` logger, created at import
+        # time) for the REST OF THE PROCESS. A disabled logger silently
+        # drops every record regardless of ``caplog``'s own level, which
+        # would make the "no secret in logs" assertion below pass trivially
+        # (zero records captured) rather than actually proving anything.
+        # Force it back on — and propagating — before exercising the client,
+        # scoped to this test only (restored in `finally`).
+        target_logger = logging.getLogger("app.integrations.google_calendar")
+        was_disabled = target_logger.disabled
+        was_propagate = target_logger.propagate
+        target_logger.disabled = False
+        target_logger.propagate = True
 
-        def ok_token_handler(req: httpx.Request) -> httpx.Response:
-            return httpx.Response(
-                200,
-                json={
-                    "access_token": secret_access_token,
-                    "refresh_token": secret_refresh_token,
-                    "expires_in": 3600,
-                    "scope": GOOGLE_CALENDAR_SCOPE,
-                },
-            )
+        try:
+            secret_access_token = "SECRET-ACCESS-TOKEN-do-not-log-9f8e7d"
+            secret_refresh_token = "SECRET-REFRESH-TOKEN-do-not-log-1a2b3c"
+            secret_code = "SECRET-AUTH-CODE-do-not-log-5x6y7z"
 
-        client, _ = _make_client(ok_token_handler)
-
-        with caplog.at_level(logging.DEBUG):
-            await client.exchange_code(secret_code)
-            await client.refresh_access_token(secret_refresh_token)
-
-        # insert / update / delete with the secret access token as bearer auth
-        client2, _ = _make_client(
-            lambda req: httpx.Response(200, json={"id": "evt-1", "summary": "x"})
-        )
-        with caplog.at_level(logging.DEBUG):
-            await client2.insert_event(secret_access_token, "primary", {"summary": "x"})
-            await client2.update_event(
-                secret_access_token, "primary", "evt-1", {"summary": "x"}
-            )
-
-        client3, _ = _make_client(lambda req: httpx.Response(204))
-        with caplog.at_level(logging.DEBUG):
-            await client3.delete_event(secret_access_token, "primary", "evt-1")
-
-        # revoke — both success and failure paths
-        client4, _ = _make_client(lambda req: httpx.Response(200, json={}))
-        with caplog.at_level(logging.DEBUG):
-            await client4.revoke(secret_refresh_token)
-
-        def error_revoke_handler(req: httpx.Request) -> httpx.Response:
-            raise RuntimeError("network blip")
-
-        client5, _ = _make_client(error_revoke_handler)
-        with caplog.at_level(logging.DEBUG):
-            await client5.revoke(secret_access_token)
-
-        # 401 auth-error path — response body echoes back something
-        # token-shaped; the client must still never log it.
-        def unauthorized_handler(req: httpx.Request) -> httpx.Response:
-            return httpx.Response(
-                401,
-                json={
-                    "error": "invalid_token",
-                    "error_description": f"Token {secret_access_token} is expired",
-                },
-            )
-
-        client6, _ = _make_client(unauthorized_handler)
-        with caplog.at_level(logging.DEBUG), pytest.raises(GoogleCalendarAuthError):
-            await client6.insert_event(secret_access_token, "primary", {"summary": "x"})
-
-        secrets = [secret_access_token, secret_refresh_token, secret_code]
-        for record in caplog.records:
-            message = record.getMessage()
-            for secret in secrets:
-                assert secret not in message, (
-                    f"secret leaked into logs: {secret!r} found in {message!r}"
+            def ok_token_handler(req: httpx.Request) -> httpx.Response:
+                return httpx.Response(
+                    200,
+                    json={
+                        "access_token": secret_access_token,
+                        "refresh_token": secret_refresh_token,
+                        "expires_in": 3600,
+                        "scope": GOOGLE_CALENDAR_SCOPE,
+                    },
                 )
+
+            client, _ = _make_client(ok_token_handler)
+
+            with caplog.at_level(logging.DEBUG):
+                await client.exchange_code(secret_code)
+                await client.refresh_access_token(secret_refresh_token)
+
+            # insert / update / delete with the secret access token as bearer auth
+            client2, _ = _make_client(
+                lambda req: httpx.Response(200, json={"id": "evt-1", "summary": "x"})
+            )
+            with caplog.at_level(logging.DEBUG):
+                await client2.insert_event(secret_access_token, "primary", {"summary": "x"})
+                await client2.update_event(
+                    secret_access_token, "primary", "evt-1", {"summary": "x"}
+                )
+
+            client3, _ = _make_client(lambda req: httpx.Response(204))
+            with caplog.at_level(logging.DEBUG):
+                await client3.delete_event(secret_access_token, "primary", "evt-1")
+
+            # revoke — both success and failure paths
+            client4, _ = _make_client(lambda req: httpx.Response(200, json={}))
+            with caplog.at_level(logging.DEBUG):
+                await client4.revoke(secret_refresh_token)
+
+            def error_revoke_handler(req: httpx.Request) -> httpx.Response:
+                raise RuntimeError("network blip")
+
+            client5, _ = _make_client(error_revoke_handler)
+            with caplog.at_level(logging.DEBUG):
+                await client5.revoke(secret_access_token)
+
+            # 401 auth-error path — response body echoes back something
+            # token-shaped; the client must still never log it.
+            def unauthorized_handler(req: httpx.Request) -> httpx.Response:
+                return httpx.Response(
+                    401,
+                    json={
+                        "error": "invalid_token",
+                        "error_description": f"Token {secret_access_token} is expired",
+                    },
+                )
+
+            client6, _ = _make_client(unauthorized_handler)
+            with caplog.at_level(logging.DEBUG), pytest.raises(GoogleCalendarAuthError):
+                await client6.insert_event(secret_access_token, "primary", {"summary": "x"})
+
+            # m6 fix — a positive assertion that records were actually
+            # captured, so the negative "no secret in logs" loop below
+            # cannot pass vacuously against an empty caplog (e.g. if the
+            # logger-disabled guard above were ever removed/broken again).
+            assert len(caplog.records) > 0, (
+                "no log records were captured at all — the negative "
+                "no-secrets assertion below would be vacuous"
+            )
+
+            secrets = [secret_access_token, secret_refresh_token, secret_code]
+            for record in caplog.records:
+                message = record.getMessage()
+                for secret in secrets:
+                    assert secret not in message, (
+                        f"secret leaked into logs: {secret!r} found in {message!r}"
+                    )
+        finally:
+            target_logger.disabled = was_disabled
+            target_logger.propagate = was_propagate

@@ -34,6 +34,12 @@ Covers
   the first workspace.
 - H2: no decrypted token value is ever logged, across insert/update/delete/
   refresh (caplog assertion at DEBUG level).
+- M1 fix — reassign A -> B: the DEDICATED removal-only enqueue
+  (``remove_user_id``) removes A's event + soft-deletes A's mapping, while
+  the normal current-assignee enqueue independently creates B's event +
+  mapping. Unassign A -> None: same removal, no new mapping is ever created.
+  Force-removal is idempotent on replay and a clean no-op when there was
+  never a mapping for the given user in the first place.
 
 All ids use ``uuid.uuid7()`` per project convention (``uuid.uuid4()`` is used
 only for random slug suffixes, never as an id).
@@ -43,6 +49,7 @@ from __future__ import annotations
 
 import contextlib
 import datetime
+import logging
 import uuid
 from collections.abc import AsyncGenerator
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -62,6 +69,27 @@ from sqlalchemy.pool import NullPool
 
 _DB_URL = "postgresql+asyncpg://saleque:saleque@localhost:5432/saleque"
 _SVC_MOD = "app.modules.calendar.service"
+
+
+@pytest.fixture(autouse=True)
+def _ensure_calendar_logger_enabled() -> None:
+    """Defensive: full-suite ordering can disable this module's logger.
+
+    m6 fix — mirrors the identical fixture in
+    ``tests/workers/test_calendar_sync_inbound.py``. Any earlier test that
+    creates a FastAPI ``TestClient(create_app())`` triggers
+    ``app/core/events.py::lifespan`` -> ``run_migrations()``, and Alembic's
+    ``alembic/env.py`` calls ``logging.config.fileConfig(...)`` with the
+    stdlib default ``disable_existing_loggers=True`` — which sets
+    ``.disabled = True`` on EVERY logger that already existed at that point
+    (including ``app.modules.calendar.service``'s, created at import time)
+    for the rest of the process. That would silently swallow every
+    ``logger.warning(...)``/``logger.info(...)`` call this module makes,
+    making the H2 no-secrets-in-logs assertion below order-dependent on the
+    wider suite (and able to pass vacuously against an empty caplog). Force
+    it back on before each test so they are not.
+    """
+    logging.getLogger("app.modules.calendar.service").disabled = False
 
 
 @contextlib.asynccontextmanager
@@ -289,6 +317,18 @@ async def _update_task_due_at(
     await session.execute(
         text("UPDATE tasks SET due_at = :d, updated_at = now() WHERE id = :id"),
         {"d": due_at, "id": str(task_id)},
+    )
+
+
+async def _update_task_assignee(
+    session: AsyncSession, task_id: uuid.UUID, *, assignee_user_id: uuid.UUID | None
+) -> None:
+    """M1 fix — simulate the task API's reassign/unassign UPDATE (A -> B or A -> None)."""
+    await session.execute(
+        text(
+            "UPDATE tasks SET assignee_user_id = :a, updated_at = now() WHERE id = :id"
+        ),
+        {"a": str(assignee_user_id) if assignee_user_id else None, "id": str(task_id)},
     )
 
 
@@ -964,8 +1004,6 @@ async def test_cross_workspace_and_cross_user_isolation() -> None:
 async def test_h2_no_secrets_in_logs_across_all_operations(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    import logging
-
     from app.workers.tasks.calendar_sync import _sync_task_outbound_async
 
     settings = _test_settings()
@@ -1043,3 +1081,294 @@ async def test_h2_no_secrets_in_logs_across_all_operations(
             message = record.getMessage()
             for secret in secrets:
                 assert secret not in message, f"secret leaked into logs: {secret!r}"
+
+
+# ---------------------------------------------------------------------------
+# M1 fix — reassign/unassign orphans the OLD assignee's event + mapping
+# ---------------------------------------------------------------------------
+#
+# ``remove_user_id`` is a SEPARATE, dedicated removal-only enqueue (see
+# CalendarService.sync_outbound's remove_user_id branch /
+# remove_outbound_for_user) that the task API's update route issues IN
+# ADDITION TO the normal current-assignee enqueue whenever the assignee
+# actually changes. These tests exercise both enqueues directly via
+# ``_sync_task_outbound_async``, mirroring how the two routes' separate
+# ``enqueue_task_sync(...)`` calls land as two independent worker runs.
+
+
+@pytest.mark.asyncio
+@pytest.mark.integration
+async def test_reassign_removes_old_assignee_event_and_creates_new_for_new_assignee() -> None:
+    from app.workers.tasks.calendar_sync import _sync_task_outbound_async
+
+    settings = _test_settings()
+    crypto = TokenCrypto(settings.token_encryption_key)
+
+    async with _seeded_workspace("reassign", crypto=crypto) as fx:
+        # fx.assignee_id is assignee A, already connected by the fixture.
+        due = _utcnow() + datetime.timedelta(days=1)
+        b_id: uuid.UUID | None = None
+        async with _new_session() as session, session.begin():
+            await _set_bypass(session)
+            task_id = await _insert_task(
+                session,
+                org_id=fx.org_id,
+                ws_id=fx.ws_id,
+                owner_user_id=fx.owner_id,
+                assignee_user_id=fx.assignee_id,
+                pipeline_id=fx.pipeline_id,
+                stage_id=fx.todo_stage_id,
+                name="Reassign target",
+                due_at=due,
+            )
+            b_id = await _insert_user(session, label="reassign-b")
+            await _insert_connection(
+                session,
+                user_id=b_id,
+                crypto=crypto,
+                access_token="ACCESS-B",
+                refresh_token="REFRESH-B",
+                token_expires_at=_utcnow() + datetime.timedelta(hours=1),
+            )
+
+        try:
+            # A's event is created first (normal sync while A is assignee).
+            client_a = _make_mock_client(event_id="evt-a")
+            with patch(f"{_SVC_MOD}.get_google_calendar_client", return_value=client_a):
+                await _sync_task_outbound_async(
+                    task_id=str(task_id),
+                    workspace_id=str(fx.ws_id),
+                    organization_id=str(fx.org_id),
+                    settings=settings,
+                )
+            assert client_a.insert_event.await_count == 1
+
+            # Reassign A -> B (mirrors the task API's UPDATE route committing
+            # the new assignee_user_id).
+            async with _new_session() as session, session.begin():
+                await _set_bypass(session)
+                await _update_task_assignee(session, task_id, assignee_user_id=b_id)
+
+            client_b = _make_mock_client(event_id="evt-b")
+            with patch(f"{_SVC_MOD}.get_google_calendar_client", return_value=client_b):
+                # The NORMAL current-assignee enqueue -> creates B's event.
+                await _sync_task_outbound_async(
+                    task_id=str(task_id),
+                    workspace_id=str(fx.ws_id),
+                    organization_id=str(fx.org_id),
+                    settings=settings,
+                )
+                # The DEDICATED removal-only enqueue -> force-removes A's event.
+                await _sync_task_outbound_async(
+                    task_id=str(task_id),
+                    workspace_id=str(fx.ws_id),
+                    organization_id=str(fx.org_id),
+                    remove_user_id=str(fx.assignee_id),
+                    settings=settings,
+                )
+
+            assert client_b.insert_event.await_count == 1
+            assert client_b.delete_event.await_count == 1
+            delete_call = client_b.delete_event.call_args
+            assert delete_call.args[2] == "evt-a", "must delete A's OWN google event"
+
+            async with _new_session() as session, session.begin():
+                await _set_bypass(session)
+                mapping_a = await _fetch_live_mapping(
+                    session, task_id=task_id, user_id=fx.assignee_id
+                )
+                mapping_b = await _fetch_live_mapping(session, task_id=task_id, user_id=b_id)
+                rows_a = await session.execute(
+                    text(
+                        "SELECT deleted_at FROM calendar_events_sync "
+                        "WHERE task_id = :t AND user_id = :u"
+                    ),
+                    {"t": str(task_id), "u": str(fx.assignee_id)},
+                )
+                a_row = rows_a.one()
+
+            assert mapping_a is None, "A's mapping must no longer be LIVE"
+            assert a_row.deleted_at is not None, "soft-delete only — never a hard delete"
+            assert mapping_b is not None
+            assert mapping_b.google_event_id == "evt-b"
+        finally:
+            if b_id is not None:
+                async with _new_session() as session, session.begin():
+                    await _set_bypass(session)
+                    await session.execute(
+                        text("DELETE FROM calendar_connections WHERE user_id = :u"),
+                        {"u": str(b_id)},
+                    )
+                    await session.execute(
+                        text("DELETE FROM users WHERE id = :u"), {"u": str(b_id)}
+                    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.integration
+async def test_unassign_removes_old_assignee_event_and_creates_no_new_mapping() -> None:
+    from app.workers.tasks.calendar_sync import _sync_task_outbound_async
+
+    settings = _test_settings()
+    crypto = TokenCrypto(settings.token_encryption_key)
+
+    async with _seeded_workspace("unassign", crypto=crypto) as fx:
+        due = _utcnow() + datetime.timedelta(days=1)
+        async with _new_session() as session, session.begin():
+            await _set_bypass(session)
+            task_id = await _insert_task(
+                session,
+                org_id=fx.org_id,
+                ws_id=fx.ws_id,
+                owner_user_id=fx.owner_id,
+                assignee_user_id=fx.assignee_id,
+                pipeline_id=fx.pipeline_id,
+                stage_id=fx.todo_stage_id,
+                name="Unassign target",
+                due_at=due,
+            )
+
+        client = _make_mock_client(event_id="evt-unassign")
+        with patch(f"{_SVC_MOD}.get_google_calendar_client", return_value=client):
+            await _sync_task_outbound_async(
+                task_id=str(task_id),
+                workspace_id=str(fx.ws_id),
+                organization_id=str(fx.org_id),
+                settings=settings,
+            )
+        assert client.insert_event.await_count == 1
+
+        # Unassign: assignee_user_id -> NULL (mirrors the task API's UPDATE
+        # route committing assignee_user_id=None).
+        async with _new_session() as session, session.begin():
+            await _set_bypass(session)
+            await _update_task_assignee(session, task_id, assignee_user_id=None)
+
+        with patch(f"{_SVC_MOD}.get_google_calendar_client", return_value=client):
+            # The NORMAL current-assignee enqueue -> resolved_assignee is now
+            # None -> no-op (fork 6), no new mapping is ever created.
+            await _sync_task_outbound_async(
+                task_id=str(task_id),
+                workspace_id=str(fx.ws_id),
+                organization_id=str(fx.org_id),
+                settings=settings,
+            )
+            # The DEDICATED removal-only enqueue -> force-removes A's event.
+            await _sync_task_outbound_async(
+                task_id=str(task_id),
+                workspace_id=str(fx.ws_id),
+                organization_id=str(fx.org_id),
+                remove_user_id=str(fx.assignee_id),
+                settings=settings,
+            )
+
+        assert client.insert_event.await_count == 1, "no new mapping is ever created"
+        assert client.delete_event.await_count == 1
+        assert client.delete_event.call_args.args[2] == "evt-unassign"
+
+        async with _new_session() as session, session.begin():
+            await _set_bypass(session)
+            live = await _fetch_live_mapping(session, task_id=task_id, user_id=fx.assignee_id)
+            rows = await _fetch_all_mappings(session, task_id=task_id)
+        assert live is None
+        assert len(rows) == 1, "soft-delete only — never a hard delete, never a duplicate row"
+        assert rows[0].deleted_at is not None
+
+
+@pytest.mark.asyncio
+@pytest.mark.integration
+async def test_force_removal_is_idempotent_on_replay() -> None:
+    """A replayed removal-only enqueue (e.g. a retried/duplicated Celery
+    delivery) must not call ``delete_event`` a second time nor touch the
+    mapping again once it is already soft-deleted."""
+    from app.workers.tasks.calendar_sync import _sync_task_outbound_async
+
+    settings = _test_settings()
+    crypto = TokenCrypto(settings.token_encryption_key)
+
+    async with _seeded_workspace("force-remove-replay", crypto=crypto) as fx:
+        due = _utcnow() + datetime.timedelta(days=1)
+        async with _new_session() as session, session.begin():
+            await _set_bypass(session)
+            task_id = await _insert_task(
+                session,
+                org_id=fx.org_id,
+                ws_id=fx.ws_id,
+                owner_user_id=fx.owner_id,
+                assignee_user_id=fx.assignee_id,
+                pipeline_id=fx.pipeline_id,
+                stage_id=fx.todo_stage_id,
+                name="Idempotent force-remove target",
+                due_at=due,
+            )
+
+        client = _make_mock_client(event_id="evt-force-remove")
+        kwargs = dict(
+            task_id=str(task_id),
+            workspace_id=str(fx.ws_id),
+            organization_id=str(fx.org_id),
+            remove_user_id=str(fx.assignee_id),
+            settings=settings,
+        )
+        with patch(f"{_SVC_MOD}.get_google_calendar_client", return_value=client):
+            await _sync_task_outbound_async(
+                task_id=str(task_id),
+                workspace_id=str(fx.ws_id),
+                organization_id=str(fx.org_id),
+                settings=settings,
+            )  # normal sync first -> creates the mapping to be removed
+            await _sync_task_outbound_async(**kwargs)  # force-remove
+            await _sync_task_outbound_async(**kwargs)  # REPLAY — must be a no-op
+
+        assert client.delete_event.await_count == 1, "replay must not call delete_event again"
+
+        async with _new_session() as session, session.begin():
+            await _set_bypass(session)
+            rows = await _fetch_all_mappings(session, task_id=task_id)
+        assert len(rows) == 1, "replay must never create a second mapping row"
+        assert rows[0].deleted_at is not None
+
+
+@pytest.mark.asyncio
+@pytest.mark.integration
+async def test_force_removal_with_no_mapping_is_a_noop() -> None:
+    """A removal-only enqueue for a user who was never actually mapped to
+    this task must be a clean no-op — no Google call, nothing to soft-delete."""
+    from app.workers.tasks.calendar_sync import _sync_task_outbound_async
+
+    settings = _test_settings()
+    crypto = TokenCrypto(settings.token_encryption_key)
+
+    async with _seeded_workspace("force-remove-noop", crypto=crypto) as fx:
+        due = _utcnow() + datetime.timedelta(days=1)
+        async with _new_session() as session, session.begin():
+            await _set_bypass(session)
+            task_id = await _insert_task(
+                session,
+                org_id=fx.org_id,
+                ws_id=fx.ws_id,
+                owner_user_id=fx.owner_id,
+                assignee_user_id=None,
+                pipeline_id=fx.pipeline_id,
+                stage_id=fx.todo_stage_id,
+                name="Never assigned to fx.assignee_id",
+                due_at=due,
+            )
+
+        client = _make_mock_client()
+        with patch(f"{_SVC_MOD}.get_google_calendar_client", return_value=client):
+            await _sync_task_outbound_async(
+                task_id=str(task_id),
+                workspace_id=str(fx.ws_id),
+                organization_id=str(fx.org_id),
+                remove_user_id=str(fx.assignee_id),
+                settings=settings,
+            )
+
+        assert client.delete_event.await_count == 0
+        assert client.insert_event.await_count == 0
+
+        async with _new_session() as session, session.begin():
+            await _set_bypass(session)
+            rows = await _fetch_all_mappings(session, task_id=task_id)
+        assert rows == []
