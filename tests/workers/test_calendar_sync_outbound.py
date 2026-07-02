@@ -52,6 +52,7 @@ import datetime
 import logging
 import uuid
 from collections.abc import AsyncGenerator
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -554,6 +555,93 @@ async def test_create_task_inserts_event_and_mapping() -> None:
         assert mapping.google_event_id == "evt-created"
         assert mapping.organization_id == fx.org_id
         assert mapping.workspace_id == fx.ws_id
+
+
+# ---------------------------------------------------------------------------
+# Advisory lock serializes the check-then-act mapping lookup (review-gate FIX 3)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.integration
+async def test_outbound_sync_acquires_advisory_lock_before_mapping_lookup() -> None:
+    """A ``pg_advisory_xact_lock`` keyed on ``(task_id, resolved_assignee)``
+    must be acquired BEFORE the ``get_mapping`` check-then-act read that
+    guards the ``insert_event`` vs. ``update_event`` branch.
+
+    Without this lock, two concurrent ``sync_task_outbound`` jobs for the
+    SAME (task_id, user_id) can both read ``mapping=None`` and both call
+    ``client.insert_event``, creating two Google events for one task —
+    ``upsert_mapping``'s ON CONFLICT then keeps only one mapping row and
+    silently orphans the other Google event forever.
+
+    A deterministic two-worker race is impractical to reproduce against a
+    single test-owned connection (the lock only actually blocks a SECOND,
+    concurrently open Postgres transaction/connection — not a second call on
+    the same session). This test instead proves the ORDERING half of the
+    fix via a spy on ``AsyncSession.execute``: the lock statement must be
+    issued, and it must be issued strictly before the ``calendar_events_sync``
+    mapping SELECT in the very same sync call.
+    """
+    from app.workers.tasks.calendar_sync import _sync_task_outbound_async
+
+    settings = _test_settings()
+    crypto = TokenCrypto(settings.token_encryption_key)
+
+    async with _seeded_workspace("advisory-lock", crypto=crypto) as fx:
+        due = _utcnow() + datetime.timedelta(days=1)
+        async with _new_session() as session, session.begin():
+            await _set_bypass(session)
+            task_id = await _insert_task(
+                session,
+                org_id=fx.org_id,
+                ws_id=fx.ws_id,
+                owner_user_id=fx.owner_id,
+                assignee_user_id=fx.assignee_id,
+                pipeline_id=fx.pipeline_id,
+                stage_id=fx.todo_stage_id,
+                name="Advisory-lock coverage",
+                due_at=due,
+            )
+
+        client = _make_mock_client(event_id="evt-advisory-lock")
+
+        executed_sql: list[str] = []
+        original_execute = AsyncSession.execute
+
+        async def _spy_execute(
+            self: AsyncSession, statement: Any, *args: Any, **kwargs: Any
+        ) -> Any:
+            executed_sql.append(str(statement))
+            return await original_execute(self, statement, *args, **kwargs)
+
+        with (
+            patch(f"{_SVC_MOD}.get_google_calendar_client", return_value=client),
+            patch.object(AsyncSession, "execute", _spy_execute),
+        ):
+            await _sync_task_outbound_async(
+                task_id=str(task_id),
+                workspace_id=str(fx.ws_id),
+                organization_id=str(fx.org_id),
+                settings=settings,
+            )
+
+        lock_idx = next(
+            (i for i, sql in enumerate(executed_sql) if "pg_advisory_xact_lock" in sql), None
+        )
+        mapping_idx = next(
+            (i for i, sql in enumerate(executed_sql) if "calendar_events_sync" in sql), None
+        )
+        assert lock_idx is not None, "the advisory lock statement must be executed"
+        assert mapping_idx is not None, "the calendar_events_sync mapping lookup must run"
+        assert lock_idx < mapping_idx, (
+            "the advisory lock must be acquired BEFORE the check-then-act "
+            "calendar_events_sync mapping lookup it is meant to serialize"
+        )
+
+        # The lock must not have changed observable behavior for the normal
+        # single-caller path — still exactly one insert_event.
+        assert client.insert_event.await_count == 1
 
 
 # ---------------------------------------------------------------------------

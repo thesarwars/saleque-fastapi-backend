@@ -29,6 +29,7 @@ import uuid
 from typing import Any
 
 from redis.asyncio import Redis
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings, get_settings
@@ -524,6 +525,30 @@ class CalendarService:
             or not connection.access_token_encrypted
         ):
             return  # assignee has no connected calendar -> skip silently
+
+        # review-gate FIX 3 — serialize concurrent outbound syncs for the SAME
+        # (task_id, resolved_assignee) pair. Without this, two concurrent
+        # ``sync_task_outbound`` jobs (e.g. a duplicate/racing enqueue) can
+        # both reach the "no mapping yet" branch below via a plain
+        # check-then-act read, both call ``client.insert_event``, and create
+        # TWO Google events for the same task/assignee — ``upsert_mapping``'s
+        # ON CONFLICT then only keeps ONE mapping row, silently orphaning the
+        # other Google event forever. A Postgres transaction-scoped advisory
+        # lock closes the race: this call BLOCKS until any other transaction
+        # holding the same key commits (or rolls back) — since the entire
+        # ``sync_outbound`` call runs inside ONE ``session.begin()`` (see
+        # ``app/workers/tasks/calendar_sync.py::_sync_task_outbound_async``),
+        # the second racer only proceeds once the first's insert + mapping
+        # write are durably committed, so it re-reads ``get_mapping`` below
+        # and correctly takes the ``update_event`` branch instead of a second
+        # ``insert_event``. ``hashtext()`` collapses the ``(task_id,
+        # resolved_assignee)`` key to a single bigint lock id — held only for
+        # this transaction's lifetime (``_xact_lock``, never an explicit
+        # unlock), auto-released on commit/rollback.
+        await self._session.execute(
+            text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
+            {"lock_key": f"calendar_outbound:{task_id}:{resolved_assignee}"},
+        )
 
         mapping = await self._event_sync.get_mapping(task_id=task_id, user_id=resolved_assignee)
 
