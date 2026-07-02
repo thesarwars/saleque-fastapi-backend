@@ -37,6 +37,7 @@ from app.modules.task.schemas import (
     TimerStopOut,
 )
 from app.modules.task.service import TaskService
+from app.workers.tasks.recurring_tasks import enqueue_spawn_next_occurrence
 
 router = APIRouter(prefix="/tasks", tags=["tasks"])
 
@@ -320,6 +321,18 @@ async def complete_task(
     )
     await session.commit()
     enqueue_search_index("task", task_id, ws, "upsert")
+    # EPIC-19 / STORY-073 (T4) — spawn-on-complete. Only enqueue when this
+    # task is an active recurring series anchored to completion (spawn-on-due
+    # series are picked up by the tasks.recurrence_due_sweep beat entry
+    # instead). The worker independently re-validates recurrence_enabled /
+    # recurring_rule and is idempotent, so this is a cheap pre-filter, not a
+    # correctness requirement.
+    if (
+        task.recurring_rule
+        and task.recurrence_enabled
+        and task.recurrence_spawn_on == "completed_at"
+    ):
+        enqueue_spawn_next_occurrence(task_id, ws, uuid.UUID(claims.org_id))
     return TaskOut.model_validate(task)
 
 

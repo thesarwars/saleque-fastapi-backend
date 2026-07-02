@@ -30,4 +30,14 @@ celery_app.conf.beat_schedule = {
         "task": "trash.purge",
         "schedule": crontab(hour=4, minute=15),  # 04:15 every day
     },
+    # EPIC-19 / STORY-073 (T4) — sweep recurring tasks whose
+    # recurrence_spawn_on='due_at' and whose due_at has passed, spawning the
+    # next occurrence for any that don't have one yet. Runs every 15 minutes
+    # (near-real-time due-date detection, unlike the hourly/daily entries
+    # above) under RLS bypass for enumeration; each dispatched
+    # spawn_next_occurrence sub-task opens its own tenant-scoped session.
+    "tasks-recurrence-due-sweep": {
+        "task": "tasks.recurrence_due_sweep",
+        "schedule": crontab(minute="*/15"),
+    },
 }
