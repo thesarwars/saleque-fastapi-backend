@@ -76,6 +76,13 @@ class Settings(BaseSettings):
         alias="GOOGLE_OAUTH_REDIRECT_URI",
     )
 
+    # Google Calendar sync (EPIC-19, STORY-072) — reuses google_oauth_client_id/
+    # secret above; only the redirect URI is distinct (separate callback route).
+    google_calendar_redirect_uri: str = Field(
+        default="http://localhost:8000/api/internal/calendar/google/callback",
+        alias="GOOGLE_CALENDAR_REDIRECT_URI",
+    )
+
     # Slack integration (EPIC-24)
     slack_client_id: str = Field(default="", alias="SLACK_CLIENT_ID")
     slack_client_secret: str = Field(default="", alias="SLACK_CLIENT_SECRET")
@@ -217,6 +224,17 @@ class Settings(BaseSettings):
     def slack_enabled(self) -> bool:
         """Slack integration is available only when client_id and client_secret are configured."""
         return bool(self.slack_client_id and self.slack_client_secret)
+
+    @property
+    def google_calendar_enabled(self) -> bool:
+        """Google Calendar sync is available only when the OAuth client id/secret
+        (shared with login) and the calendar-specific redirect URI are all
+        configured. Routes/services degrade to 422 when this is False."""
+        return bool(
+            self.google_oauth_client_id
+            and self.google_oauth_client_secret
+            and self.google_calendar_redirect_uri
+        )
 
 
 @lru_cache
