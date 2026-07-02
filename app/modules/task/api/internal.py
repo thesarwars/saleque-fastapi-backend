@@ -37,6 +37,7 @@ from app.modules.task.schemas import (
     TimerStopOut,
 )
 from app.modules.task.service import TaskService
+from app.workers.tasks.calendar_sync import enqueue_task_sync
 from app.workers.tasks.recurring_tasks import enqueue_spawn_next_occurrence
 
 router = APIRouter(prefix="/tasks", tags=["tasks"])
@@ -152,6 +153,10 @@ async def create_task(
     # Enqueue fan-out AFTER commit so the worker sees the committed rows.
     enqueue_fanout(new_notif_ids)
     enqueue_search_index("task", task.id, uuid.UUID(claims.workspace_id), "upsert")
+    # EPIC-19 / STORY-072 (T9) — outbound Google Calendar sync. The worker
+    # re-resolves the task fresh and independently decides create/update/
+    # no-op, so this is a cheap unconditional trigger, not a correctness gate.
+    enqueue_task_sync(task.id, uuid.UUID(claims.workspace_id), uuid.UUID(claims.org_id))
     return TaskOut.model_validate(task)
 
 
@@ -264,6 +269,8 @@ async def update_task(
     # Enqueue fan-out AFTER commit so the worker sees the committed rows.
     enqueue_fanout(new_notif_ids)
     enqueue_search_index("task", task_id, ws, "upsert")
+    # EPIC-19 / STORY-072 (T9) — outbound Google Calendar sync (see create_task).
+    enqueue_task_sync(task_id, ws, uuid.UUID(claims.org_id))
     return TaskOut.model_validate(task)
 
 
@@ -278,16 +285,28 @@ async def delete_task(
     claims: Annotated[AccessClaims, Depends(get_access_claims)],
     session: Annotated[AsyncSession, Depends(get_db)],
 ) -> None:
+    ws = uuid.UUID(claims.workspace_id)
     svc = TaskService(session)
+    # EPIC-19 / STORY-072 (T9) — capture the assignee BEFORE the soft-delete.
+    # TaskService.get() always filters deleted_at IS NULL, so once this
+    # commits the outbound-sync worker can no longer re-resolve the assignee
+    # from the task itself; thread it through explicitly instead (mirrors
+    # update_task's old_assignee_id capture above — stays entirely within
+    # the task module's own boundary).
+    existing = await svc.get(task_id, workspace_id=ws)
+    assignee_user_id = existing.assignee_user_id
     await svc.delete(
         task_id,
-        workspace_id=uuid.UUID(claims.workspace_id),
+        workspace_id=ws,
         is_manager=_is_manager(claims),
         caller_user_id=user.id,
     )
     await _audit(session, claims, user, TASK_DELETED, task_id)
     await session.commit()
-    enqueue_search_index("task", task_id, uuid.UUID(claims.workspace_id), "delete")
+    enqueue_search_index("task", task_id, ws, "delete")
+    enqueue_task_sync(
+        task_id, ws, uuid.UUID(claims.org_id), assignee_user_id=assignee_user_id
+    )
 
 
 @router.post(
@@ -321,6 +340,8 @@ async def complete_task(
     )
     await session.commit()
     enqueue_search_index("task", task_id, ws, "upsert")
+    # EPIC-19 / STORY-072 (T9) — outbound Google Calendar sync (see create_task).
+    enqueue_task_sync(task_id, ws, uuid.UUID(claims.org_id))
     # EPIC-19 / STORY-073 (T4) — spawn-on-complete. Only enqueue when this
     # task is an active recurring series anchored to completion (spawn-on-due
     # series are picked up by the tasks.recurrence_due_sweep beat entry

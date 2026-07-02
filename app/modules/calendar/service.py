@@ -21,8 +21,12 @@ if creds were unset after the fact) and does not call this helper.
 
 from __future__ import annotations
 
+import datetime
+import hashlib
+import json
 import logging
 import uuid
+from typing import Any
 
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -38,6 +42,7 @@ from app.integrations.google_calendar import (
 )
 from app.integrations.token_crypto import TokenCrypto, get_token_crypto
 from app.modules.auth.redis_keys import OAUTH_STATE_TTL_SECONDS, oauth_state_key
+from app.modules.calendar.models import CalendarConnection
 from app.modules.calendar.repository import (
     CalendarConnectionRepository,
     CalendarEventSyncRepository,
@@ -53,6 +58,20 @@ logger = logging.getLogger(__name__)
 #: module constant rather than hard-coded string literals scattered across
 #: T8/T9/T10 call sites.
 GOOGLE_CALENDAR_PROVIDER = "google_calendar"
+
+#: STORY-072 syncs onto the assignee's PRIMARY Google Calendar (fork 6) — the
+#: well-known Google alias for "the authenticated user's primary calendar",
+#: never a literal calendar id.
+GOOGLE_CALENDAR_ID = "primary"
+
+#: Fixed event duration for a task's due_at instant. Tasks store a single
+#: due_at timestamp (not a start/end range); a Google Calendar event requires
+#: both, so a reasonable fixed block is used as the default duration.
+_OUTBOUND_EVENT_DURATION = datetime.timedelta(minutes=30)
+
+#: Proactive refresh buffer — treat a token as "expired" a little before its
+#: actual expiry so a slow request never races the real cutoff.
+_TOKEN_REFRESH_BUFFER = datetime.timedelta(seconds=60)
 
 
 class CalendarService:
@@ -354,20 +373,256 @@ class CalendarService:
         task_id: uuid.UUID,
         workspace_id: uuid.UUID,
         organization_id: uuid.UUID,
+        assignee_user_id: uuid.UUID | None = None,
     ) -> None:
         """Mirror a task's ``due_at`` onto the assignee's Google Calendar.
 
-        T9 fills this in. Called from a worker
-        (``app/workers/tasks/calendar_sync.py::sync_task_outbound``, running
-        under ``worker_session_factory`` + ``set_rls_bypass(True)``), which
-        is itself enqueued via a route-level ``enqueue_task_sync(task_id)``
-        call from the task API on create/update/complete/delete (mirrors
-        ``enqueue_fanout`` — service-surface call only, never
-        repository/models). Silently no-ops when the assignee has no
-        connected calendar. Idempotent via
-        ``CalendarEventSyncRepository.upsert_mapping``'s ON CONFLICT target.
+        Called from ``app/workers/tasks/calendar_sync.py::sync_task_outbound``
+        (running under ``worker_session_factory`` + ``set_rls_bypass(True)``),
+        itself enqueued via ``enqueue_task_sync(...)`` from the task API on
+        create/update/complete/delete (mirrors ``enqueue_fanout`` — service-
+        surface call only, never repository/models).
+
+        MODULAR-MONOLITH boundary: the task is loaded via
+        ``app.modules.task.service.TaskService`` (imported locally, the
+        sanctioned cross-module seam — mirrors ``_notify_task_assigned``'s
+        local import of ``NotificationService`` above), never via
+        ``app.modules.task.models`` and never via a cross-module DB join.
+
+        ``assignee_user_id`` fallback (delete path)
+        ---------------------------------------------
+        ``TaskService.get()`` ALWAYS filters ``deleted_at IS NULL`` (there is
+        no "get including soft-deleted" variant on the task service), so once
+        the task API's DELETE route has committed a soft-delete, this method
+        can no longer re-resolve the assignee from the task itself. The
+        delete route therefore captures ``assignee_user_id`` BEFORE the
+        soft-delete (entirely within the task module's own boundary — see
+        ``delete_task`` in ``app/modules/task/api/internal.py``) and passes
+        it through as this optional fallback. It is IGNORED whenever the task
+        is still live: the freshly-resolved ``task.assignee_user_id`` always
+        wins, so a reassignment that happened after this sync was enqueued is
+        never raced by a stale caller-supplied value.
+
+        Operation decision
+        -------------------
+        - Task not found (soft-deleted or gone), OR ``completed_at`` set, OR
+          ``due_at`` cleared -> REMOVE: best-effort ``delete_event`` on
+          Google (network/already-gone failures are swallowed — the mapping
+          is retired regardless) then ``soft_delete_mapping`` (D4, never a
+          hard delete).
+        - Otherwise -> UPSERT: ``update_event`` when a mapping with a
+          ``google_event_id`` already exists (same event, in place), else
+          ``insert_event`` + ``upsert_mapping``.
+        - No assignee, OR assignee has no ``status='connected'`` calendar
+          connection, OR Google Calendar sync is not configured -> skip
+          silently (no-op; fork 6).
+
+        Idempotency
+        -----------
+        ``upsert_mapping``'s ON CONFLICT target on ``(task_id, user_id)``
+        makes a replayed insert a no-op WRITE to the same row. On top of
+        that, ``last_synced_hash`` short-circuits a replay with UNCHANGED
+        content into a no-op Google API call entirely (no redundant
+        ``update_event`` round-trip).
         """
-        raise NotImplementedError("T9 implements CalendarService.sync_outbound")
+        from app.modules.task.service import TaskService  # noqa: PLC0415 — cross-module seam
+
+        task_svc = TaskService(self._session)
+        task = None
+        try:
+            task = await task_svc.get(task_id, workspace_id=workspace_id)
+        except AppError as exc:
+            if exc.status_code != 404:
+                raise
+            task = None  # soft-deleted (or genuinely gone) — see docstring above
+
+        if task is not None:
+            resolved_assignee = task.assignee_user_id
+            is_removed = (
+                task.deleted_at is not None
+                or task.completed_at is not None
+                or task.due_at is None
+            )
+            due_at = task.due_at
+            name = task.name
+            description = task.description
+        else:
+            resolved_assignee = assignee_user_id
+            is_removed = True
+            due_at = None
+            name = None
+            description = None
+
+        if resolved_assignee is None:
+            return  # no assignee -> no-op (fork 6)
+
+        if not self._settings.google_calendar_enabled:
+            logger.info(
+                "calendar_sync: outbound skipped task=%s — Google Calendar sync "
+                "not configured",
+                task_id,
+            )
+            return
+
+        connection = await self._connections.get_active_connection(
+            user_id=resolved_assignee, provider=GOOGLE_CALENDAR_PROVIDER
+        )
+        if (
+            connection is None
+            or connection.status != "connected"
+            or not connection.access_token_encrypted
+        ):
+            return  # assignee has no connected calendar -> skip silently
+
+        mapping = await self._event_sync.get_mapping(task_id=task_id, user_id=resolved_assignee)
+
+        if is_removed:
+            if mapping is None:
+                return  # nothing mapped -> nothing to remove
+            if mapping.google_event_id:
+                access_token = await self._ensure_fresh_access_token(connection)
+                client = get_google_calendar_client()
+                try:
+                    await client.delete_event(
+                        access_token, GOOGLE_CALENDAR_ID, mapping.google_event_id
+                    )
+                except GoogleCalendarError:
+                    logger.warning(
+                        "calendar_sync: outbound remove failed task=%s (swallowed; "
+                        "mapping retired regardless)",
+                        task_id,
+                    )
+            await self._event_sync.soft_delete_mapping(mapping)
+            return
+
+        # due_at is guaranteed non-None here (is_removed already covers the
+        # due_at-is-None case above).
+        event_body = self._build_outbound_event(
+            name=name, description=description, due_at=due_at  # type: ignore[arg-type]
+        )
+        content_hash = self._content_hash(event_body)
+
+        if (
+            mapping is not None
+            and mapping.google_event_id
+            and mapping.last_synced_hash == content_hash
+        ):
+            return  # idempotent short-circuit — unchanged since last sync
+
+        access_token = await self._ensure_fresh_access_token(connection)
+        client = get_google_calendar_client()
+
+        google_event_id: str | None
+        if mapping is not None and mapping.google_event_id:
+            result = await client.update_event(
+                access_token, GOOGLE_CALENDAR_ID, mapping.google_event_id, event_body
+            )
+            google_event_id = mapping.google_event_id
+        else:
+            result = await client.insert_event(access_token, GOOGLE_CALENDAR_ID, event_body)
+            google_event_id = result.get("id")
+
+        await self._event_sync.upsert_mapping(
+            organization_id=organization_id,
+            workspace_id=workspace_id,
+            user_id=resolved_assignee,
+            task_id=task_id,
+            status="synced",
+            google_event_id=google_event_id,
+            etag=result.get("etag"),
+            last_synced_hash=content_hash,
+        )
+
+    async def _ensure_fresh_access_token(self, connection: CalendarConnection) -> str:
+        """Return a usable plaintext access token, refreshing first if expired.
+
+        H2: the decrypted token is returned in-memory only and NEVER logged.
+        On refresh, every OTHER connection column (scopes/sync_token/
+        channel_id/channel_expiration/last_error/last_synced_at) is passed
+        through UNCHANGED to ``upsert_connection`` — that repository method's
+        ON CONFLICT ``set_=`` clobbers any column not explicitly supplied, so
+        omitting them here would silently wipe unrelated connection state.
+        """
+        crypto = self._token_crypto()
+        now = datetime.datetime.now(datetime.UTC)
+        expires_at = connection.token_expires_at
+        needs_refresh = expires_at is not None and expires_at <= now + _TOKEN_REFRESH_BUFFER
+
+        if not needs_refresh:
+            return crypto.decrypt(connection.access_token_encrypted)  # type: ignore[arg-type]
+
+        if not connection.refresh_token_encrypted:
+            raise AppError(
+                "E_CALENDAR_TOKEN_EXPIRED",
+                "Google Calendar access token expired and no refresh token is available.",
+                status_code=502,
+            )
+
+        refresh_token = crypto.decrypt(connection.refresh_token_encrypted)
+        client = get_google_calendar_client()
+        tokens = await client.refresh_access_token(refresh_token)
+
+        access_token_encrypted = crypto.encrypt(tokens.access_token)
+        refresh_token_encrypted = (
+            crypto.encrypt(tokens.refresh_token)
+            if tokens.refresh_token is not None
+            else connection.refresh_token_encrypted
+        )
+
+        updated = await self._connections.upsert_connection(
+            user_id=connection.user_id,
+            provider=connection.provider,
+            status="connected",
+            scopes=connection.scopes,
+            access_token_encrypted=access_token_encrypted,
+            refresh_token_encrypted=refresh_token_encrypted,
+            token_expires_at=tokens.expires_at,
+            sync_token=connection.sync_token,
+            channel_id=connection.channel_id,
+            channel_expiration=connection.channel_expiration,
+            last_error=None,
+            last_synced_at=connection.last_synced_at,
+        )
+        # Keep the caller's in-memory row consistent in case it is reused
+        # later in this same call (defensive; not currently re-read).
+        connection.access_token_encrypted = updated.access_token_encrypted
+        connection.refresh_token_encrypted = updated.refresh_token_encrypted
+        connection.token_expires_at = updated.token_expires_at
+
+        return tokens.access_token
+
+    @staticmethod
+    def _rfc3339(value: datetime.datetime) -> str:
+        if value.tzinfo is None:
+            value = value.replace(tzinfo=datetime.UTC)
+        return value.astimezone(datetime.UTC).isoformat().replace("+00:00", "Z")
+
+    def _build_outbound_event(
+        self,
+        *,
+        name: str,
+        description: str | None,
+        due_at: datetime.datetime,
+    ) -> dict[str, Any]:
+        """Build the Google Calendar event resource for a task's ``due_at``.
+
+        Tasks store a single due_at INSTANT (not a start/end range); Google
+        Calendar events require both, so a fixed 30-minute block anchored on
+        ``due_at`` is used as the outbound event's duration.
+        """
+        end = due_at + _OUTBOUND_EVENT_DURATION
+        return {
+            "summary": name,
+            "description": description or "",
+            "start": {"dateTime": self._rfc3339(due_at)},
+            "end": {"dateTime": self._rfc3339(end)},
+        }
+
+    @staticmethod
+    def _content_hash(event_body: dict[str, Any]) -> str:
+        """Stable hash of the outbound event body — skips no-op Google writes."""
+        canonical = json.dumps(event_body, sort_keys=True)
+        return hashlib.sha256(canonical.encode()).hexdigest()
 
     # ------------------------------------------------------------------
     # Inbound sync (T10)
