@@ -275,6 +275,9 @@ async def _insert_task(
     name: str,
     due_at: datetime.datetime,
     updated_at: datetime.datetime | None = None,
+    recurring_rule: str | None = None,
+    recurrence_enabled: bool = True,
+    recurrence_spawn_on: str = "completed_at",
 ) -> uuid.UUID:
     task_id = uuid.uuid7()
     await session.execute(
@@ -283,11 +286,13 @@ async def _insert_task(
             INSERT INTO tasks (
                 id, organization_id, workspace_id, owner_user_id, assignee_user_id,
                 pipeline_id, stage_id, name, due_at,
+                recurring_rule, recurrence_enabled, recurrence_spawn_on,
                 created_at, updated_at
             )
             VALUES (
                 :id, :org, :ws, :owner, :assignee,
                 :pipeline, :stage, :name, :due_at,
+                :recurring_rule, :recurrence_enabled, :recurrence_spawn_on,
                 now(), COALESCE(:updated_at, now())
             )
             """
@@ -303,6 +308,9 @@ async def _insert_task(
             "name": name,
             "due_at": due_at,
             "updated_at": updated_at,
+            "recurring_rule": recurring_rule,
+            "recurrence_enabled": recurrence_enabled,
+            "recurrence_spawn_on": recurrence_spawn_on,
         },
     )
     return task_id
@@ -658,6 +666,188 @@ async def test_google_deletion_leaves_task_open_when_flag_disabled() -> None:
 
         assert task_row.completed_at is None, "flag OFF -> task must be left alone"
         assert live is None, "mapping is still retired regardless of the flag"
+
+
+# ---------------------------------------------------------------------------
+# Deletion of a recurring task -> spawn_next_occurrence enqueued (review-gate FIX 2)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.integration
+async def test_google_deletion_of_recurring_task_enqueues_spawn_next_occurrence() -> None:
+    """Completing a recurring ``completed_at``-anchored task via an inbound
+    Google Calendar deletion must ALSO enqueue ``spawn_next_occurrence`` —
+    ``TaskService.complete()`` (the service-layer call ``poll_inbound`` uses)
+    does not itself enqueue the spawn worker, unlike the task API's
+    ``complete_task`` route (review-gate FIX 2).
+    """
+    from app.workers.tasks.calendar_sync import _poll_calendar_inbound_async
+
+    settings = _test_settings(delete_completes_task=True)
+    crypto = TokenCrypto(settings.token_encryption_key)
+
+    async with _seeded_workspace("del-spawn", crypto=crypto) as fx:
+        due = _utcnow() + datetime.timedelta(days=1)
+        async with _new_session() as session, session.begin():
+            await _set_bypass(session)
+            task_id = await _insert_task(
+                session,
+                org_id=fx.org_id,
+                ws_id=fx.ws_id,
+                owner_user_id=fx.owner_id,
+                assignee_user_id=fx.assignee_id,
+                pipeline_id=fx.pipeline_id,
+                stage_id=fx.todo_stage_id,
+                name="Recurring, deleted on Google",
+                due_at=due,
+                recurring_rule="FREQ=DAILY",
+                recurrence_enabled=True,
+                recurrence_spawn_on="completed_at",
+            )
+            await _insert_mapping(
+                session,
+                org_id=fx.org_id,
+                ws_id=fx.ws_id,
+                user_id=fx.assignee_id,
+                task_id=task_id,
+                google_event_id="evt-deleted-recurring",
+            )
+
+        event = _google_event(
+            event_id="evt-deleted-recurring", status="cancelled", updated=_utcnow()
+        )
+        client = _make_mock_client(list_changes=AsyncMock(return_value=([event], "TOK-SPAWN")))
+
+        with (
+            patch(f"{_SVC_MOD}.get_google_calendar_client", return_value=client),
+            patch(
+                "app.workers.tasks.recurring_tasks.enqueue_spawn_next_occurrence"
+            ) as mock_spawn,
+        ):
+            await _poll_calendar_inbound_async(settings=settings)
+
+        async with _new_session() as session, session.begin():
+            await _set_bypass(session)
+            task_row = await _fetch_task(session, task_id)
+
+        assert task_row.completed_at is not None, "task must still be completed"
+        mock_spawn.assert_called_once_with(task_id, fx.ws_id, fx.org_id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.integration
+async def test_google_deletion_of_non_recurring_task_does_not_enqueue_spawn() -> None:
+    """A plain (non-recurring) task completed via inbound deletion must NOT
+    enqueue ``spawn_next_occurrence`` — there is no series to continue."""
+    from app.workers.tasks.calendar_sync import _poll_calendar_inbound_async
+
+    settings = _test_settings(delete_completes_task=True)
+    crypto = TokenCrypto(settings.token_encryption_key)
+
+    async with _seeded_workspace("del-spawn-none", crypto=crypto) as fx:
+        due = _utcnow() + datetime.timedelta(days=1)
+        async with _new_session() as session, session.begin():
+            await _set_bypass(session)
+            task_id = await _insert_task(
+                session,
+                org_id=fx.org_id,
+                ws_id=fx.ws_id,
+                owner_user_id=fx.owner_id,
+                assignee_user_id=fx.assignee_id,
+                pipeline_id=fx.pipeline_id,
+                stage_id=fx.todo_stage_id,
+                name="Non-recurring, deleted on Google",
+                due_at=due,
+            )
+            await _insert_mapping(
+                session,
+                org_id=fx.org_id,
+                ws_id=fx.ws_id,
+                user_id=fx.assignee_id,
+                task_id=task_id,
+                google_event_id="evt-deleted-non-recurring",
+            )
+
+        event = _google_event(
+            event_id="evt-deleted-non-recurring", status="cancelled", updated=_utcnow()
+        )
+        client = _make_mock_client(list_changes=AsyncMock(return_value=([event], "TOK-NONE")))
+
+        with (
+            patch(f"{_SVC_MOD}.get_google_calendar_client", return_value=client),
+            patch(
+                "app.workers.tasks.recurring_tasks.enqueue_spawn_next_occurrence"
+            ) as mock_spawn,
+        ):
+            await _poll_calendar_inbound_async(settings=settings)
+
+        async with _new_session() as session, session.begin():
+            await _set_bypass(session)
+            task_row = await _fetch_task(session, task_id)
+
+        assert task_row.completed_at is not None, "task must still be completed"
+        mock_spawn.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.integration
+async def test_google_deletion_of_recurrence_disabled_task_does_not_enqueue_spawn() -> None:
+    """A recurring task with ``recurrence_enabled=False`` completed via
+    inbound deletion must NOT enqueue ``spawn_next_occurrence`` — the
+    off-switch applies here exactly as it does for the API's own
+    ``complete_task`` gate."""
+    from app.workers.tasks.calendar_sync import _poll_calendar_inbound_async
+
+    settings = _test_settings(delete_completes_task=True)
+    crypto = TokenCrypto(settings.token_encryption_key)
+
+    async with _seeded_workspace("del-spawn-disabled", crypto=crypto) as fx:
+        due = _utcnow() + datetime.timedelta(days=1)
+        async with _new_session() as session, session.begin():
+            await _set_bypass(session)
+            task_id = await _insert_task(
+                session,
+                org_id=fx.org_id,
+                ws_id=fx.ws_id,
+                owner_user_id=fx.owner_id,
+                assignee_user_id=fx.assignee_id,
+                pipeline_id=fx.pipeline_id,
+                stage_id=fx.todo_stage_id,
+                name="Recurrence disabled, deleted on Google",
+                due_at=due,
+                recurring_rule="FREQ=DAILY",
+                recurrence_enabled=False,
+                recurrence_spawn_on="completed_at",
+            )
+            await _insert_mapping(
+                session,
+                org_id=fx.org_id,
+                ws_id=fx.ws_id,
+                user_id=fx.assignee_id,
+                task_id=task_id,
+                google_event_id="evt-deleted-disabled",
+            )
+
+        event = _google_event(
+            event_id="evt-deleted-disabled", status="cancelled", updated=_utcnow()
+        )
+        client = _make_mock_client(list_changes=AsyncMock(return_value=([event], "TOK-OFF")))
+
+        with (
+            patch(f"{_SVC_MOD}.get_google_calendar_client", return_value=client),
+            patch(
+                "app.workers.tasks.recurring_tasks.enqueue_spawn_next_occurrence"
+            ) as mock_spawn,
+        ):
+            await _poll_calendar_inbound_async(settings=settings)
+
+        async with _new_session() as session, session.begin():
+            await _set_bypass(session)
+            task_row = await _fetch_task(session, task_id)
+
+        assert task_row.completed_at is not None, "task must still be completed"
+        mock_spawn.assert_not_called()
 
 
 # ---------------------------------------------------------------------------

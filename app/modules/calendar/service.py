@@ -82,6 +82,16 @@ _TOKEN_REFRESH_BUFFER = datetime.timedelta(seconds=60)
 #: rather than pulling the entire calendar history.
 _INITIAL_SYNC_LOOKBACK = datetime.timedelta(days=30)
 
+#: review-gate FIX 2 — ``(task_id, workspace_id, organization_id)`` for a
+#: task that ``poll_inbound`` just completed via an inbound Google Calendar
+#: deletion and that is eligible for ``spawn_next_occurrence`` (see
+#: ``_handle_inbound_deletion``). Threaded back up through
+#: ``_reconcile_inbound_event`` / ``_poll_connection_inbound`` / ``poll_inbound``
+#: exactly like ``new_notification_ids`` — this service method never enqueues
+#: Celery tasks itself; only the worker, which owns the transaction boundary,
+#: may enqueue POST-COMMIT.
+SpawnCandidate = tuple[uuid.UUID, uuid.UUID, uuid.UUID]
+
 
 class CalendarService:
     """Service layer for the calendar module.
@@ -740,7 +750,7 @@ class CalendarService:
     # Inbound sync (T10)
     # ------------------------------------------------------------------
 
-    async def poll_inbound(self) -> list[uuid.UUID]:
+    async def poll_inbound(self) -> tuple[list[uuid.UUID], list[SpawnCandidate]]:
         """Sweep every connected user and reconcile inbound Google Calendar changes.
 
         Runs under ``worker_session_factory`` + ``set_rls_bypass(True)``
@@ -787,33 +797,51 @@ class CalendarService:
 
         Returns
         -------
-        The ids of any newly-created ``calendar.disconnected`` notifications
-        (empty unless a connection was disconnected on this sweep) — mirrors
-        ``TaskService.update()`` returning ``(task, new_notification_ids)``
-        for the same reason: this service method never enqueues Celery
-        tasks itself; only the caller, which owns the transaction boundary,
-        may call ``enqueue_fanout(...)`` POST-COMMIT.
+        A ``(new_notification_ids, spawn_candidates)`` tuple:
+
+        - ``new_notification_ids`` — the ids of any newly-created
+          ``calendar.disconnected`` notifications (empty unless a connection
+          was disconnected on this sweep).
+        - ``spawn_candidates`` — ``(task_id, workspace_id, organization_id)``
+          for any task that was just completed via an inbound Google
+          Calendar deletion AND is an active recurring series eligible for
+          ``completed_at``-anchored spawning (review-gate FIX 2 — without
+          this, completing a recurring task by deleting its Google event
+          silently killed the series; see ``_handle_inbound_deletion``).
+
+        Both mirror ``TaskService.update()`` returning
+        ``(task, new_notification_ids)`` for the same reason: this service
+        method never enqueues Celery tasks itself; only the caller, which
+        owns the transaction boundary, may call ``enqueue_fanout(...)`` /
+        ``enqueue_spawn_next_occurrence(...)`` POST-COMMIT.
         """
         if not self._settings.google_calendar_enabled:
-            return []
+            return [], []
 
         new_notification_ids: list[uuid.UUID] = []
+        spawn_candidates: list[SpawnCandidate] = []
         connections = await self._connections.list_connected(provider=GOOGLE_CALENDAR_PROVIDER)
         for connection in connections:
             try:
-                new_notification_ids.extend(await self._poll_connection_inbound(connection))
+                notif_ids, candidates = await self._poll_connection_inbound(connection)
+                new_notification_ids.extend(notif_ids)
+                spawn_candidates.extend(candidates)
             except Exception:  # noqa: BLE001 — one connection's failure must not abort the sweep
                 logger.exception(
                     "calendar_sync: inbound poll failed unexpectedly for user=%s "
                     "(continuing sweep)",
                     connection.user_id,
                 )
-        return new_notification_ids
+        return new_notification_ids, spawn_candidates
 
     async def _poll_connection_inbound(
         self, connection: CalendarConnection
-    ) -> list[uuid.UUID]:
-        """Reconcile ONE connected user's Google Calendar against local mappings."""
+    ) -> tuple[list[uuid.UUID], list[SpawnCandidate]]:
+        """Reconcile ONE connected user's Google Calendar against local mappings.
+
+        Returns ``(new_notification_ids, spawn_candidates)`` — see
+        :meth:`poll_inbound`.
+        """
         user_id = connection.user_id
 
         try:
@@ -822,7 +850,7 @@ class CalendarService:
             # The refresh attempt itself 401'd — the refresh token is ALSO
             # invalid/revoked. That already IS "a refresh attempt" per the
             # auto-disconnect DoD — persistent, disconnect immediately.
-            return await self._auto_disconnect(connection)
+            return await self._auto_disconnect(connection), []
         except AppError:
             # No refresh token available at all (E_CALENDAR_TOKEN_EXPIRED) —
             # cannot proceed this cycle. Distinct from a confirmed Google-side
@@ -832,7 +860,7 @@ class CalendarService:
                 "and no refresh token is available",
                 user_id,
             )
-            return []
+            return [], []
 
         client = get_google_calendar_client()
 
@@ -847,16 +875,19 @@ class CalendarService:
             try:
                 access_token = await self._force_refresh_access_token(connection)
             except GoogleCalendarAuthError:
-                return await self._auto_disconnect(connection)
+                return await self._auto_disconnect(connection), []
             try:
                 events, next_sync_token = await self._list_changes_for_connection(
                     client, access_token, connection
                 )
             except GoogleCalendarAuthError:
-                return await self._auto_disconnect(connection)
+                return await self._auto_disconnect(connection), []
 
+        spawn_candidates: list[SpawnCandidate] = []
         for event in events:
-            await self._reconcile_inbound_event(connection, event)
+            candidate = await self._reconcile_inbound_event(connection, event)
+            if candidate is not None:
+                spawn_candidates.append(candidate)
 
         await self._touch_connection(
             connection,
@@ -865,7 +896,7 @@ class CalendarService:
             last_synced_at=datetime.datetime.now(datetime.UTC),
             last_error=None,
         )
-        return []
+        return [], spawn_candidates
 
     async def _list_changes_for_connection(
         self,
@@ -900,17 +931,22 @@ class CalendarService:
 
     async def _reconcile_inbound_event(
         self, connection: CalendarConnection, event: dict[str, Any]
-    ) -> None:
-        """Resolve one changed Google event against its local task mapping, if any."""
+    ) -> SpawnCandidate | None:
+        """Resolve one changed Google event against its local task mapping, if any.
+
+        Returns a :data:`SpawnCandidate` when this event was an inbound
+        deletion that completed an active recurring series (see
+        ``_handle_inbound_deletion``) — ``None`` otherwise.
+        """
         google_event_id = event.get("id")
         if not google_event_id:
-            return  # defensive — Google always sends an id; never trust blindly
+            return None  # defensive — Google always sends an id; never trust blindly
 
         mapping = await self._event_sync.get_mapping_by_google_event_id(
             google_event_id=google_event_id, user_id=connection.user_id
         )
         if mapping is None:
-            return  # not a task-linked event — out of scope for two-way sync
+            return None  # not a task-linked event — out of scope for two-way sync
 
         from app.modules.task.service import TaskService  # noqa: PLC0415 — cross-module seam
 
@@ -923,13 +959,13 @@ class CalendarService:
             # Task already gone locally — retire the stale mapping so a
             # future re-create doesn't collide with it.
             await self._event_sync.soft_delete_mapping(mapping)
-            return
+            return None
 
         if event.get("status") == "cancelled":
-            await self._handle_inbound_deletion(task_svc, task=task, mapping=mapping)
-            return
+            return await self._handle_inbound_deletion(task_svc, task=task, mapping=mapping)
 
         await self._handle_inbound_update(task_svc, task=task, mapping=mapping, event=event)
+        return None
 
     async def _handle_inbound_deletion(
         self,
@@ -937,16 +973,43 @@ class CalendarService:
         *,
         task: Any,
         mapping: CalendarEventSync,
-    ) -> None:
-        """Google-side event deleted -> retire the mapping (+ optionally complete the task)."""
+    ) -> SpawnCandidate | None:
+        """Google-side event deleted -> retire the mapping (+ optionally complete the task).
+
+        Returns a :data:`SpawnCandidate` (review-gate FIX 2) when the task
+        was JUST auto-completed by this call AND is an active recurring
+        series eligible for ``completed_at``-anchored spawning — the same
+        gate the task API's ``complete_task`` route applies before calling
+        ``enqueue_spawn_next_occurrence`` (see
+        ``app/modules/task/api/internal.py``). ``TaskService.complete()`` —
+        unlike the API route — never enqueues the spawn worker itself, so
+        without this the series would silently die whenever its instance is
+        completed by deleting the Google event instead of via the API.
+        Returns ``None`` on every other path (already completed, complete()
+        blocked by an ``AppError``, non-recurring, disabled, or
+        ``due_at``-anchored). The caller (``poll_inbound``) threads this back
+        up so the WORKER can enqueue POST-COMMIT — never from inside the open
+        transaction.
+        """
+        spawn_candidate: SpawnCandidate | None = None
         if (
             self._settings.google_calendar_inbound_delete_completes_task
             and task.completed_at is None
         ):
             try:
-                await task_svc.complete(
+                completed_task = await task_svc.complete(
                     task.id, workspace_id=mapping.workspace_id, is_manager=True
                 )
+                if (
+                    completed_task.recurring_rule
+                    and completed_task.recurrence_enabled
+                    and completed_task.recurrence_spawn_on == "completed_at"
+                ):
+                    spawn_candidate = (
+                        completed_task.id,
+                        mapping.workspace_id,
+                        mapping.organization_id,
+                    )
             except AppError as exc:
                 # A running timer or a pipeline with no terminal 'Done' stage
                 # can block complete() — never let that abort the sweep; the
@@ -959,6 +1022,7 @@ class CalendarService:
                     exc.code,
                 )
         await self._event_sync.soft_delete_mapping(mapping)
+        return spawn_candidate
 
     async def _handle_inbound_update(
         self,

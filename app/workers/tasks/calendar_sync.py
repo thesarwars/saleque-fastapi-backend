@@ -254,21 +254,26 @@ async def _poll_calendar_inbound_async(
 
     ``CalendarService.poll_inbound()`` never enqueues Celery tasks itself —
     it returns any newly-created ``calendar.disconnected`` notification ids
-    so this worker (which owns the transaction boundary) can call
+    (so this worker, which owns the transaction boundary, can call
     ``enqueue_fanout(...)`` POST-COMMIT, mirroring the task API route's
-    ``enqueue_fanout(new_notif_ids)`` call after ``await session.commit()``.
+    ``enqueue_fanout(new_notif_ids)`` call after ``await session.commit()``)
+    AND any recurring-task spawn candidates completed via an inbound
+    deletion (review-gate FIX 2 — same POST-COMMIT pattern, via
+    ``enqueue_spawn_next_occurrence``; see
+    ``CalendarService._handle_inbound_deletion``).
     """
     token = set_rls_bypass(True)
     redis_client = worker_redis()
     try:
         new_notification_ids: list[uuid.UUID] = []
+        spawn_candidates: list[tuple[uuid.UUID, uuid.UUID, uuid.UUID]] = []
         async with worker_session_factory() as session, session.begin():
             # CRITICAL: apply RLS INSIDE the transaction — SET LOCAL does not
             # survive across the asyncio.run() boundary (ADR-0005).
             await apply_session_rls(session, RlsContext(bypass=True))
 
             svc = CalendarService(session, settings=settings, redis=redis_client)
-            new_notification_ids = await svc.poll_inbound()
+            new_notification_ids, spawn_candidates = await svc.poll_inbound()
 
         # POST-COMMIT: fan out any calendar.disconnected notifications only
         # after the disconnect + notification rows are durably committed.
@@ -277,7 +282,24 @@ async def _poll_calendar_inbound_async(
 
             enqueue_fanout(new_notification_ids)
 
-        return {"polled": True, "new_notifications": len(new_notification_ids)}
+        # POST-COMMIT (review-gate FIX 2): a recurring task completed via an
+        # inbound Google Calendar deletion still needs its next occurrence
+        # spawned — TaskService.complete() (the service-layer call
+        # poll_inbound uses) does not itself enqueue the spawn worker, unlike
+        # the task API's complete_task route.
+        if spawn_candidates:
+            from app.workers.tasks.recurring_tasks import (  # noqa: PLC0415
+                enqueue_spawn_next_occurrence,
+            )
+
+            for spawn_task_id, spawn_ws_id, spawn_org_id in spawn_candidates:
+                enqueue_spawn_next_occurrence(spawn_task_id, spawn_ws_id, spawn_org_id)
+
+        return {
+            "polled": True,
+            "new_notifications": len(new_notification_ids),
+            "spawn_enqueued": len(spawn_candidates),
+        }
     except Exception as exc:
         logger.exception("calendar.poll_calendar_inbound: error: %s", exc)
         if task is not None:
