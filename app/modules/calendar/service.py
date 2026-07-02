@@ -37,12 +37,15 @@ from app.core.redis import get_redis
 from app.core.security import hash_token, sign_oauth_state, verify_oauth_state
 from app.db.rls import RlsContext, apply_session_rls, set_rls_context
 from app.integrations.google_calendar import (
+    GoogleCalendarAuthError,
+    GoogleCalendarClient,
     GoogleCalendarError,
+    GoogleCalendarSyncTokenExpiredError,
     get_google_calendar_client,
 )
 from app.integrations.token_crypto import TokenCrypto, get_token_crypto
 from app.modules.auth.redis_keys import OAUTH_STATE_TTL_SECONDS, oauth_state_key
-from app.modules.calendar.models import CalendarConnection
+from app.modules.calendar.models import CalendarConnection, CalendarEventSync
 from app.modules.calendar.repository import (
     CalendarConnectionRepository,
     CalendarEventSyncRepository,
@@ -72,6 +75,11 @@ _OUTBOUND_EVENT_DURATION = datetime.timedelta(minutes=30)
 #: Proactive refresh buffer — treat a token as "expired" a little before its
 #: actual expiry so a slow request never races the real cutoff.
 _TOKEN_REFRESH_BUFFER = datetime.timedelta(seconds=60)
+
+#: T10 — first-ever inbound poll for a connection has no ``sync_token`` yet;
+#: fall back to Google's ``updatedMin`` filter over this trailing window
+#: rather than pulling the entire calendar history.
+_INITIAL_SYNC_LOOKBACK = datetime.timedelta(days=30)
 
 
 class CalendarService:
@@ -628,23 +636,440 @@ class CalendarService:
     # Inbound sync (T10)
     # ------------------------------------------------------------------
 
-    async def poll_inbound(self) -> None:
-        """Sweep active connections and reconcile inbound Google Calendar changes.
+    async def poll_inbound(self) -> list[uuid.UUID]:
+        """Sweep every connected user and reconcile inbound Google Calendar changes.
 
-        T10 fills this in. Runs under ``worker_session_factory`` +
-        ``set_rls_bypass(True)`` (never the web session factory); every
-        query still filters explicitly by ``user_id`` / ``workspace_id``
-        (R4) since bypass disables the RLS policy. Uses
-        ``sync_token``/``updated_min`` polling
-        (``GoogleCalendarClient.list_changes``). Calendar-side event
-        deletion -> mark the mapped task ``completed_at=now()``
-        (configurable). Concurrent edits on both sides -> most-recent-wins,
-        conflict logged (``CALENDAR_SYNC_CONFLICT``). Persistent 401 ->
-        auto-disconnect (``status='disconnected'``, null tokens) + notify via
-        the ``calendar.disconnected`` event kind (T12) — never logs the
-        token on this path either (H2).
+        Runs under ``worker_session_factory`` + ``set_rls_bypass(True)``
+        (never the web session factory, see
+        ``app/workers/tasks/calendar_sync.py::poll_calendar_inbound``); every
+        query still filters explicitly by ``user_id`` / ``workspace_id`` (R4)
+        since bypass disables the RLS policy.
+
+        For each ``status='connected'`` connection (``CalendarConnectionRepository
+        .list_connected``): poll via ``GoogleCalendarClient.list_changes``
+        using the stored ``sync_token`` (falling back to ``updated_min`` on
+        the very first poll — see ``_list_changes_for_connection``, which
+        also transparently retries ONCE with ``sync_token=None`` on a 410
+        ``GoogleCalendarSyncTokenExpiredError``). Each changed event is
+        resolved against the local ``calendar_events_sync`` mapping (events
+        with no mapping are out of scope — not everything on a user's
+        calendar is task-linked):
+
+        - Google-side deletion (``status: "cancelled"``) -> the mapping is
+          always retired (soft-deleted); the mapped task is ALSO marked
+          complete via ``TaskService.complete()`` when
+          ``settings.google_calendar_inbound_delete_completes_task`` is True
+          (default) and the task isn't already complete.
+        - Google-side update -> most-recent-wins: compare the Google event's
+          ``updated`` timestamp against ``task.updated_at``. Google newer ->
+          apply (``due_at``) via ``TaskService.update()``. Task newer ->
+          skip (outbound will reconcile on its own next enqueue). Whenever
+          the task has ALSO changed since the mapping's own ``updated_at``
+          (both sides touched since the last known sync point), this is
+          logged as a CONFLICT (``logger.warning`` with task_id/
+          google_event_id/winner — never tokens, H2) regardless of who wins.
+
+        A connection whose poll raises ``GoogleCalendarAuthError`` even after
+        an explicit forced-refresh retry (``_force_refresh_access_token``) is
+        treated as a persistent revocation: auto-disconnected
+        (``status='disconnected'``, tokens nulled, row retained — D4) and
+        notified via the ``calendar.disconnected`` event kind (T12),
+        idempotently (a connection already ``disconnected`` is never
+        re-notified). H2 applies on this path too — only ids/status are
+        logged, never a token value.
+
+        One connection's unexpected failure never aborts the whole sweep
+        (caught + logged; the loop continues to the next connection).
+
+        Returns
+        -------
+        The ids of any newly-created ``calendar.disconnected`` notifications
+        (empty unless a connection was disconnected on this sweep) — mirrors
+        ``TaskService.update()`` returning ``(task, new_notification_ids)``
+        for the same reason: this service method never enqueues Celery
+        tasks itself; only the caller, which owns the transaction boundary,
+        may call ``enqueue_fanout(...)`` POST-COMMIT.
         """
-        raise NotImplementedError("T10 implements CalendarService.poll_inbound")
+        if not self._settings.google_calendar_enabled:
+            return []
+
+        new_notification_ids: list[uuid.UUID] = []
+        connections = await self._connections.list_connected(provider=GOOGLE_CALENDAR_PROVIDER)
+        for connection in connections:
+            try:
+                new_notification_ids.extend(await self._poll_connection_inbound(connection))
+            except Exception:  # noqa: BLE001 — one connection's failure must not abort the sweep
+                logger.exception(
+                    "calendar_sync: inbound poll failed unexpectedly for user=%s "
+                    "(continuing sweep)",
+                    connection.user_id,
+                )
+        return new_notification_ids
+
+    async def _poll_connection_inbound(
+        self, connection: CalendarConnection
+    ) -> list[uuid.UUID]:
+        """Reconcile ONE connected user's Google Calendar against local mappings."""
+        user_id = connection.user_id
+
+        try:
+            access_token = await self._ensure_fresh_access_token(connection)
+        except GoogleCalendarAuthError:
+            # The refresh attempt itself 401'd — the refresh token is ALSO
+            # invalid/revoked. That already IS "a refresh attempt" per the
+            # auto-disconnect DoD — persistent, disconnect immediately.
+            return await self._auto_disconnect(connection)
+        except AppError:
+            # No refresh token available at all (E_CALENDAR_TOKEN_EXPIRED) —
+            # cannot proceed this cycle. Distinct from a confirmed Google-side
+            # revocation, so leave the connection as-is for the next poll.
+            logger.warning(
+                "calendar_sync: inbound poll skipped user=%s — access token expired "
+                "and no refresh token is available",
+                user_id,
+            )
+            return []
+
+        client = get_google_calendar_client()
+
+        try:
+            events, next_sync_token = await self._list_changes_for_connection(
+                client, access_token, connection
+            )
+        except GoogleCalendarAuthError:
+            # The access token Google just rejected still looked unexpired
+            # locally (our ``token_expires_at`` didn't catch it) — force ONE
+            # explicit refresh + retry before treating this as persistent.
+            try:
+                access_token = await self._force_refresh_access_token(connection)
+            except GoogleCalendarAuthError:
+                return await self._auto_disconnect(connection)
+            try:
+                events, next_sync_token = await self._list_changes_for_connection(
+                    client, access_token, connection
+                )
+            except GoogleCalendarAuthError:
+                return await self._auto_disconnect(connection)
+
+        for event in events:
+            await self._reconcile_inbound_event(connection, event)
+
+        await self._touch_connection(
+            connection,
+            status="connected",
+            sync_token=next_sync_token or connection.sync_token,
+            last_synced_at=datetime.datetime.now(datetime.UTC),
+            last_error=None,
+        )
+        return []
+
+    async def _list_changes_for_connection(
+        self,
+        client: GoogleCalendarClient,
+        access_token: str,
+        connection: CalendarConnection,
+    ) -> tuple[list[dict[str, Any]], str | None]:
+        """``list_changes`` with a single 410 (expired syncToken) -> full-resync retry."""
+        try:
+            return await client.list_changes(
+                access_token,
+                GOOGLE_CALENDAR_ID,
+                sync_token=connection.sync_token,
+                updated_min=(
+                    None
+                    if connection.sync_token
+                    else (
+                        connection.last_synced_at
+                        or (datetime.datetime.now(datetime.UTC) - _INITIAL_SYNC_LOOKBACK)
+                    )
+                ),
+            )
+        except GoogleCalendarSyncTokenExpiredError:
+            logger.warning(
+                "calendar_sync: inbound sync_token expired for user=%s — performing "
+                "a full resync",
+                connection.user_id,
+            )
+            return await client.list_changes(
+                access_token, GOOGLE_CALENDAR_ID, sync_token=None, updated_min=None
+            )
+
+    async def _reconcile_inbound_event(
+        self, connection: CalendarConnection, event: dict[str, Any]
+    ) -> None:
+        """Resolve one changed Google event against its local task mapping, if any."""
+        google_event_id = event.get("id")
+        if not google_event_id:
+            return  # defensive — Google always sends an id; never trust blindly
+
+        mapping = await self._event_sync.get_mapping_by_google_event_id(
+            google_event_id=google_event_id, user_id=connection.user_id
+        )
+        if mapping is None:
+            return  # not a task-linked event — out of scope for two-way sync
+
+        from app.modules.task.service import TaskService  # noqa: PLC0415 — cross-module seam
+
+        task_svc = TaskService(self._session)
+        try:
+            task = await task_svc.get(mapping.task_id, workspace_id=mapping.workspace_id)
+        except AppError as exc:
+            if exc.status_code != 404:
+                raise
+            # Task already gone locally — retire the stale mapping so a
+            # future re-create doesn't collide with it.
+            await self._event_sync.soft_delete_mapping(mapping)
+            return
+
+        if event.get("status") == "cancelled":
+            await self._handle_inbound_deletion(task_svc, task=task, mapping=mapping)
+            return
+
+        await self._handle_inbound_update(task_svc, task=task, mapping=mapping, event=event)
+
+    async def _handle_inbound_deletion(
+        self,
+        task_svc: Any,
+        *,
+        task: Any,
+        mapping: CalendarEventSync,
+    ) -> None:
+        """Google-side event deleted -> retire the mapping (+ optionally complete the task)."""
+        if (
+            self._settings.google_calendar_inbound_delete_completes_task
+            and task.completed_at is None
+        ):
+            try:
+                await task_svc.complete(
+                    task.id, workspace_id=mapping.workspace_id, is_manager=True
+                )
+            except AppError as exc:
+                # A running timer or a pipeline with no terminal 'Done' stage
+                # can block complete() — never let that abort the sweep; the
+                # mapping is retired below regardless so we stop tracking a
+                # Google event that no longer exists.
+                logger.warning(
+                    "calendar_sync: inbound deletion could not auto-complete "
+                    "task_id=%s (%s) — mapping retired anyway",
+                    task.id,
+                    exc.code,
+                )
+        await self._event_sync.soft_delete_mapping(mapping)
+
+    async def _handle_inbound_update(
+        self,
+        task_svc: Any,
+        *,
+        task: Any,
+        mapping: CalendarEventSync,
+        event: dict[str, Any],
+    ) -> None:
+        """Most-recent-wins reconciliation for a non-deleted Google-side change."""
+        google_updated = self._parse_google_updated(event)
+        local_changed_since_sync = task.updated_at > mapping.updated_at
+
+        if local_changed_since_sync:
+            # Both sides touched since the last known sync point — CONFLICT.
+            # Resolved most-recent-wins below; logged here regardless of
+            # winner (H2: task_id + google_event_id + winner only, no tokens).
+            winner = "google" if google_updated > task.updated_at else "task"
+            logger.warning(
+                "calendar_sync: inbound conflict task_id=%s google_event_id=%s winner=%s",
+                task.id,
+                mapping.google_event_id,
+                winner,
+            )
+        else:
+            winner = "google"
+
+        if winner == "task":
+            return  # local wins — outbound sync will push OUR state to Google
+
+        due_at = self._parse_event_due_at(event)
+        if due_at is not None and due_at != task.due_at:
+            from app.modules.task.schemas import TaskUpdateIn  # noqa: PLC0415
+
+            await task_svc.update(
+                task.id,
+                TaskUpdateIn(due_at=due_at),
+                workspace_id=mapping.workspace_id,
+                is_manager=True,
+            )
+
+        # Advance the mapping's sync point (bumps updated_at) so the NEXT
+        # poll's conflict check compares against this reconciliation, not a
+        # stale one. last_synced_hash is passed through UNCHANGED — see
+        # upsert_mapping's ON-CONFLICT-clobber note on sync_outbound.
+        await self._event_sync.upsert_mapping(
+            organization_id=mapping.organization_id,
+            workspace_id=mapping.workspace_id,
+            user_id=mapping.user_id,
+            task_id=mapping.task_id,
+            status="synced",
+            google_event_id=mapping.google_event_id,
+            etag=event.get("etag"),
+            last_synced_hash=mapping.last_synced_hash,
+        )
+
+    @staticmethod
+    def _parse_google_updated(event: dict[str, Any]) -> datetime.datetime:
+        raw = event.get("updated")
+        if not raw:
+            # Google always sends `updated`; this fallback only guards a
+            # malformed/mocked payload — "just now" never wins a conflict it
+            # has no real evidence for.
+            return datetime.datetime.now(datetime.UTC)
+        return datetime.datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+
+    @staticmethod
+    def _parse_event_due_at(event: dict[str, Any]) -> datetime.datetime | None:
+        start = event.get("start") or {}
+        raw = start.get("dateTime")
+        if not raw:
+            return None  # all-day (date-only) events aren't a task due_at instant
+        return datetime.datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+
+    async def _force_refresh_access_token(self, connection: CalendarConnection) -> str:
+        """Force a token refresh regardless of the cached ``token_expires_at``.
+
+        Poll-time 401 retry path ONLY: Google may reject an access token our
+        own ``token_expires_at`` still considers valid (the grant can be
+        revoked mid-lifetime). Raises ``GoogleCalendarAuthError`` when the
+        refresh itself 401s (the refresh token is ALSO invalid/revoked) — the
+        caller treats that as persistent and auto-disconnects. H2: decrypted
+        tokens never leave this method except as the in-memory return value.
+        """
+        if not connection.refresh_token_encrypted:
+            raise GoogleCalendarAuthError(
+                "no refresh token available to retry an inbound poll 401"
+            )
+        crypto = self._token_crypto()
+        refresh_token = crypto.decrypt(connection.refresh_token_encrypted)
+        client = get_google_calendar_client()
+        tokens = await client.refresh_access_token(refresh_token)
+
+        access_token_encrypted = crypto.encrypt(tokens.access_token)
+        refresh_token_encrypted = (
+            crypto.encrypt(tokens.refresh_token)
+            if tokens.refresh_token is not None
+            else connection.refresh_token_encrypted
+        )
+        await self._touch_connection(
+            connection,
+            access_token_encrypted=access_token_encrypted,
+            refresh_token_encrypted=refresh_token_encrypted,
+            token_expires_at=tokens.expires_at,
+            last_error=None,
+        )
+        return str(tokens.access_token)
+
+    async def _auto_disconnect(self, connection: CalendarConnection) -> list[uuid.UUID]:
+        """Persistent Google 401 -> disconnect + notify (idempotent, H2-safe).
+
+        Returns newly-created notification ids (empty when the connection was
+        already ``disconnected`` — never re-notify).
+        """
+        if connection.status == "disconnected":
+            return []  # already handled on a prior sweep — idempotent, no re-notify
+
+        logger.warning(
+            "calendar_sync: persistent Google Calendar auth failure user=%s — "
+            "auto-disconnecting (revoked or invalid credentials)",
+            connection.user_id,
+        )
+        await self._touch_connection(
+            connection,
+            status="disconnected",
+            access_token_encrypted=None,
+            refresh_token_encrypted=None,
+            last_error="Google Calendar access was revoked or expired; please reconnect.",
+        )
+        return await self._notify_calendar_disconnected(connection.user_id)
+
+    async def _notify_calendar_disconnected(self, user_id: uuid.UUID) -> list[uuid.UUID]:
+        """Fire the ``calendar.disconnected`` notification (in-app + email).
+
+        ``calendar_connections`` is USER-scoped-global (R1) — the connection
+        itself carries no workspace context, so the workspace(s) to attach a
+        notification row to (``notifications.workspace_id`` is NOT NULL) are
+        resolved from the calendar module's OWN data: every workspace where
+        this user has (or had) a task synced to their Google Calendar. If the
+        user never had a single calendar-synced task there is nothing to
+        resolve — the disconnect has already happened regardless; this is a
+        presentation-only gap, logged and swallowed.
+        """
+        workspace_ids = await self._event_sync.list_distinct_workspace_ids_for_user(
+            user_id=user_id
+        )
+        if not workspace_ids:
+            logger.warning(
+                "calendar_sync: user=%s auto-disconnected but has no calendar-synced "
+                "workspace to notify into (skipping notification)",
+                user_id,
+            )
+            return []
+
+        from app.modules.notification.service import NotificationService  # noqa: PLC0415
+
+        notif_svc = NotificationService(self._session)
+        new_ids: list[uuid.UUID] = []
+        for workspace_id in workspace_ids:
+            ids = await notif_svc.create(
+                event_kind="calendar.disconnected",
+                payload={"reason": "Google Calendar access was revoked or expired."},
+                recipients=[user_id],
+                channels=["in_app", "email"],
+                dedup_key=f"calendar.disconnected:{user_id}:{workspace_id}",
+                workspace_id=workspace_id,
+                deep_link="/settings/profile",
+            )
+            new_ids.extend(ids)
+        return new_ids
+
+    async def _touch_connection(
+        self,
+        connection: CalendarConnection,
+        **overrides: Any,
+    ) -> CalendarConnection:
+        """Persist connection fields, defaulting every column to ITS CURRENT value.
+
+        ``upsert_connection``'s ON CONFLICT clobbers any column not
+        explicitly supplied (see ``_ensure_fresh_access_token``'s docstring)
+        — every ``poll_inbound()`` call site MUST go through this helper
+        instead of calling ``upsert_connection`` directly, or it will
+        silently wipe unrelated connection state (notably the token columns,
+        which H2 depends on never being clobbered by an unrelated
+        status/sync_token write).
+        """
+        fields: dict[str, Any] = {
+            "status": connection.status,
+            "scopes": connection.scopes,
+            "access_token_encrypted": connection.access_token_encrypted,
+            "refresh_token_encrypted": connection.refresh_token_encrypted,
+            "token_expires_at": connection.token_expires_at,
+            "sync_token": connection.sync_token,
+            "channel_id": connection.channel_id,
+            "channel_expiration": connection.channel_expiration,
+            "last_error": connection.last_error,
+            "last_synced_at": connection.last_synced_at,
+        }
+        fields.update(overrides)
+        updated = await self._connections.upsert_connection(
+            user_id=connection.user_id,
+            provider=connection.provider,
+            **fields,
+        )
+        connection.status = updated.status
+        connection.scopes = updated.scopes
+        connection.access_token_encrypted = updated.access_token_encrypted
+        connection.refresh_token_encrypted = updated.refresh_token_encrypted
+        connection.token_expires_at = updated.token_expires_at
+        connection.sync_token = updated.sync_token
+        connection.channel_id = updated.channel_id
+        connection.channel_expiration = updated.channel_expiration
+        connection.last_error = updated.last_error
+        connection.last_synced_at = updated.last_synced_at
+        return updated
 
     # ------------------------------------------------------------------
     # Admin trigger (T11)

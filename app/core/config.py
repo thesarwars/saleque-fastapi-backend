@@ -82,6 +82,19 @@ class Settings(BaseSettings):
         default="http://localhost:8000/api/internal/calendar/google/callback",
         alias="GOOGLE_CALENDAR_REDIRECT_URI",
     )
+    # T10 — inbound sync behavior: a Google-side event deletion marks the
+    # mapped task complete by default (STORY-072 AC: "configurable"). Flip to
+    # False to retire the mapping without touching the task.
+    google_calendar_inbound_delete_completes_task: bool = Field(
+        default=True, alias="GOOGLE_CALENDAR_INBOUND_DELETE_COMPLETES_TASK"
+    )
+    # T10 — push watch-channel webhooks (inbound transport alternative to
+    # polling) are env-gated OFF; the webhook endpoint itself is deferred
+    # (needs public HTTPS). Polling (poll_inbound) is the default/only active
+    # inbound transport today regardless of this flag's value.
+    google_calendar_push_enabled: bool = Field(
+        default=False, alias="GOOGLE_CALENDAR_PUSH_ENABLED"
+    )
 
     # Slack integration (EPIC-24)
     slack_client_id: str = Field(default="", alias="SLACK_CLIENT_ID")

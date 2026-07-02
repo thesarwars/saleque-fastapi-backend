@@ -1,4 +1,4 @@
-"""Celery task: outbound Google Calendar sync (EPIC-19 / STORY-072, T9).
+"""Celery tasks: Google Calendar sync (EPIC-19 / STORY-072, T9 outbound + T10 inbound).
 
 Task inventory
 --------------
@@ -7,6 +7,13 @@ calendar.sync_task_outbound  — idempotently mirror ONE task's ``due_at`` onto
                                 update / remove depending on task state). See
                                 ``CalendarService.sync_outbound`` for the full
                                 decision tree.
+calendar.poll_calendar_inbound — sweep EVERY connected user and reconcile
+                                inbound Google Calendar changes (deletions,
+                                updates, persistent-401 auto-disconnect). See
+                                ``CalendarService.poll_inbound`` for the full
+                                decision tree. Scheduled via
+                                ``app/workers/schedules.py``
+                                (``calendar-poll-inbound-every-10-minutes``).
 
 Worker RLS pattern (R4 — mirrors ``recurring_tasks.spawn_next_occurrence``)
 ------------------------------------------------------------------------------
@@ -182,3 +189,76 @@ def enqueue_task_sync(
             "calendar.enqueue_task_sync: failed to enqueue task=%s (swallowed)",
             task_id,
         )
+
+
+# ---------------------------------------------------------------------------
+# Inbound sync (T10)
+# ---------------------------------------------------------------------------
+
+
+@celery_app.task(
+    name="calendar.poll_calendar_inbound",
+    bind=True,
+    max_retries=3,
+    retry_backoff=True,
+    retry_jitter=True,
+)
+def poll_calendar_inbound(self) -> dict:
+    """Sweep every connected user and reconcile inbound Google Calendar changes.
+
+    Scheduled by ``app/workers/schedules.py``
+    (``calendar-poll-inbound-every-10-minutes``); see
+    ``CalendarService.poll_inbound`` for the full per-connection decision
+    tree (deletions, most-recent-wins updates + conflict logging, persistent-
+    401 auto-disconnect + notify).
+    """
+    return asyncio.run(_poll_calendar_inbound_async(task=self))
+
+
+async def _poll_calendar_inbound_async(
+    *,
+    settings: Settings | None = None,
+    task=None,  # noqa: ANN001
+) -> dict:
+    """Same R4 worker-RLS discipline as ``_sync_task_outbound_async`` above.
+
+    ``set_rls_bypass(True)`` + ``apply_session_rls`` INSIDE ``session.begin()``
+    (SET LOCAL does not survive the ``asyncio.run`` boundary — ADR-0005);
+    ``worker_session_factory`` (NullPool); a fresh ``worker_redis()`` client
+    for the ``CalendarService`` constructor (never the web-process
+    ``get_redis()`` singleton).
+
+    ``CalendarService.poll_inbound()`` never enqueues Celery tasks itself —
+    it returns any newly-created ``calendar.disconnected`` notification ids
+    so this worker (which owns the transaction boundary) can call
+    ``enqueue_fanout(...)`` POST-COMMIT, mirroring the task API route's
+    ``enqueue_fanout(new_notif_ids)`` call after ``await session.commit()``.
+    """
+    token = set_rls_bypass(True)
+    redis_client = worker_redis()
+    try:
+        new_notification_ids: list[uuid.UUID] = []
+        async with worker_session_factory() as session, session.begin():
+            # CRITICAL: apply RLS INSIDE the transaction — SET LOCAL does not
+            # survive across the asyncio.run() boundary (ADR-0005).
+            await apply_session_rls(session, RlsContext(bypass=True))
+
+            svc = CalendarService(session, settings=settings, redis=redis_client)
+            new_notification_ids = await svc.poll_inbound()
+
+        # POST-COMMIT: fan out any calendar.disconnected notifications only
+        # after the disconnect + notification rows are durably committed.
+        if new_notification_ids:
+            from app.modules.notification.service import enqueue_fanout  # noqa: PLC0415
+
+            enqueue_fanout(new_notification_ids)
+
+        return {"polled": True, "new_notifications": len(new_notification_ids)}
+    except Exception as exc:
+        logger.exception("calendar.poll_calendar_inbound: error: %s", exc)
+        if task is not None:
+            raise task.retry(exc=exc) from exc
+        raise
+    finally:
+        await redis_client.aclose()
+        reset_rls_context(token)

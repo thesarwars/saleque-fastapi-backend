@@ -89,6 +89,24 @@ class CalendarConnectionRepository:
         )
         return result.scalar_one_or_none()
 
+    async def list_connected(self, *, provider: str) -> list[CalendarConnection]:
+        """Return every LIVE, ``status='connected'`` connection for *provider*.
+
+        Used by the T10 inbound poll sweep (``CalendarService.poll_inbound``)
+        to enumerate every user whose Google Calendar connection is currently
+        active. This is a deliberate full-table scan across users — the
+        per-user/per-workspace boundary is enforced downstream, per
+        connection, not at this enumeration step.
+        """
+        result = await self._session.execute(
+            select(CalendarConnection).where(
+                CalendarConnection.provider == provider,
+                CalendarConnection.status == "connected",
+                CalendarConnection.deleted_at.is_(None),
+            )
+        )
+        return list(result.scalars().all())
+
     # ------------------------------------------------------------------
     # Write
     # ------------------------------------------------------------------
@@ -210,6 +228,50 @@ class CalendarEventSyncRepository:
             )
         )
         return result.scalar_one_or_none()
+
+    async def get_mapping_by_google_event_id(
+        self,
+        *,
+        google_event_id: str,
+        user_id: uuid.UUID,
+    ) -> CalendarEventSync | None:
+        """Return the live mapping matching a Google-side event id, scoped to *user_id*.
+
+        Used by the T10 inbound poll to resolve which local task (if any) a
+        changed Google Calendar event corresponds to — R4 explicit user_id
+        filter (this method is called while the caller session is under RLS
+        bypass, since it also touches the user-scoped
+        ``calendar_connections`` table in the same worker session).
+        """
+        result = await self._session.execute(
+            select(CalendarEventSync).where(
+                CalendarEventSync.google_event_id == google_event_id,
+                CalendarEventSync.user_id == user_id,
+                CalendarEventSync.deleted_at.is_(None),
+            )
+        )
+        return result.scalar_one_or_none()
+
+    async def list_distinct_workspace_ids_for_user(
+        self, *, user_id: uuid.UUID
+    ) -> list[uuid.UUID]:
+        """Distinct workspace_ids where *user_id* has (or had) a synced task.
+
+        ``calendar_connections`` is USER-scoped-global (R1) and carries no
+        workspace context of its own — the T10 auto-disconnect notification
+        flow uses THIS (the calendar module's own workspace-scoped table) to
+        resolve which workspace(s) to attach a ``calendar.disconnected``
+        notification row to (``notifications.workspace_id`` is NOT NULL).
+        Includes soft-deleted mappings too — the question being answered is
+        "has this user ever used calendar sync in this workspace", not
+        "is a mapping currently live".
+        """
+        result = await self._session.execute(
+            select(CalendarEventSync.workspace_id)
+            .where(CalendarEventSync.user_id == user_id)
+            .distinct()
+        )
+        return list(result.scalars().all())
 
     async def list_for_workspace_user(
         self,

@@ -44,6 +44,7 @@ def _event_title(event_kind: str) -> str:
     titles: dict[str, str] = {
         "task.assigned": "You have been assigned a task",
         "deal.stage_changed": "A deal stage has changed",
+        "calendar.disconnected": "Your Google Calendar was disconnected",
     }
     return titles.get(event_kind, f"Notification: {event_kind.replace('.', ' ').title()}")
 
