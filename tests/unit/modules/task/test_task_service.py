@@ -12,11 +12,10 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-
 from app.core.exceptions import AppError
 from app.modules.task.schemas import TaskCreateIn, TaskUpdateIn
 from app.modules.task.service import TaskService
-
+from pydantic import ValidationError
 
 # ---------------------------------------------------------------------------
 # Fixtures / builders
@@ -57,6 +56,10 @@ def _make_task(*, ws_id, owner_id, pipeline_id, stage_id, **over) -> SimpleNames
         spent_seconds=0,
         completed_at=None,
         recurring_rule=None,
+        recurrence_parent_id=None,
+        occurrence_idx=None,
+        recurrence_enabled=True,
+        recurrence_spawn_on="completed_at",
         created_at=now,
         updated_at=now,
         deleted_at=None,
@@ -536,3 +539,265 @@ class TestUpdateGuard:
         assert out is task
         assert isinstance(notif_ids, list)
         svc._repo.update.assert_awaited_once()
+
+
+# ---------------------------------------------------------------------------
+# EPIC-19 / STORY-073 — recurrence: schema-level constraints
+# ---------------------------------------------------------------------------
+
+
+class TestRecurrenceSchemas:
+    def test_create_defaults_recurrence_fields(self) -> None:
+        p = TaskCreateIn(pipeline_id=uuid.uuid7(), stage_id=uuid.uuid7(), name="T")
+        assert p.recurring_rule is None
+        assert p.recurrence_enabled is True
+        assert p.recurrence_spawn_on == "completed_at"
+
+    def test_create_rejects_invalid_recurrence_spawn_on(self) -> None:
+        with pytest.raises(ValidationError):
+            TaskCreateIn(
+                pipeline_id=uuid.uuid7(),
+                stage_id=uuid.uuid7(),
+                name="T",
+                recurrence_spawn_on="on_delete",
+            )
+
+    def test_update_rejects_invalid_recurrence_spawn_on(self) -> None:
+        with pytest.raises(ValidationError):
+            TaskUpdateIn(recurrence_spawn_on="whenever")
+
+    def test_update_recurrence_fields_unset_by_default(self) -> None:
+        """Fields the caller didn't supply stay unset (PATCH must not clobber them)."""
+        p = TaskUpdateIn(name="X")
+        dumped = p.model_dump(exclude_unset=True)
+        assert "recurring_rule" not in dumped
+        assert "recurrence_enabled" not in dumped
+        assert "recurrence_spawn_on" not in dumped
+
+    def test_read_schema_does_not_expose_system_managed_fields_as_writable(self) -> None:
+        """recurrence_parent_id / occurrence_idx are on TaskCreateIn/TaskUpdateIn
+        only if explicitly modeled — they must NOT be settable inputs."""
+        assert "recurrence_parent_id" not in TaskCreateIn.model_fields
+        assert "occurrence_idx" not in TaskCreateIn.model_fields
+        assert "recurrence_parent_id" not in TaskUpdateIn.model_fields
+        assert "occurrence_idx" not in TaskUpdateIn.model_fields
+
+
+# ---------------------------------------------------------------------------
+# EPIC-19 / STORY-073 — recurrence: create-time RRULE validation
+# ---------------------------------------------------------------------------
+
+
+class TestRecurrenceCreate:
+    @pytest.mark.asyncio
+    async def test_create_invalid_rrule_422(self, mock_session) -> None:
+        svc = TaskService(mock_session)
+        _wire(svc)
+        with pytest.raises(AppError) as ei:
+            await svc.create(
+                TaskCreateIn(
+                    pipeline_id=uuid.uuid7(),
+                    stage_id=uuid.uuid7(),
+                    name="T",
+                    recurring_rule="not-a-valid-rrule",
+                ),
+                organization_id=uuid.uuid7(),
+                workspace_id=uuid.uuid7(),
+                owner_user_id=uuid.uuid7(),
+            )
+        assert ei.value.status_code == 422
+        assert ei.value.code == "E_INVALID_RRULE"
+
+    @pytest.mark.asyncio
+    async def test_create_unsupported_freq_422(self, mock_session) -> None:
+        svc = TaskService(mock_session)
+        _wire(svc)
+        with pytest.raises(AppError) as ei:
+            await svc.create(
+                TaskCreateIn(
+                    pipeline_id=uuid.uuid7(),
+                    stage_id=uuid.uuid7(),
+                    name="T",
+                    recurring_rule="FREQ=HOURLY;INTERVAL=1",
+                ),
+                organization_id=uuid.uuid7(),
+                workspace_id=uuid.uuid7(),
+                owner_user_id=uuid.uuid7(),
+            )
+        assert ei.value.status_code == 422
+        assert ei.value.code == "E_INVALID_RRULE"
+
+    @pytest.mark.asyncio
+    async def test_create_valid_rrule_persists_with_recurrence_fields(self, mock_session) -> None:
+        ws_id, owner_id, pipeline_id, stage_id = _ids(4)
+        svc = TaskService(mock_session)
+        _wire(svc)
+        stage = _stage(pipeline_id=pipeline_id, stage_id=stage_id)
+        pipeline = MagicMock(id=pipeline_id, stages=[stage], deleted_at=None)
+        prepo = MagicMock()
+        prepo.get = AsyncMock(return_value=pipeline)
+        prepo.get_stage = AsyncMock(return_value=stage)
+        svc._pipeline_repo = lambda: prepo
+        created = _make_task(
+            ws_id=ws_id, owner_id=owner_id, pipeline_id=pipeline_id, stage_id=stage_id,
+            recurring_rule="FREQ=WEEKLY;BYDAY=MO,WE,FR;COUNT=5",
+            recurrence_enabled=True,
+            recurrence_spawn_on="due_at",
+        )
+        svc._repo.create = AsyncMock(return_value=created)
+
+        out, _ = await svc.create(
+            TaskCreateIn(
+                pipeline_id=pipeline_id,
+                stage_id=stage_id,
+                name="T",
+                recurring_rule="FREQ=WEEKLY;BYDAY=MO,WE,FR;COUNT=5",
+                recurrence_spawn_on="due_at",
+            ),
+            organization_id=uuid.uuid7(),
+            workspace_id=ws_id,
+            owner_user_id=owner_id,
+        )
+        assert out is created
+        svc._repo.create.assert_awaited_once()
+        kw = svc._repo.create.await_args.kwargs
+        assert kw["recurring_rule"] == "FREQ=WEEKLY;BYDAY=MO,WE,FR;COUNT=5"
+        assert kw["recurrence_enabled"] is True
+        assert kw["recurrence_spawn_on"] == "due_at"
+
+
+# ---------------------------------------------------------------------------
+# EPIC-19 / STORY-073 — recurrence: update-time RRULE validation + off switch
+# ---------------------------------------------------------------------------
+
+
+class TestRecurrenceUpdate:
+    @pytest.mark.asyncio
+    async def test_update_invalid_rrule_422(self, mock_session) -> None:
+        ws_id, owner_id, pipeline_id, stage_id = _ids(4)
+        svc = TaskService(mock_session)
+        _wire(svc)
+        task = _make_task(
+            ws_id=ws_id, owner_id=owner_id, pipeline_id=pipeline_id, stage_id=stage_id
+        )
+        svc._repo.get = AsyncMock(return_value=task)
+
+        with pytest.raises(AppError) as ei:
+            await svc.update(
+                task.id,
+                TaskUpdateIn(recurring_rule="garbage"),
+                workspace_id=ws_id,
+                is_manager=True,
+            )
+        assert ei.value.status_code == 422
+        assert ei.value.code == "E_INVALID_RRULE"
+
+    @pytest.mark.asyncio
+    async def test_update_valid_rrule_persists(self, mock_session) -> None:
+        ws_id, owner_id, pipeline_id, stage_id = _ids(4)
+        svc = TaskService(mock_session)
+        _wire(svc)
+        task = _make_task(
+            ws_id=ws_id, owner_id=owner_id, pipeline_id=pipeline_id, stage_id=stage_id
+        )
+        svc._repo.get = AsyncMock(return_value=task)
+        prepo = MagicMock()
+        prepo.get_stage = AsyncMock(return_value=_stage(pipeline_id=pipeline_id, stage_id=stage_id))
+        svc._pipeline_repo = lambda: prepo
+        svc._repo.update = AsyncMock(
+            side_effect=lambda t, **f: SimpleNamespace(**{**t.__dict__, **f})
+        )
+
+        out, _ = await svc.update(
+            task.id,
+            TaskUpdateIn(recurring_rule="FREQ=DAILY;COUNT=3"),
+            workspace_id=ws_id,
+            is_manager=True,
+        )
+        assert out.recurring_rule == "FREQ=DAILY;COUNT=3"
+        svc._repo.update.assert_awaited_once()
+        kw = svc._repo.update.await_args.kwargs
+        assert kw["recurring_rule"] == "FREQ=DAILY;COUNT=3"
+
+    @pytest.mark.asyncio
+    async def test_update_clearing_rrule_does_not_validate(self, mock_session) -> None:
+        """PATCH {"recurring_rule": null} clears the series without validation error."""
+        ws_id, owner_id, pipeline_id, stage_id = _ids(4)
+        svc = TaskService(mock_session)
+        _wire(svc)
+        task = _make_task(
+            ws_id=ws_id, owner_id=owner_id, pipeline_id=pipeline_id, stage_id=stage_id,
+            recurring_rule="FREQ=DAILY",
+        )
+        svc._repo.get = AsyncMock(return_value=task)
+        prepo = MagicMock()
+        prepo.get_stage = AsyncMock(return_value=_stage(pipeline_id=pipeline_id, stage_id=stage_id))
+        svc._pipeline_repo = lambda: prepo
+        svc._repo.update = AsyncMock(
+            side_effect=lambda t, **f: SimpleNamespace(**{**t.__dict__, **f})
+        )
+
+        out, _ = await svc.update(
+            task.id,
+            TaskUpdateIn(recurring_rule=None),
+            workspace_id=ws_id,
+            is_manager=True,
+        )
+        assert out.recurring_rule is None
+
+    @pytest.mark.asyncio
+    async def test_update_off_switch_persists(self, mock_session) -> None:
+        """PATCH {"recurrence_enabled": false} persists — the off switch (D-o-D)."""
+        ws_id, owner_id, pipeline_id, stage_id = _ids(4)
+        svc = TaskService(mock_session)
+        _wire(svc)
+        task = _make_task(
+            ws_id=ws_id, owner_id=owner_id, pipeline_id=pipeline_id, stage_id=stage_id,
+            recurring_rule="FREQ=DAILY", recurrence_enabled=True,
+        )
+        svc._repo.get = AsyncMock(return_value=task)
+        prepo = MagicMock()
+        prepo.get_stage = AsyncMock(return_value=_stage(pipeline_id=pipeline_id, stage_id=stage_id))
+        svc._pipeline_repo = lambda: prepo
+        svc._repo.update = AsyncMock(
+            side_effect=lambda t, **f: SimpleNamespace(**{**t.__dict__, **f})
+        )
+
+        out, _ = await svc.update(
+            task.id,
+            TaskUpdateIn(recurrence_enabled=False),
+            workspace_id=ws_id,
+            is_manager=True,
+        )
+        assert out.recurrence_enabled is False
+        svc._repo.update.assert_awaited_once()
+        kw = svc._repo.update.await_args.kwargs
+        assert kw["recurrence_enabled"] is False
+        # Flipping the off switch alone must not touch/require recurring_rule.
+        assert "recurring_rule" not in kw
+
+    @pytest.mark.asyncio
+    async def test_update_recurrence_spawn_on_persists(self, mock_session) -> None:
+        ws_id, owner_id, pipeline_id, stage_id = _ids(4)
+        svc = TaskService(mock_session)
+        _wire(svc)
+        task = _make_task(
+            ws_id=ws_id, owner_id=owner_id, pipeline_id=pipeline_id, stage_id=stage_id
+        )
+        svc._repo.get = AsyncMock(return_value=task)
+        prepo = MagicMock()
+        prepo.get_stage = AsyncMock(return_value=_stage(pipeline_id=pipeline_id, stage_id=stage_id))
+        svc._pipeline_repo = lambda: prepo
+        svc._repo.update = AsyncMock(
+            side_effect=lambda t, **f: SimpleNamespace(**{**t.__dict__, **f})
+        )
+
+        out, _ = await svc.update(
+            task.id,
+            TaskUpdateIn(recurrence_spawn_on="due_at"),
+            workspace_id=ws_id,
+            is_manager=True,
+        )
+        assert out.recurrence_spawn_on == "due_at"
+        kw = svc._repo.update.await_args.kwargs
+        assert kw["recurrence_spawn_on"] == "due_at"
