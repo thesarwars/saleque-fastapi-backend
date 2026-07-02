@@ -93,11 +93,18 @@ class ReportDefinition(BaseModel):
 
 
 class ReportCreate(BaseModel):
-    """Request body for POST /api/internal/reports."""
+    """Request body for POST /api/internal/reports.
+
+    ``name`` is optional.  When omitted, ``null``, or blank (whitespace
+    only), the service layer auto-generates a human-readable name server
+    side via ``app.modules.report.naming.build_report_name`` — see
+    ``ReportService.create_report``.  When provided, it is used verbatim
+    (stripped) by the service layer.
+    """
 
     model_config = ConfigDict(from_attributes=True)
 
-    name: str = Field(..., min_length=1, max_length=256)
+    name: str | None = Field(default=None, max_length=256)
     definition: ReportDefinition
     visibility: str = Field(default="private", pattern=r"^(private|workspace)$")
 

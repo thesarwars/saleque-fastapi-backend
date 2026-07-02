@@ -33,6 +33,7 @@ from app.modules.lead.service import LeadService
 from app.modules.pipeline.service import PipelineService
 from app.modules.report.compiler import compile_definition
 from app.modules.report.models import Report
+from app.modules.report.naming import build_report_name
 from app.modules.report.repository import ReportRepository
 from app.modules.report.schemas import ReportDefinition, ReportRunOut
 from app.modules.task.service import TaskService
@@ -156,21 +157,50 @@ class ReportService:
         organization_id: uuid.UUID,
         workspace_id: uuid.UUID,
         owner_user_id: uuid.UUID,
-        name: str,
+        name: str | None,
         definition: ReportDefinition,
         visibility: str = "private",
+        owner_name: str = "",
     ) -> Report:
         """Persist a new saved report and return the ORM row.
+
+        ``name`` is optional.  A non-blank value is used verbatim (stripped).
+        When ``name`` is ``None`` or blank (whitespace only), a
+        human-readable name is auto-generated server-side via
+        ``build_report_name`` — this is authoritative, so raw API clients
+        (not just a UI preview) get the same generated name.  Generation
+        resolves the workspace's display name through ``WorkspaceService``
+        (never via a direct cross-module model import) and reads
+        ``kind``/``date_from``/``date_to`` off ``definition``.
+
+        ``owner_name`` is the creating user's display name; it is only used
+        when the generated name needs to disambiguate a private report
+        (``visibility == "private"``) with the owner's name.
 
         ``visibility`` defaults to ``"private"`` — the caller (API layer)
         is responsible for enforcing that publishing with
         ``visibility="workspace"`` requires the ``manage:reports`` permission.
         """
+        resolved_name = name.strip() if name is not None else ""
+        if not resolved_name:
+            ws_svc = WorkspaceService(self._session)
+            workspace = await ws_svc.get_workspace(
+                workspace_id, organization_id=organization_id
+            )
+            resolved_name = build_report_name(
+                workspace_name=workspace.name,
+                kind=definition.kind,
+                date_from=definition.date_from,
+                date_to=definition.date_to,
+                visibility=visibility,
+                owner_name=owner_name,
+            )
+
         return await self._repo.create(
             organization_id=organization_id,
             workspace_id=workspace_id,
             owner_user_id=owner_user_id,
-            name=name,
+            name=resolved_name,
             definition=definition.model_dump(mode="json"),
             visibility=visibility,
         )

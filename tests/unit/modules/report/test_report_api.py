@@ -66,6 +66,7 @@ def _make_user() -> User:
     u = MagicMock(spec=User)
     u.id = _USER_ID
     u.status = "active"
+    u.full_name = "Sarwar Alam"
     return u
 
 
@@ -246,6 +247,155 @@ async def test_create_report_201() -> None:
     assert "definition" in data
     assert "created_at" in data
     assert "updated_at" in data
+
+
+# ---------------------------------------------------------------------------
+# 3b. Create report — optional name: omitted / blank → auto-generated
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_create_report_no_name_field_forwards_none() -> None:
+    """POST /reports with no "name" key at all → 201; ReportCreate.name is
+    optional, so the service receives name=None and (per the service's own
+    contract, exercised in test_report_t6.py) is responsible for generating
+    an authoritative fallback name.  Here we assert the wiring: the route
+    forwards name=None and echoes back whatever the (stubbed) service
+    produced — the generated pattern for this workspace/kind/date/
+    visibility, computed with the same pure build_report_name() used by the
+    service so the assertion is not just tautological.
+    """
+    from app.modules.report.naming import build_report_name
+
+    expected_name = build_report_name(
+        workspace_name="Acme Sales",
+        kind="deal",
+        date_from=None,
+        date_to=None,
+        visibility="workspace",
+        owner_name="Sarwar Alam",
+    )
+    stub = _make_report_stub(name=expected_name, visibility="workspace")
+    app = _make_app()
+
+    create_payload: dict[str, Any] = {
+        "definition": {
+            "kind": "deal",
+            "dimensions": ["owner"],
+            "measures": ["count"],
+        },
+        "visibility": "workspace",
+    }
+
+    with patch("app.modules.report.api.internal.ReportService") as MockSvc:
+        svc_instance = AsyncMock()
+        svc_instance.create_report = AsyncMock(return_value=stub)
+        MockSvc.return_value = svc_instance
+
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.post(_BASE_URL, json=create_payload)
+
+    assert response.status_code == 201
+    data = response.json()
+    assert data["name"] == expected_name
+
+    # The route must forward name=None (no key present) to the service.
+    _, call_kwargs = svc_instance.create_report.call_args
+    assert call_kwargs["name"] is None
+    # The route must also forward the current user's display name so the
+    # service can build a private-visibility fallback name if needed.
+    assert call_kwargs["owner_name"] == "Sarwar Alam"
+
+
+@pytest.mark.asyncio
+async def test_create_report_null_name_forwards_none() -> None:
+    """POST /reports with "name": null → 201; forwarded to the service as None."""
+    stub = _make_report_stub(name="Auto Generated Name")
+    app = _make_app()
+
+    create_payload = {
+        "name": None,
+        "definition": {
+            "kind": "deal",
+            "dimensions": ["owner"],
+            "measures": ["count"],
+        },
+    }
+
+    with patch("app.modules.report.api.internal.ReportService") as MockSvc:
+        svc_instance = AsyncMock()
+        svc_instance.create_report = AsyncMock(return_value=stub)
+        MockSvc.return_value = svc_instance
+
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.post(_BASE_URL, json=create_payload)
+
+    assert response.status_code == 201
+    _, call_kwargs = svc_instance.create_report.call_args
+    assert call_kwargs["name"] is None
+
+
+@pytest.mark.asyncio
+async def test_create_report_blank_name_forwarded_unchanged_for_service_to_resolve() -> None:
+    """POST /reports with "name": "   " (blank) → 201; the route does not
+    strip/inspect the value itself — it forwards it as-is and the service
+    layer (per its own contract) treats blank as "auto-generate"."""
+    stub = _make_report_stub(name="Acme Sales — Deals (All time)")
+    app = _make_app()
+
+    create_payload = {
+        "name": "   ",
+        "definition": {
+            "kind": "deal",
+            "dimensions": ["owner"],
+            "measures": ["count"],
+        },
+    }
+
+    with patch("app.modules.report.api.internal.ReportService") as MockSvc:
+        svc_instance = AsyncMock()
+        svc_instance.create_report = AsyncMock(return_value=stub)
+        MockSvc.return_value = svc_instance
+
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.post(_BASE_URL, json=create_payload)
+
+    assert response.status_code == 201
+    data = response.json()
+    assert data["name"] == "Acme Sales — Deals (All time)"
+    _, call_kwargs = svc_instance.create_report.call_args
+    assert call_kwargs["name"] == "   "
+
+
+@pytest.mark.asyncio
+async def test_create_report_provided_name_kept_verbatim() -> None:
+    """POST /reports with a non-blank name → the exact name is forwarded and
+    echoed back (not overwritten by auto-generation)."""
+    stub = _make_report_stub(name="My Handpicked Name")
+    app = _make_app()
+
+    create_payload = {
+        "name": "My Handpicked Name",
+        "definition": {
+            "kind": "deal",
+            "dimensions": ["owner"],
+            "measures": ["count"],
+        },
+    }
+
+    with patch("app.modules.report.api.internal.ReportService") as MockSvc:
+        svc_instance = AsyncMock()
+        svc_instance.create_report = AsyncMock(return_value=stub)
+        MockSvc.return_value = svc_instance
+
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.post(_BASE_URL, json=create_payload)
+
+    assert response.status_code == 201
+    data = response.json()
+    assert data["name"] == "My Handpicked Name"
+    _, call_kwargs = svc_instance.create_report.call_args
+    assert call_kwargs["name"] == "My Handpicked Name"
 
 
 # ---------------------------------------------------------------------------
