@@ -5,10 +5,12 @@ import uuid
 
 from sqlalchemy import (
     BigInteger,
+    Boolean,
     CheckConstraint,
     DateTime,
     ForeignKey,
     Index,
+    Integer,
     Text,
     text,
 )
@@ -26,10 +28,25 @@ class Task(Base, UUIDPrimaryKey, Timestamped, SoftDelete):
             "parent_kind IS NULL OR parent_kind IN ('lead', 'account', 'deal')",
             name="ck_tasks_parent_kind",
         ),
+        # EPIC-19 / STORY-073 — mirrors migration 029_epic19_task_recurrence.
+        CheckConstraint(
+            "recurrence_spawn_on IN ('completed_at', 'due_at')",
+            name="ck_tasks_recurrence_spawn_on",
+        ),
         Index("ix_tasks_ws_deleted", "workspace_id", "deleted_at"),
         Index("ix_tasks_ws_assignee_due", "workspace_id", "assignee_user_id", "due_at"),
         Index("ix_tasks_ws_stage", "workspace_id", "stage_id"),
         Index("ix_tasks_ws_parent", "workspace_id", "parent_kind", "parent_id"),
+        # Partial UNIQUE — idempotency target for the T4 spawn worker (a
+        # replayed spawn for the same (parent, occurrence_idx) is a no-op).
+        Index(
+            "uq_tasks_recurrence_parent_occurrence",
+            "workspace_id",
+            "recurrence_parent_id",
+            "occurrence_idx",
+            unique=True,
+            postgresql_where=text("recurrence_parent_id IS NOT NULL"),
+        ),
     )
 
     organization_id: Mapped[uuid.UUID] = mapped_column(
@@ -80,8 +97,31 @@ class Task(Base, UUIDPrimaryKey, Timestamped, SoftDelete):
     completed_at: Mapped[datetime.datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
-    # Post-MVP (EPIC-19): RRULE for recurring tasks — column only, not yet used.
+    # EPIC-19 / STORY-073: RRULE for recurring tasks. Stores only the RRULE
+    # clause (no DTSTART line) — see app/modules/task/recurrence.py for the
+    # anchor/dtstart semantics.
     recurring_rule: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Self-referential FK to the series root task. NULL on the root; set to
+    # the root's id on every spawned instance. ON DELETE SET NULL mirrors
+    # the other optional FKs on this table (assignee_user_id).
+    recurrence_parent_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("tasks.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    # 0 on the root, 1..N on spawned instances. System-managed by the T4
+    # spawn worker — never settable via the API.
+    occurrence_idx: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Off switch: set to False to stop future spawns for this series.
+    recurrence_enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default="true"
+    )
+    # 'completed_at' (default) or 'due_at' — which timestamp the spawn
+    # worker anchors the next occurrence to. CHECK-constrained in
+    # __table_args__ (ck_tasks_recurrence_spawn_on).
+    recurrence_spawn_on: Mapped[str] = mapped_column(
+        Text, nullable=False, default="completed_at", server_default="completed_at"
+    )
 
 
 class TaskTimeEntry(Base, UUIDPrimaryKey, Timestamped):

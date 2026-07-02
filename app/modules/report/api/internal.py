@@ -81,6 +81,7 @@ async def create_report(
         name=payload.name,
         definition=payload.definition,
         visibility=payload.visibility,
+        owner_name=user.full_name,
     )
     await session.commit()
     return ReportOut.model_validate(report)

@@ -27,6 +27,7 @@ dependencies = [
     "openpyxl>=3.1.0",
     "pandas>=2.2.0",
     "pywebpush>=2.3.0",
+    "python-dateutil>=2.9.0",
 ]
 
 [project.scripts]
@@ -56,7 +57,7 @@ strict = true
 plugins = ["pydantic.mypy"]
 
 [[tool.mypy.overrides]]
-module = ["celery.*", "slowapi.*"]
+module = ["celery.*", "slowapi.*", "dateutil.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]
@@ -324,4 +325,77 @@ forbidden_modules = ["app.modules.report"]
 # consumer/orchestrator of other modules, not a dependency of them.  The
 # report module calls deal/lead/task/activity services; none of those modules
 # should ever import back into report (would create a circular dependency).
+allow_indirect_imports = "True"
+
+# ---------------------------------------------------------------------------
+# import-linter: enforce calendar module boundary (EPIC-19, review-gate FIX 4)
+# ---------------------------------------------------------------------------
+# Run: uv run lint-imports
+#
+# The calendar module (Google Calendar OAuth + outbound/inbound task sync)
+# must NOT import other modules' models or repositories directly — it reaches
+# task data via app.modules.task.service.TaskService / app.modules.task.schemas
+# and notification data via app.modules.notification.service.NotificationService
+# (both local/deferred imports inside CalendarService, mirroring the pattern
+# analytics/trash/get_started already use).
+#
+# app.modules.auth.models is DELIBERATELY excluded from the forbidden list:
+# calendar/api/internal.py imports `User` from it purely for the
+# `Depends(get_current_user)` FastAPI dependency-injection type — the same
+# ubiquitous idiom app.modules.task.api.internal.py already uses unguarded.
+# (This is the same reason the pre-existing "realtime must not directly
+# import other modules' models or repositories" contract above is BROKEN on
+# auth.models — a known, unrelated issue this fix does not touch.)
+# app.modules.auth.repository remains forbidden below; calendar has no
+# legitimate reason to reach into it.
+[[tool.importlinter.contracts]]
+name = "calendar must not directly import other modules' models or repositories"
+type = "forbidden"
+source_modules = ["app.modules.calendar"]
+forbidden_modules = [
+    "app.modules.account.models",
+    "app.modules.account.repository",
+    "app.modules.activity.models",
+    "app.modules.activity.repository",
+    "app.modules.attachment.models",
+    "app.modules.attachment.repository",
+    "app.modules.audit_log.models",
+    "app.modules.audit_log.repository",
+    "app.modules.auth.repository",
+    "app.modules.custom_field.models",
+    "app.modules.custom_field.repository",
+    "app.modules.deal.models",
+    "app.modules.deal.repository",
+    "app.modules.integration.models",
+    "app.modules.integration.repository",
+    "app.modules.invite.models",
+    "app.modules.invite.repository",
+    "app.modules.lead.models",
+    "app.modules.lead.repository",
+    "app.modules.notification.models",
+    "app.modules.notification.repository",
+    "app.modules.organization.models",
+    "app.modules.organization.repository",
+    "app.modules.pipeline.models",
+    "app.modules.pipeline.repository",
+    "app.modules.realtime.models",
+    "app.modules.realtime.repository",
+    "app.modules.report.models",
+    "app.modules.report.repository",
+    "app.modules.role.models",
+    "app.modules.role.repository",
+    "app.modules.search.models",
+    "app.modules.search.repository",
+    "app.modules.tag.models",
+    "app.modules.tag.repository",
+    "app.modules.task.models",
+    "app.modules.task.repository",
+    "app.modules.trash.repository",
+    "app.modules.workspace.repository",
+]
+# Only direct imports are forbidden — calendar may call services that
+# internally use models (that is the correct layering).  Calendar reads task
+# data only via TaskService / task.schemas and notification data only via
+# NotificationService, never by importing task.models, task.repository,
+# notification.models, or notification.repository directly.
 allow_indirect_imports = "True"

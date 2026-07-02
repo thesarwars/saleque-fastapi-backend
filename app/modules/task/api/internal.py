@@ -37,6 +37,8 @@ from app.modules.task.schemas import (
     TimerStopOut,
 )
 from app.modules.task.service import TaskService
+from app.workers.tasks.calendar_sync import enqueue_task_sync
+from app.workers.tasks.recurring_tasks import enqueue_spawn_next_occurrence
 
 router = APIRouter(prefix="/tasks", tags=["tasks"])
 
@@ -151,6 +153,10 @@ async def create_task(
     # Enqueue fan-out AFTER commit so the worker sees the committed rows.
     enqueue_fanout(new_notif_ids)
     enqueue_search_index("task", task.id, uuid.UUID(claims.workspace_id), "upsert")
+    # EPIC-19 / STORY-072 (T9) — outbound Google Calendar sync. The worker
+    # re-resolves the task fresh and independently decides create/update/
+    # no-op, so this is a cheap unconditional trigger, not a correctness gate.
+    enqueue_task_sync(task.id, uuid.UUID(claims.workspace_id), uuid.UUID(claims.org_id))
     return TaskOut.model_validate(task)
 
 
@@ -252,6 +258,14 @@ async def update_task(
 
     action = TASK_STAGE_CHANGED if stage_changed else TASK_UPDATED
     await _audit(session, claims, user, action, task_id, {"fields": sorted(updates.keys())})
+    # EPIC-19 / STORY-072 (M1 fix) — captured here (pre-commit, alongside the
+    # audit check) so the OLD assignee's Google Calendar event can be force-
+    # removed post-commit below. A live task's outbound sync always re-reads
+    # the CURRENT assignee fresh, so a bare enqueue_task_sync(task_id, ...)
+    # never sees the old assignee again once reassigned — without this, A's
+    # event would be orphaned on a reassignment/unassignment (A -> B or
+    # A -> None).
+    reassigned_from_id: uuid.UUID | None = None
     if assignee_changing:
         new_assignee = updates["assignee_user_id"]
         if new_assignee != old_assignee_id:
@@ -259,10 +273,23 @@ async def update_task(
                 session, claims, user, TASK_ASSIGNED, task_id,
                 {"assignee_user_id": str(new_assignee) if new_assignee is not None else None},
             )
+            if old_assignee_id is not None:
+                reassigned_from_id = old_assignee_id
     await session.commit()
     # Enqueue fan-out AFTER commit so the worker sees the committed rows.
     enqueue_fanout(new_notif_ids)
     enqueue_search_index("task", task_id, ws, "upsert")
+    # EPIC-19 / STORY-072 (T9) — outbound Google Calendar sync (see create_task).
+    # Reconciles the CURRENT (new) assignee only.
+    enqueue_task_sync(task_id, ws, uuid.UUID(claims.org_id))
+    if reassigned_from_id is not None:
+        # EPIC-19 / STORY-072 (M1 fix) — a SEPARATE, dedicated removal-only
+        # enqueue for the OLD assignee (see CalendarService.sync_outbound's
+        # remove_user_id branch / remove_outbound_for_user). Never combined
+        # with the normal enqueue above.
+        enqueue_task_sync(
+            task_id, ws, uuid.UUID(claims.org_id), remove_user_id=reassigned_from_id
+        )
     return TaskOut.model_validate(task)
 
 
@@ -277,16 +304,28 @@ async def delete_task(
     claims: Annotated[AccessClaims, Depends(get_access_claims)],
     session: Annotated[AsyncSession, Depends(get_db)],
 ) -> None:
+    ws = uuid.UUID(claims.workspace_id)
     svc = TaskService(session)
+    # EPIC-19 / STORY-072 (T9) — capture the assignee BEFORE the soft-delete.
+    # TaskService.get() always filters deleted_at IS NULL, so once this
+    # commits the outbound-sync worker can no longer re-resolve the assignee
+    # from the task itself; thread it through explicitly instead (mirrors
+    # update_task's old_assignee_id capture above — stays entirely within
+    # the task module's own boundary).
+    existing = await svc.get(task_id, workspace_id=ws)
+    assignee_user_id = existing.assignee_user_id
     await svc.delete(
         task_id,
-        workspace_id=uuid.UUID(claims.workspace_id),
+        workspace_id=ws,
         is_manager=_is_manager(claims),
         caller_user_id=user.id,
     )
     await _audit(session, claims, user, TASK_DELETED, task_id)
     await session.commit()
-    enqueue_search_index("task", task_id, uuid.UUID(claims.workspace_id), "delete")
+    enqueue_search_index("task", task_id, ws, "delete")
+    enqueue_task_sync(
+        task_id, ws, uuid.UUID(claims.org_id), assignee_user_id=assignee_user_id
+    )
 
 
 @router.post(
@@ -320,6 +359,20 @@ async def complete_task(
     )
     await session.commit()
     enqueue_search_index("task", task_id, ws, "upsert")
+    # EPIC-19 / STORY-072 (T9) — outbound Google Calendar sync (see create_task).
+    enqueue_task_sync(task_id, ws, uuid.UUID(claims.org_id))
+    # EPIC-19 / STORY-073 (T4) — spawn-on-complete. Only enqueue when this
+    # task is an active recurring series anchored to completion (spawn-on-due
+    # series are picked up by the tasks.recurrence_due_sweep beat entry
+    # instead). The worker independently re-validates recurrence_enabled /
+    # recurring_rule and is idempotent, so this is a cheap pre-filter, not a
+    # correctness requirement.
+    if (
+        task.recurring_rule
+        and task.recurrence_enabled
+        and task.recurrence_spawn_on == "completed_at"
+    ):
+        enqueue_spawn_next_occurrence(task_id, ws, uuid.UUID(claims.org_id))
     return TaskOut.model_validate(task)
 
 

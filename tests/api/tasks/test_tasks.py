@@ -52,19 +52,21 @@ def _make_claims(roles: list[str] | None = None) -> AccessClaims:
 
 def _make_task_out(**overrides) -> TaskOut:
     now = datetime.datetime.now(datetime.timezone.utc)
-    return TaskOut(
-        id=overrides.get("id", _TASK_ID),
+    defaults = dict(
+        id=_TASK_ID,
         organization_id=_ORG_ID,
         workspace_id=_WS_ID,
         owner_user_id=_USER_ID,
-        name=overrides.get("name", "Write the spec"),
+        name="Write the spec",
         pipeline_id=_PIPELINE_ID,
         stage_id=_STAGE_ID,
-        priority=overrides.get("priority", "Medium"),
-        spent_seconds=overrides.get("spent_seconds", 0),
+        priority="Medium",
+        spent_seconds=0,
         created_at=now,
         updated_at=now,
     )
+    defaults.update(overrides)
+    return TaskOut(**defaults)
 
 
 async def _mock_get_db():
@@ -571,3 +573,103 @@ async def test_complete_task_enqueues_search_upsert() -> None:
 
     assert response.status_code == 200
     mock_enqueue.assert_called_once_with("task", _TASK_ID, _WS_ID, "upsert")
+
+
+# ---------------------------------------------------------------------------
+# Spawn-next-occurrence enqueue — post-commit wiring (EPIC-19 / STORY-073, T4)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_complete_task_enqueues_spawn_when_recurring_and_spawn_on_completed() -> None:
+    """A recurring task with spawn_on='completed_at' enqueues the spawn worker."""
+    app = _task_app()
+
+    with patch("app.modules.task.api.internal.TaskService") as MockSvc, patch(
+        "app.modules.task.api.internal.enqueue_search_index"
+    ), patch(
+        "app.modules.task.api.internal.enqueue_spawn_next_occurrence"
+    ) as mock_spawn:
+        inst = AsyncMock()
+        inst.complete.return_value = _make_task_out(
+            recurring_rule="FREQ=DAILY",
+            recurrence_enabled=True,
+            recurrence_spawn_on="completed_at",
+        )
+        MockSvc.return_value = inst
+
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.post(f"/api/internal/tasks/{_TASK_ID}/complete", json={})
+
+    assert response.status_code == 200
+    mock_spawn.assert_called_once_with(_TASK_ID, _WS_ID, _ORG_ID)
+
+
+@pytest.mark.asyncio
+async def test_complete_task_does_not_enqueue_spawn_for_non_recurring() -> None:
+    """A non-recurring task (recurring_rule=None) must NOT enqueue the spawn worker."""
+    app = _task_app()
+
+    with patch("app.modules.task.api.internal.TaskService") as MockSvc, patch(
+        "app.modules.task.api.internal.enqueue_search_index"
+    ), patch(
+        "app.modules.task.api.internal.enqueue_spawn_next_occurrence"
+    ) as mock_spawn:
+        inst = AsyncMock()
+        inst.complete.return_value = _make_task_out(recurring_rule=None)
+        MockSvc.return_value = inst
+
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.post(f"/api/internal/tasks/{_TASK_ID}/complete", json={})
+
+    assert response.status_code == 200
+    mock_spawn.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_complete_task_does_not_enqueue_spawn_for_due_at_mode() -> None:
+    """A recurring task with spawn_on='due_at' is NOT spawned on complete —
+    it is picked up by the tasks.recurrence_due_sweep beat entry instead."""
+    app = _task_app()
+
+    with patch("app.modules.task.api.internal.TaskService") as MockSvc, patch(
+        "app.modules.task.api.internal.enqueue_search_index"
+    ), patch(
+        "app.modules.task.api.internal.enqueue_spawn_next_occurrence"
+    ) as mock_spawn:
+        inst = AsyncMock()
+        inst.complete.return_value = _make_task_out(
+            recurring_rule="FREQ=DAILY", recurrence_spawn_on="due_at"
+        )
+        MockSvc.return_value = inst
+
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.post(f"/api/internal/tasks/{_TASK_ID}/complete", json={})
+
+    assert response.status_code == 200
+    mock_spawn.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_complete_task_does_not_enqueue_spawn_when_recurrence_disabled() -> None:
+    """recurrence_enabled=False (the off switch) must NOT enqueue the spawn worker."""
+    app = _task_app()
+
+    with patch("app.modules.task.api.internal.TaskService") as MockSvc, patch(
+        "app.modules.task.api.internal.enqueue_search_index"
+    ), patch(
+        "app.modules.task.api.internal.enqueue_spawn_next_occurrence"
+    ) as mock_spawn:
+        inst = AsyncMock()
+        inst.complete.return_value = _make_task_out(
+            recurring_rule="FREQ=DAILY",
+            recurrence_enabled=False,
+            recurrence_spawn_on="completed_at",
+        )
+        MockSvc.return_value = inst
+
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.post(f"/api/internal/tasks/{_TASK_ID}/complete", json={})
+
+    assert response.status_code == 200
+    mock_spawn.assert_not_called()

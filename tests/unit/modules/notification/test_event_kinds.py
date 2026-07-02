@@ -22,6 +22,7 @@ EXPECTED_ORDER = [
     "mention_in_note",
     "billing.payment_failed",
     "ai.credits_low",
+    "calendar.disconnected",
 ]
 
 EXPECTED_DEFAULTS = {
@@ -59,10 +60,13 @@ def test_event_kinds_labels_nonempty() -> None:
         )
 
 
-def test_only_task_assigned_produces_notifications() -> None:
-    """Only 'task.assigned' should have produces_notifications=True."""
+_PRODUCES_NOTIFICATIONS_KINDS = {"task.assigned", "calendar.disconnected"}
+
+
+def test_only_expected_kinds_produce_notifications() -> None:
+    """Only the kinds listed in _PRODUCES_NOTIFICATIONS_KINDS should be True."""
     for kind, meta in EVENT_KINDS.items():
-        expected = kind == "task.assigned"
+        expected = kind in _PRODUCES_NOTIFICATIONS_KINDS
         assert meta["produces_notifications"] is expected, (
             f"kind={kind!r}: expected produces_notifications={expected}, "
             f"got {meta['produces_notifications']!r}"
@@ -127,7 +131,12 @@ def test_mention_in_note_is_mention_category() -> None:
 
 
 def test_system_kinds() -> None:
-    for kind in ("deal.stage_changed", "billing.payment_failed", "ai.credits_low"):
+    for kind in (
+        "deal.stage_changed",
+        "billing.payment_failed",
+        "ai.credits_low",
+        "calendar.disconnected",
+    ):
         assert EVENT_KINDS[kind]["category"] == "system"
 
 
@@ -143,7 +152,12 @@ def test_event_kinds_for_category_mention() -> None:
 
 def test_event_kinds_for_category_system() -> None:
     result = event_kinds_for_category("system")
-    assert set(result) == {"deal.stage_changed", "billing.payment_failed", "ai.credits_low"}
+    assert set(result) == {
+        "deal.stage_changed",
+        "billing.payment_failed",
+        "ai.credits_low",
+        "calendar.disconnected",
+    }
 
 
 def test_event_kinds_for_category_unknown_returns_empty() -> None:
@@ -167,7 +181,12 @@ def test_filter_to_event_kinds_mentions() -> None:
 
 def test_filter_to_event_kinds_system() -> None:
     result = filter_to_event_kinds("system")
-    assert set(result) == {"deal.stage_changed", "billing.payment_failed", "ai.credits_low"}
+    assert set(result) == {
+        "deal.stage_changed",
+        "billing.payment_failed",
+        "ai.credits_low",
+        "calendar.disconnected",
+    }
 
 
 def test_filter_to_event_kinds_unknown_returns_empty_list() -> None:

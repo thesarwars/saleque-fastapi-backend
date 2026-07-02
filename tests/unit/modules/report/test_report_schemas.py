@@ -852,6 +852,41 @@ class TestReportCrudDTOs:
                 visibility="public",  # not valid
             )
 
+    def test_report_create_name_omitted_defaults_to_none(self) -> None:
+        """name is optional — omitting it entirely must be valid (name=None)."""
+        body = ReportCreate(
+            definition=ReportDefinition(
+                kind=ReportKind.deal,
+                dimensions=[Dimension.owner],
+                measures=[Measure.count],
+            ),
+        )
+        assert body.name is None
+
+    def test_report_create_name_explicit_none_valid(self) -> None:
+        body = ReportCreate(
+            name=None,
+            definition=ReportDefinition(
+                kind=ReportKind.deal,
+                dimensions=[Dimension.owner],
+                measures=[Measure.count],
+            ),
+        )
+        assert body.name is None
+
+    def test_report_create_name_blank_string_valid(self) -> None:
+        """Blank/whitespace name is accepted at the schema level — the
+        service layer is responsible for treating it as "auto-generate"."""
+        body = ReportCreate(
+            name="   ",
+            definition=ReportDefinition(
+                kind=ReportKind.deal,
+                dimensions=[Dimension.owner],
+                measures=[Measure.count],
+            ),
+        )
+        assert body.name == "   "
+
     def test_report_create_name_too_long_raises(self) -> None:
         with pytest.raises(ValidationError):
             ReportCreate(

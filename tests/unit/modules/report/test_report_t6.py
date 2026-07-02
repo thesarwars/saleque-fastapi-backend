@@ -13,6 +13,7 @@ uuid.uuid7() per project convention.  Async tests use pytest-asyncio.
 
 from __future__ import annotations
 
+import datetime
 import hashlib
 import json
 import uuid
@@ -872,6 +873,159 @@ class TestReportServiceCrud:
 
         mock_repo.create.assert_awaited_once()
         assert result is mock_report
+
+    @pytest.mark.asyncio
+    async def test_create_report_no_name_auto_generates_via_workspace_service(
+        self, session: AsyncMock
+    ) -> None:
+        """name=None must resolve the workspace via WorkspaceService and
+        auto-generate the name with build_report_name(); the resolved name
+        is what gets passed to repo.create()."""
+        svc = ReportService(session)
+        defn = _make_defn(
+            kind=ReportKind.deal,
+        )
+        defn = defn.model_copy(
+            update={
+                "date_from": datetime.date(2026, 6, 1),
+                "date_to": datetime.date(2026, 6, 30),
+            }
+        )
+
+        mock_repo = AsyncMock()
+        mock_report = _make_report()
+        mock_repo.create = AsyncMock(return_value=mock_report)
+
+        mock_workspace = MagicMock()
+        mock_workspace.name = "Acme Sales"
+        mock_ws_svc = AsyncMock()
+        mock_ws_svc.get_workspace = AsyncMock(return_value=mock_workspace)
+
+        with (
+            patch.object(svc, "_repo", mock_repo),
+            patch(
+                "app.modules.report.service.WorkspaceService",
+                return_value=mock_ws_svc,
+            ),
+        ):
+            await svc.create_report(
+                organization_id=ORG_ID,
+                workspace_id=WS_ID,
+                owner_user_id=OWNER_ID,
+                name=None,
+                definition=defn,
+                visibility="workspace",
+                owner_name="Sarwar Alam",
+            )
+
+        mock_ws_svc.get_workspace.assert_awaited_once_with(
+            WS_ID, organization_id=ORG_ID
+        )
+        mock_repo.create.assert_awaited_once()
+        called_kwargs = mock_repo.create.call_args.kwargs
+        assert called_kwargs["name"] == "Acme Sales — Deals (Jun 1–30, 2026)"
+
+    @pytest.mark.asyncio
+    async def test_create_report_blank_name_treated_as_none(
+        self, session: AsyncMock
+    ) -> None:
+        """A whitespace-only name must trigger auto-generation, same as None."""
+        svc = ReportService(session)
+        defn = _make_defn(kind=ReportKind.task)
+
+        mock_repo = AsyncMock()
+        mock_repo.create = AsyncMock(return_value=_make_report())
+
+        mock_workspace = MagicMock()
+        mock_workspace.name = "Acme Sales"
+        mock_ws_svc = AsyncMock()
+        mock_ws_svc.get_workspace = AsyncMock(return_value=mock_workspace)
+
+        with (
+            patch.object(svc, "_repo", mock_repo),
+            patch(
+                "app.modules.report.service.WorkspaceService",
+                return_value=mock_ws_svc,
+            ),
+        ):
+            await svc.create_report(
+                organization_id=ORG_ID,
+                workspace_id=WS_ID,
+                owner_user_id=OWNER_ID,
+                name="   ",
+                definition=defn,
+                visibility="workspace",
+                owner_name="Sarwar Alam",
+            )
+
+        mock_ws_svc.get_workspace.assert_awaited_once()
+        called_kwargs = mock_repo.create.call_args.kwargs
+        assert called_kwargs["name"] == "Acme Sales — Tasks (All time)"
+
+    @pytest.mark.asyncio
+    async def test_create_report_private_visibility_appends_owner_name(
+        self, session: AsyncMock
+    ) -> None:
+        """Auto-generated name for a private report appends owner_name."""
+        svc = ReportService(session)
+        defn = _make_defn(kind=ReportKind.lead)
+
+        mock_repo = AsyncMock()
+        mock_repo.create = AsyncMock(return_value=_make_report())
+
+        mock_workspace = MagicMock()
+        mock_workspace.name = "Acme Sales"
+        mock_ws_svc = AsyncMock()
+        mock_ws_svc.get_workspace = AsyncMock(return_value=mock_workspace)
+
+        with (
+            patch.object(svc, "_repo", mock_repo),
+            patch(
+                "app.modules.report.service.WorkspaceService",
+                return_value=mock_ws_svc,
+            ),
+        ):
+            await svc.create_report(
+                organization_id=ORG_ID,
+                workspace_id=WS_ID,
+                owner_user_id=OWNER_ID,
+                name=None,
+                definition=defn,
+                visibility="private",
+                owner_name="Sarwar Alam",
+            )
+
+        called_kwargs = mock_repo.create.call_args.kwargs
+        assert called_kwargs["name"] == "Acme Sales — Leads (All time) · Sarwar Alam"
+
+    @pytest.mark.asyncio
+    async def test_create_report_provided_name_skips_workspace_lookup(
+        self, session: AsyncMock
+    ) -> None:
+        """A non-blank provided name must be used verbatim (stripped) and
+        must NOT trigger a WorkspaceService lookup."""
+        svc = ReportService(session)
+        defn = _make_defn()
+
+        mock_repo = AsyncMock()
+        mock_repo.create = AsyncMock(return_value=_make_report())
+
+        with (
+            patch.object(svc, "_repo", mock_repo),
+            patch("app.modules.report.service.WorkspaceService") as MockWsSvc,
+        ):
+            await svc.create_report(
+                organization_id=ORG_ID,
+                workspace_id=WS_ID,
+                owner_user_id=OWNER_ID,
+                name="  My Custom Report Name  ",
+                definition=defn,
+                visibility="private",
+            )
+
+        MockWsSvc.assert_not_called()
+        called_kwargs = mock_repo.create.call_args.kwargs
+        assert called_kwargs["name"] == "My Custom Report Name"
 
     @pytest.mark.asyncio
     async def test_get_report_raises_404_when_not_found(

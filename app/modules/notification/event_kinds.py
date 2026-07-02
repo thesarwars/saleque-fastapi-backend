@@ -53,6 +53,11 @@ EVENT_KINDS: dict[str, dict] = {
         "produces_notifications": False,
         "category": "system",
     },
+    "calendar.disconnected": {
+        "label": "Calendar disconnected",
+        "produces_notifications": True,
+        "category": "system",
+    },
 }
 
 # ---------------------------------------------------------------------------

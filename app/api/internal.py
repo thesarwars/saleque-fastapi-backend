@@ -6,6 +6,7 @@ from app.modules.analytics.api.internal import router as analytics_router
 from app.modules.attachment.api.internal import router as attachment_router
 from app.modules.audit_log.api.internal import router as audit_log_router
 from app.modules.auth.api.internal import router as auth_router
+from app.modules.calendar.api.internal import router as calendar_router
 from app.modules.csvio.api.internal import record_router as csvio_record_router
 from app.modules.csvio.api.internal import router as csvio_router
 from app.modules.custom_field.api.internal import cf_router, cf_value_router
@@ -59,3 +60,4 @@ router.include_router(trash_router)
 router.include_router(audit_log_router)
 router.include_router(csvio_router)
 router.include_router(csvio_record_router)
+router.include_router(calendar_router)
