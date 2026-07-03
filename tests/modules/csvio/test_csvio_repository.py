@@ -454,6 +454,9 @@ def _make_fake_job(out: CsvJobOut) -> CsvJob:
     job.id = out.id
     job.kind = out.kind
     job.record_type = out.record_type
+    # Must be set explicitly: `.name` on a bare MagicMock is a child mock,
+    # which CsvJobOut's `str | None` field would reject.
+    job.name = out.name
     job.status = out.status
     job.total = out.total
     job.processed = out.processed

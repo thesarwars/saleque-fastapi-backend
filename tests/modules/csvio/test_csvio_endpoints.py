@@ -17,6 +17,8 @@ Test inventory
 6. test_get_job_download_url_populated  — GET /jobs/{id} with completed job + result_key → download_url set.
 7. test_get_job_download_streams_bytes  — GET /jobs/{id}/download streams CSV bytes.
 8. test_get_job_download_not_ready_409  — GET /jobs/{id}/download when status != completed → 409.
+9. test_list_jobs_returns_jobs_with_name — GET /jobs?kind&record_type lists jobs, name round-trips.
+10. test_list_jobs_bad_kind_422         — GET /jobs?kind=bogus → 422.
 
 All ids use uuid.uuid7() per project convention.
 """
@@ -99,6 +101,9 @@ def _fake_job_obj(
     job.id = job_id
     job.kind = "export"
     job.record_type = "lead"
+    # Must be set explicitly: `.name` on a bare MagicMock is a child mock,
+    # which CsvJobOut's `str | None` field would reject.
+    job.name = None
     job.status = status
     job.total = 0
     job.processed = 0
@@ -214,6 +219,7 @@ async def test_import_preview_returns_preview() -> None:
     assert "suggested_mappings" in data
     assert "upload_token" in data
     assert data["upload_token"] == fake_token
+    assert data["total_rows"] == 2
 
 
 # ---------------------------------------------------------------------------
@@ -245,6 +251,7 @@ async def test_import_run_returns_202() -> None:
                 json={
                     "upload_token": upload_token,
                     "mappings": [{"column": "full_name", "target": "full_name"}],
+                    "name": "  leads-june.csv  ",
                     "dedupe": {"on_match": "skip"},
                     "defaults": {},
                 },
@@ -254,6 +261,8 @@ async def test_import_run_returns_202() -> None:
     data = response.json()
     assert "job_id" in data
     mock_task.delay.assert_called_once()
+    # The display name is stripped and stored on the job row.
+    assert svc_inst.create_job.call_args.kwargs["name"] == "leads-june.csv"
 
 
 # ---------------------------------------------------------------------------
@@ -298,6 +307,7 @@ async def test_get_job_download_url_populated_when_completed() -> None:
 
     storage_key = f"{ws_id}/abc-csv-export-lead.csv"
     fake_job = _fake_job_obj(job_id, ws_id, status="completed", result_storage_key=storage_key)
+    fake_job.name = "june-leads.csv"
 
     fake_storage = MagicMock()
     fake_storage.public_url.return_value = None  # local backend fallback
@@ -316,6 +326,8 @@ async def test_get_job_download_url_populated_when_completed() -> None:
     assert response.status_code == 200
     data = response.json()
     assert data["status"] == "completed"
+    # The stored display name round-trips through the endpoint.
+    assert data["name"] == "june-leads.csv"
     assert data["download_url"] is not None
     # Local fallback URL should reference the job id.
     assert str(job_id) in data["download_url"]
@@ -379,3 +391,57 @@ async def test_get_job_download_not_ready_409() -> None:
             response = await client.get(f"/api/internal/jobs/{job_id}/download")
 
     assert response.status_code == 409
+
+
+# ---------------------------------------------------------------------------
+# Test 9: GET /jobs lists workspace jobs (newest first, filters forwarded)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_list_jobs_returns_jobs_with_name() -> None:
+    """GET /jobs?kind=import&record_type=leads returns the workspace's jobs;
+    the plural record_type filter is forwarded singular; name round-trips."""
+    ws_id = uuid.uuid7()
+    job_id = uuid.uuid7()
+    app = _make_app(workspace_id=ws_id)
+
+    fake_job = _fake_job_obj(job_id, ws_id)
+    fake_job.kind = "import"
+    fake_job.name = "june-leads.csv"
+
+    with patch("app.modules.csvio.api.internal.CsvJobService") as MockSvc:
+        svc_inst = AsyncMock()
+        svc_inst.list_jobs.return_value = [fake_job]
+        MockSvc.return_value = svc_inst
+
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.get(
+                "/api/internal/jobs", params={"kind": "import", "record_type": "leads"}
+            )
+
+    assert response.status_code == 200
+    data = response.json()
+    assert len(data) == 1
+    assert data[0]["id"] == str(job_id)
+    assert data[0]["name"] == "june-leads.csv"
+    assert data[0]["kind"] == "import"
+    kwargs = svc_inst.list_jobs.call_args.kwargs
+    assert kwargs["kind"] == "import"
+    assert kwargs["record_type"] == "lead"  # plural path form → singular column
+
+
+# ---------------------------------------------------------------------------
+# Test 10: GET /jobs with bad kind → 422
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_list_jobs_bad_kind_422() -> None:
+    """GET /jobs?kind=bogus → 422."""
+    app = _make_app()
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.get("/api/internal/jobs", params={"kind": "bogus"})
+
+    assert response.status_code == 422

@@ -56,6 +56,8 @@ class CsvJobOut(BaseModel):
     id: uuid.UUID
     kind: str
     record_type: str
+    # Display name (uploaded file name, user-editable); NULL for older jobs.
+    name: str | None = None
     status: str
 
     # Progress counts
@@ -128,6 +130,8 @@ class ImportPreviewOut(BaseModel):
     sample_rows: list[dict[str, str]]
     suggested_mappings: list[ColumnMapping]
     upload_token: str
+    # Total data rows in the file (what the import worker will see as `total`).
+    total_rows: int = 0
 
 
 class DedupeConfig(BaseModel):
@@ -147,6 +151,9 @@ class ImportRunIn(BaseModel):
 
     upload_token: str
     mappings: list[ColumnMapping]
+    # Display name for the job — prefilled with the uploaded file's name,
+    # editable by the user on the wizard's Options step.
+    name: str | None = Field(default=None, max_length=255)
     dedupe: DedupeConfig = Field(default_factory=DedupeConfig)
     # Per-import defaults, e.g. {"pipeline_id": "...", "stage_id": "..."} for deals.
     defaults: dict[str, str] = Field(default_factory=dict)

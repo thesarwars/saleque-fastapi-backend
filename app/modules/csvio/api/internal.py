@@ -2,6 +2,10 @@
 
 Endpoints
 ---------
+GET  /api/internal/jobs
+    Lists the workspace's csv_jobs newest-first; optional kind /
+    record_type (plural) filters + limit (default 20, max 100).
+
 GET  /api/internal/jobs/{job_id}
     Returns the CsvJobOut for the authenticated caller's workspace.
     download_url is populated when status == 'completed' and
@@ -95,6 +99,77 @@ def _require_perm(claims: AccessClaims, perm: str) -> None:
 router = APIRouter(prefix="/jobs", tags=["csv-jobs"])
 
 
+def _job_out(job) -> CsvJobOut:  # noqa: ANN001 — CsvJob ORM row
+    """Build the public CsvJobOut for a job row.
+
+    download_url is populated when status == 'completed' and
+    result_storage_key is set:
+    - S3 backend  → presigned URL (short TTL).
+    - Local backend → authenticated fallback endpoint.
+    """
+    download_url: str | None = None
+    if job.status == "completed" and job.result_storage_key:
+        storage = get_storage()
+        public = storage.public_url(job.result_storage_key)
+        download_url = public if public is not None else f"/api/internal/jobs/{job.id}/download"
+
+    return CsvJobOut(
+        id=job.id,
+        kind=job.kind,
+        record_type=job.record_type,
+        name=job.name,
+        status=job.status,
+        total=job.total,
+        processed=job.processed,
+        created=job.created,
+        updated=job.updated,
+        skipped=job.skipped,
+        error=job.error,
+        download_url=download_url,
+        error_message=job.error_message,
+        created_at=job.created_at,
+        updated_at=job.updated_at,
+    )
+
+
+@router.get(
+    "",
+    response_model=list[CsvJobOut],
+)
+async def list_csv_jobs(
+    user: Annotated[User, Depends(get_current_user)],  # noqa: ARG001
+    claims: Annotated[AccessClaims, Depends(get_access_claims)],
+    session: Annotated[AsyncSession, Depends(get_db)],
+    kind: str | None = None,
+    record_type: str | None = None,
+    limit: int = 20,
+) -> list[CsvJobOut]:
+    """List the caller's workspace csv_jobs, newest first.
+
+    Optional filters: ``kind`` ('import' | 'export') and ``record_type``
+    (plural, matching the record endpoints: 'leads' | 'accounts' | 'deals').
+    ``limit`` is clamped to 1..100 (default 20).
+    """
+    if kind is not None and kind not in ("import", "export"):
+        raise AppError(
+            "E_VALIDATION", "kind must be 'import' or 'export'", status_code=422
+        )
+    singular: str | None = None
+    if record_type is not None:
+        _guard_record_type(record_type)
+        singular = _singular(record_type)
+
+    workspace_id = uuid.UUID(claims.workspace_id)
+    svc = CsvJobService(session)
+    jobs = await svc.list_jobs(
+        workspace_id,
+        kind=kind,
+        record_type=singular,
+        limit=max(1, min(limit, 100)),
+    )
+    return [_job_out(job) for job in jobs]
+
+
 @router.get(
     "/{job_id}",
     response_model=CsvJobOut,
@@ -111,11 +186,6 @@ async def get_csv_job(
     set in get_current_user → apply_session_rls).  The service also
     applies an explicit workspace_id filter.
 
-    download_url is populated when status == 'completed' and
-    result_storage_key is set:
-    - S3 backend  → presigned URL (short TTL).
-    - Local backend → authenticated fallback endpoint.
-
     Returns 404 when:
     - The job_id does not exist at all.
     - The job belongs to a different workspace (RLS hides it).
@@ -123,29 +193,7 @@ async def get_csv_job(
     workspace_id = uuid.UUID(claims.workspace_id)
     svc = CsvJobService(session)
     job = await svc.get_job(job_id, workspace_id)
-
-    download_url: str | None = None
-    if job.status == "completed" and job.result_storage_key:
-        storage = get_storage()
-        public = storage.public_url(job.result_storage_key)
-        download_url = public if public is not None else f"/api/internal/jobs/{job.id}/download"
-
-    return CsvJobOut(
-        id=job.id,
-        kind=job.kind,
-        record_type=job.record_type,
-        status=job.status,
-        total=job.total,
-        processed=job.processed,
-        created=job.created,
-        updated=job.updated,
-        skipped=job.skipped,
-        error=job.error,
-        download_url=download_url,
-        error_message=job.error_message,
-        created_at=job.created_at,
-        updated_at=job.updated_at,
-    )
+    return _job_out(job)
 
 
 @router.get(
@@ -334,6 +382,9 @@ async def import_preview(
         columns, sample = csv_parsing.read_header_and_sample(
             content, sample_rows=50, xlsx=is_xlsx, no_header=no_header
         )
+        total_rows = sum(
+            1 for _ in csv_parsing.iter_rows(content, xlsx=is_xlsx, no_header=no_header)
+        )
     except ValueError as exc:
         raise AppError("E_VALIDATION", str(exc), status_code=400) from exc
 
@@ -365,6 +416,7 @@ async def import_preview(
         sample_rows=sample,
         suggested_mappings=suggested_mappings,
         upload_token=upload_token,
+        total_rows=total_rows,
     )
 
 
@@ -419,6 +471,7 @@ async def import_run(
         organization_id=org_id,
         workspace_id=ws_id,
         created_by=user_id,
+        name=(body.name or "").strip() or None,
     )
     await session.commit()
 
