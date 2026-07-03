@@ -19,6 +19,8 @@ Test inventory
 8. test_get_job_download_not_ready_409  — GET /jobs/{id}/download when status != completed → 409.
 9. test_list_jobs_returns_jobs_with_name — GET /jobs?kind&record_type lists jobs, name round-trips.
 10. test_list_jobs_bad_kind_422         — GET /jobs?kind=bogus → 422.
+11. test_import_discard_returns_204     — POST /import/discard releases the upload.
+12. test_import_discard_bad_token_403   — foreign-workspace token → 403, no discard.
 
 All ids use uuid.uuid7() per project convention.
 """
@@ -186,8 +188,8 @@ async def test_import_preview_returns_preview() -> None:
     csv_bytes = b"full_name,email\nAlice,alice@test.com\nBob,bob@test.com\n"
 
     fake_token = f"{ws_id}/fake-csv-import-upload-lead.csv"
-    fake_storage = MagicMock()
-    fake_storage.save.return_value = fake_token
+    fake_att = MagicMock()
+    fake_att.storage_key = fake_token
 
     # CustomFieldService mock
     from app.modules.custom_field.schemas import CustomFieldListOut
@@ -196,9 +198,12 @@ async def test_import_preview_returns_preview() -> None:
     fake_cf_list.items = []
 
     with (
-        patch("app.modules.csvio.api.internal.get_storage", return_value=fake_storage),
+        patch("app.modules.csvio.api.internal.AttachmentService") as MockAtt,
         patch("app.modules.csvio.api.internal.CustomFieldService") as MockCF,
     ):
+        att_svc_inst = AsyncMock()
+        att_svc_inst.store_import_upload.return_value = fake_att
+        MockAtt.return_value = att_svc_inst
         cf_svc_inst = AsyncMock()
         cf_svc_inst.list_fields.return_value = fake_cf_list
         MockCF.return_value = cf_svc_inst
@@ -220,6 +225,11 @@ async def test_import_preview_returns_preview() -> None:
     assert "upload_token" in data
     assert data["upload_token"] == fake_token
     assert data["total_rows"] == 2
+    # The upload is registered as a workspace file (library + quota).
+    upload_kwargs = att_svc_inst.store_import_upload.call_args.kwargs
+    assert upload_kwargs["filename"] == "data.csv"
+    assert upload_kwargs["key_hint"] == "csv-import-upload-lead.csv"
+    assert upload_kwargs["content"] == csv_bytes
 
 
 # ---------------------------------------------------------------------------
@@ -238,11 +248,14 @@ async def test_import_run_returns_202() -> None:
 
     with (
         patch("app.modules.csvio.api.internal.CsvJobService") as MockSvc,
+        patch("app.modules.csvio.api.internal.AttachmentService") as MockAtt,
         patch("app.modules.csvio.api.internal.import_run_task") as mock_task,
     ):
         svc_inst = AsyncMock()
         svc_inst.create_job.return_value = _fake_job_obj(job_id, ws_id)
         MockSvc.return_value = svc_inst
+        att_svc_inst = AsyncMock()
+        MockAtt.return_value = att_svc_inst
         mock_task.delay = MagicMock()
 
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
@@ -263,6 +276,10 @@ async def test_import_run_returns_202() -> None:
     mock_task.delay.assert_called_once()
     # The display name is stripped and stored on the job row.
     assert svc_inst.create_job.call_args.kwargs["name"] == "leads-june.csv"
+    # The upload's file-library entry is made permanent under the same name.
+    finalize_kwargs = att_svc_inst.finalize_import_upload.call_args.kwargs
+    assert finalize_kwargs["storage_key"] == upload_token
+    assert finalize_kwargs["name"] == "leads-june.csv"
 
 
 # ---------------------------------------------------------------------------
@@ -445,3 +462,123 @@ async def test_list_jobs_bad_kind_422() -> None:
         response = await client.get("/api/internal/jobs", params={"kind": "bogus"})
 
     assert response.status_code == 422
+
+
+# ---------------------------------------------------------------------------
+# Test 11: POST /import/discard releases an abandoned upload
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_import_discard_returns_204() -> None:
+    """POST /leads/import/discard releases the upload and returns 204."""
+    ws_id = uuid.uuid7()
+    app = _make_app(workspace_id=ws_id)
+
+    upload_token = f"{ws_id}/abc123-csv-import-upload-lead.csv"
+
+    with patch("app.modules.csvio.api.internal.AttachmentService") as MockAtt:
+        att_svc_inst = AsyncMock()
+        MockAtt.return_value = att_svc_inst
+
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.post(
+                "/api/internal/leads/import/discard",
+                json={"upload_token": upload_token},
+            )
+
+    assert response.status_code == 204
+    kwargs = att_svc_inst.discard_import_upload.call_args.kwargs
+    assert kwargs["storage_key"] == upload_token
+
+
+@pytest.mark.asyncio
+async def test_import_discard_bad_token_403() -> None:
+    """A token from another workspace → 403, nothing discarded."""
+    ws_id = uuid.uuid7()
+    other_ws_id = uuid.uuid7()
+    app = _make_app(workspace_id=ws_id)
+
+    with patch("app.modules.csvio.api.internal.AttachmentService") as MockAtt:
+        att_svc_inst = AsyncMock()
+        MockAtt.return_value = att_svc_inst
+
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.post(
+                "/api/internal/leads/import/discard",
+                json={"upload_token": f"{other_ws_id}/abc-csv-import-upload-lead.csv"},
+            )
+
+    assert response.status_code == 403
+    att_svc_inst.discard_import_upload.assert_not_awaited()
+
+
+# ---------------------------------------------------------------------------
+# Test 13: POST /import/validate returns row issues (edits/deletes applied)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_import_validate_returns_issues() -> None:
+    """Validate applies row_edits/deleted_rows, then reports remaining issues."""
+    ws_id = uuid.uuid7()
+    app = _make_app(workspace_id=ws_id)
+
+    upload_token = f"{ws_id}/abc-csv-import-upload-lead.csv"
+    csv_bytes = (
+        b"full_name,email\n"
+        b",bad-email\n"        # row 1: missing name (error) + bad email (warning)
+        b"Bob,bob@x.io\n"      # row 2: clean
+        b",junk\n"             # row 3: will be deleted by the request
+    )
+
+    fake_storage = MagicMock()
+    fake_storage.open.return_value = csv_bytes
+
+    from app.modules.custom_field.schemas import CustomFieldListOut
+
+    fake_cf_list = MagicMock(spec=CustomFieldListOut)
+    fake_cf_list.items = []
+
+    with (
+        patch("app.modules.csvio.api.internal.get_storage", return_value=fake_storage),
+        patch("app.modules.csvio.api.internal.CustomFieldService") as MockCF,
+        patch("app.modules.csvio.api.internal.LeadService") as MockLead,
+    ):
+        cf_svc_inst = AsyncMock()
+        cf_svc_inst.list_fields.return_value = fake_cf_list
+        MockCF.return_value = cf_svc_inst
+        lead_svc_inst = AsyncMock()
+        # bob@x.io already exists in the workspace → row 2 is a duplicate.
+        lead_svc_inst.import_duplicate_keys.return_value = ({"bob@x.io"}, set())
+        MockLead.return_value = lead_svc_inst
+
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.post(
+                "/api/internal/leads/import/validate",
+                json={
+                    "upload_token": upload_token,
+                    "mappings": [
+                        {"column": "full_name", "target": "full_name"},
+                        {"column": "email", "target": "email"},
+                    ],
+                    "row_edits": {"1": {"full_name": "Ada"}},  # fixes row 1's error
+                    "deleted_rows": [3],
+                },
+            )
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["total_rows"] == 2  # row 3 deleted
+    assert data["issue_rows"] == 1  # row 1 still has the bad email warning
+    assert data["valid_rows"] == 1
+    issue = data["issues"][0]
+    assert issue["row"] == 1
+    assert issue["values"]["full_name"] == "Ada"  # edit applied
+    assert issue["errors"][0]["field"] == "email"
+    assert issue["errors"][0]["severity"] == "warning"
+    assert data["missing_required"] == []
+    # bob@x.io matches an existing lead → 1 duplicate row (not an issue).
+    assert data["duplicate_rows"] == 1
+    kwargs = lead_svc_inst.import_duplicate_keys.call_args.kwargs
+    assert "bob@x.io" in kwargs["emails"]

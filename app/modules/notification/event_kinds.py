@@ -58,6 +58,16 @@ EVENT_KINDS: dict[str, dict] = {
         "produces_notifications": True,
         "category": "system",
     },
+    "csv.import_completed": {
+        "label": "CSV import completed",
+        "produces_notifications": True,
+        "category": "system",
+    },
+    "csv.import_failed": {
+        "label": "CSV import failed",
+        "produces_notifications": True,
+        "category": "system",
+    },
 }
 
 # ---------------------------------------------------------------------------

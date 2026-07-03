@@ -193,6 +193,8 @@ async def _cleanup(
     await session.execute(text("DELETE FROM tags WHERE workspace_id = :ws"), {"ws": str(ws_id)})
     await session.execute(text("DELETE FROM custom_field_values WHERE workspace_id = :ws"), {"ws": str(ws_id)})
     await session.execute(text("DELETE FROM custom_fields WHERE workspace_id = :ws"), {"ws": str(ws_id)})
+    # Completion notifications reference the user (FK) — clear before users.
+    await session.execute(text("DELETE FROM notifications WHERE workspace_id = :ws"), {"ws": str(ws_id)})
     await session.execute(text("DELETE FROM csv_jobs WHERE workspace_id = :ws"), {"ws": str(ws_id)})
     await session.execute(text("DELETE FROM deals WHERE workspace_id = :ws"), {"ws": str(ws_id)})
     await session.execute(text("DELETE FROM leads WHERE workspace_id = :ws"), {"ws": str(ws_id)})

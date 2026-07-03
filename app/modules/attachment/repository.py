@@ -68,6 +68,19 @@ class AttachmentRepository:
         )
         return result.scalar_one_or_none()
 
+    async def get_by_storage_key(
+        self, storage_key: str, *, workspace_id: uuid.UUID
+    ) -> Attachment | None:
+        """Look up a non-deleted attachment by its (unique) storage key."""
+        result = await self._session.execute(
+            select(Attachment).where(
+                Attachment.storage_key == storage_key,
+                Attachment.workspace_id == workspace_id,
+                Attachment.deleted_at.is_(None),
+            )
+        )
+        return result.scalar_one_or_none()
+
     @staticmethod
     def _apply_filters(
         stmt: Select,

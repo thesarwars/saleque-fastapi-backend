@@ -341,7 +341,7 @@ class TestNotificationServiceFeed:
 
     @pytest.mark.asyncio
     async def test_feed_passes_system_event_kinds(self, mock_session) -> None:
-        """filter='system' passes the four system kinds to repo."""
+        """filter='system' passes the system kinds to repo."""
         user_id = uuid.uuid7()
 
         svc = NotificationService(mock_session)
@@ -355,6 +355,8 @@ class TestNotificationServiceFeed:
             "billing.payment_failed",
             "ai.credits_low",
             "calendar.disconnected",
+            "csv.import_completed",
+            "csv.import_failed",
         }
 
     @pytest.mark.asyncio

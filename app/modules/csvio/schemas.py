@@ -146,6 +146,79 @@ class DedupeConfig(BaseModel):
     on_match: Literal["skip", "update"] = "skip"
 
 
+class ImportValidateIn(BaseModel):
+    """Body for POST /{record_type}/import/validate.
+
+    ``row_edits`` maps a row number (as returned in issues) to
+    {csv_column: replacement value}; ``deleted_rows`` lists row numbers the
+    user removed in the wizard.  Both are applied before validating so a
+    re-validate reflects the user's fixes.
+
+    ``defaults`` carries the Options-step per-import defaults (same shape as
+    ImportRunIn.defaults, e.g. {"pipeline_id": ..., "stage_id": ...} for
+    deals) so validation resolves pipeline/stage exactly like the import
+    will under the chosen options.
+    """
+
+    upload_token: str
+    mappings: list[ColumnMapping]
+    no_header: bool = False
+    # Options-step per-import defaults, applied during validation.
+    defaults: dict[str, str] = Field(default_factory=dict)
+    row_edits: dict[int, dict[str, str]] = Field(default_factory=dict)
+    deleted_rows: list[int] = Field(default_factory=list)
+
+
+class RowIssueItem(BaseModel):
+    """One problem found in one cell of a row."""
+
+    column: str
+    # Mapping target: builtin field name, "cf:<id>", or "tags".
+    field: str
+    message: str
+    severity: Literal["error", "warning"]
+
+
+class RowIssue(BaseModel):
+    """All problems found in one row, with its mapped values for inline fixing."""
+
+    row: int
+    # {csv_column: value} for the MAPPED columns only.
+    values: dict[str, str]
+    errors: list[RowIssueItem]
+
+
+class ImportValidateOut(BaseModel):
+    """Response for POST /{record_type}/import/validate."""
+
+    total_rows: int
+    valid_rows: int
+    issue_rows: int
+    # Required builtin fields (e.g. full_name) not present in the mappings —
+    # every row would fail; the wizard should send the user back to mapping.
+    missing_required: list[str]
+    issues: list[RowIssue]
+    # True when more rows have problems than the issues list carries.
+    truncated: bool = False
+    # Rows the import's dedupe would match to an existing record (email CI
+    # for leads, account-less full name for email-less rows, name CI for
+    # accounts; always 0 for deals).  In-file repeats count from the second
+    # occurrence.  These become skipped/updated per the dedupe setting — they
+    # are NOT issues.
+    duplicate_rows: int = 0
+
+
+class ImportDiscardIn(BaseModel):
+    """Body for POST /{record_type}/import/discard.
+
+    Sent by the wizard when the user closes it after a preview without
+    running the import, so the uploaded file is released immediately
+    instead of waiting for the orphan purge.
+    """
+
+    upload_token: str
+
+
 class ImportRunIn(BaseModel):
     """Body for POST /{record_type}/import/run."""
 
@@ -159,3 +232,7 @@ class ImportRunIn(BaseModel):
     defaults: dict[str, str] = Field(default_factory=dict)
     # When True the first row is data, not a header; columns are labelled A, B, C …
     no_header: bool = False
+    # Cell fixes from the Validate step: {row_number: {csv_column: new value}}.
+    row_edits: dict[int, dict[str, str]] = Field(default_factory=dict)
+    # Rows removed in the Validate step (by the numbering used in issues).
+    deleted_rows: list[int] = Field(default_factory=list)

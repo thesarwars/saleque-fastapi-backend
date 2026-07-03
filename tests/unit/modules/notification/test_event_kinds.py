@@ -23,6 +23,8 @@ EXPECTED_ORDER = [
     "billing.payment_failed",
     "ai.credits_low",
     "calendar.disconnected",
+    "csv.import_completed",
+    "csv.import_failed",
 ]
 
 EXPECTED_DEFAULTS = {
@@ -42,7 +44,7 @@ EXPECTED_DEFAULTS = {
 
 
 def test_event_kinds_all_present() -> None:
-    """All 5 expected kinds must be registered."""
+    """All expected kinds must be registered."""
     assert set(EVENT_KINDS.keys()) == set(EXPECTED_ORDER)
 
 
@@ -60,7 +62,12 @@ def test_event_kinds_labels_nonempty() -> None:
         )
 
 
-_PRODUCES_NOTIFICATIONS_KINDS = {"task.assigned", "calendar.disconnected"}
+_PRODUCES_NOTIFICATIONS_KINDS = {
+    "task.assigned",
+    "calendar.disconnected",
+    "csv.import_completed",
+    "csv.import_failed",
+}
 
 
 def test_only_expected_kinds_produce_notifications() -> None:
@@ -157,6 +164,8 @@ def test_event_kinds_for_category_system() -> None:
         "billing.payment_failed",
         "ai.credits_low",
         "calendar.disconnected",
+        "csv.import_completed",
+        "csv.import_failed",
     }
 
 
@@ -186,6 +195,8 @@ def test_filter_to_event_kinds_system() -> None:
         "billing.payment_failed",
         "ai.credits_low",
         "calendar.disconnected",
+        "csv.import_completed",
+        "csv.import_failed",
     }
 
 

@@ -251,6 +251,179 @@ class TestStorageQuota:
 
 
 # ---------------------------------------------------------------------------
+# Import upload tests (csvio service delegation)
+# ---------------------------------------------------------------------------
+
+
+class TestImportUploads:
+    @pytest.mark.asyncio
+    async def test_store_import_upload_registers_csv_import_row(self, mock_session) -> None:
+        ws_id, org_id, user_id = _ids(3)
+        svc = AttachmentService(mock_session)
+        _wire(svc)
+
+        att = _make_attachment(
+            ws_id=ws_id, org_id=org_id, uploaded_by=user_id,
+            name="june leads.csv", mime_type="text/csv", source="csv_import",
+        )
+        svc._repo.create = AsyncMock(return_value=att)
+
+        result = await svc.store_import_upload(
+            content=b"full_name\nAlice\n",
+            filename="june leads.csv",
+            key_hint="csv-import-upload-lead.csv",
+            mime_type="text/csv",
+            organization_id=org_id,
+            workspace_id=ws_id,
+            uploaded_by=user_id,
+        )
+        assert result is att
+        kwargs = svc._repo.create.call_args.kwargs
+        assert kwargs["source"] == "csv_import"
+        assert kwargs["name"] == "june leads.csv"
+        assert kwargs["size_bytes"] == len(b"full_name\nAlice\n")
+        # The storage key embeds csvio's upload-token marker, not the filename.
+        assert "csv-import-upload-lead.csv" in kwargs["storage_key"]
+        assert svc._storage.exists(kwargs["storage_key"])
+
+    @pytest.mark.asyncio
+    async def test_store_import_upload_rejected_when_over_quota(self, mock_session) -> None:
+        ws_id, org_id, user_id = _ids(3)
+        svc = AttachmentService(mock_session)
+        _wire(svc)
+        quota = svc._settings.workspace_storage_quota_bytes
+        svc._repo.sum_size_bytes = AsyncMock(return_value=quota)
+
+        with pytest.raises(AppError) as ei:
+            await svc.store_import_upload(
+                content=b"full_name\nAlice\n",
+                filename="june leads.csv",
+                key_hint="csv-import-upload-lead.csv",
+                mime_type="text/csv",
+                organization_id=org_id,
+                workspace_id=ws_id,
+                uploaded_by=user_id,
+            )
+        assert ei.value.status_code == 413
+        assert ei.value.code == "E_STORAGE_QUOTA_EXCEEDED"
+        # Rejected BEFORE the bytes hit storage — nothing left behind.
+        assert svc._storage._store == {}
+        svc._repo.create.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_finalize_import_upload_marks_permanent_and_renames(self, mock_session) -> None:
+        ws_id, org_id, user_id = _ids(3)
+        svc = AttachmentService(mock_session)
+        _wire(svc)
+
+        att = _make_attachment(
+            ws_id=ws_id, org_id=org_id, uploaded_by=user_id,
+            name="upload.csv", mime_type="text/csv", source="csv_import",
+        )
+        svc._repo.get_by_storage_key = AsyncMock(return_value=att)
+
+        await svc.finalize_import_upload(
+            workspace_id=ws_id,
+            storage_key=att.storage_key,
+            name="June Leads Batch.csv",
+        )
+        assert att.name == "June Leads Batch.csv"
+        svc._repo.mark_permanent.assert_awaited_once()
+        assert svc._repo.mark_permanent.call_args.args[0] is att
+
+    @pytest.mark.asyncio
+    async def test_finalize_import_upload_missing_row_tolerated(self, mock_session) -> None:
+        (ws_id,) = _ids(1)
+        svc = AttachmentService(mock_session)
+        _wire(svc)
+        svc._repo.get_by_storage_key = AsyncMock(return_value=None)
+
+        # Pre-registration uploads have no attachment row; must not raise.
+        await svc.finalize_import_upload(
+            workspace_id=ws_id,
+            storage_key=f"{ws_id}/legacy-csv-import-upload-lead.csv",
+        )
+        svc._repo.mark_permanent.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_discard_import_upload_deletes_bytes_and_soft_deletes(self, mock_session) -> None:
+        ws_id, org_id, user_id = _ids(3)
+        svc = AttachmentService(mock_session)
+        _wire(svc)
+
+        key = svc._storage.save(str(ws_id), "csv-import-upload-lead.csv", b"data", "text/csv")
+        att = _make_attachment(
+            ws_id=ws_id, org_id=org_id, uploaded_by=user_id,
+            storage_key=key, source="csv_import", is_temporary=True,
+        )
+        svc._repo.get_by_storage_key = AsyncMock(return_value=att)
+
+        discarded = await svc.discard_import_upload(
+            workspace_id=ws_id, storage_key=key, caller_user_id=user_id
+        )
+        assert discarded is True
+        assert not svc._storage.exists(key)
+        svc._repo.soft_delete.assert_awaited_once()
+        assert svc._repo.soft_delete.call_args.args[0] is att
+
+    @pytest.mark.asyncio
+    async def test_discard_import_upload_refuses_finalized_file(self, mock_session) -> None:
+        ws_id, org_id, user_id = _ids(3)
+        svc = AttachmentService(mock_session)
+        _wire(svc)
+
+        key = svc._storage.save(str(ws_id), "csv-import-upload-lead.csv", b"data", "text/csv")
+        att = _make_attachment(
+            ws_id=ws_id, org_id=org_id, uploaded_by=user_id,
+            storage_key=key, source="csv_import", is_temporary=False,
+        )
+        svc._repo.get_by_storage_key = AsyncMock(return_value=att)
+
+        discarded = await svc.discard_import_upload(
+            workspace_id=ws_id, storage_key=key, caller_user_id=user_id
+        )
+        # An imported (finalized) library file is never discarded this way.
+        assert discarded is False
+        assert svc._storage.exists(key)
+        svc._repo.soft_delete.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_discard_import_upload_missing_row_tolerated(self, mock_session) -> None:
+        (ws_id,) = _ids(1)
+        svc = AttachmentService(mock_session)
+        _wire(svc)
+        svc._repo.get_by_storage_key = AsyncMock(return_value=None)
+
+        discarded = await svc.discard_import_upload(
+            workspace_id=ws_id,
+            storage_key=f"{ws_id}/gone-csv-import-upload-lead.csv",
+        )
+        assert discarded is False
+        svc._repo.soft_delete.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_discard_import_upload_other_users_upload_forbidden(self, mock_session) -> None:
+        ws_id, org_id, uploader_id, caller_id = _ids(4)
+        svc = AttachmentService(mock_session)
+        _wire(svc)
+
+        key = svc._storage.save(str(ws_id), "csv-import-upload-lead.csv", b"data", "text/csv")
+        att = _make_attachment(
+            ws_id=ws_id, org_id=org_id, uploaded_by=uploader_id,
+            storage_key=key, source="csv_import", is_temporary=True,
+        )
+        svc._repo.get_by_storage_key = AsyncMock(return_value=att)
+
+        with pytest.raises(AppError) as ei:
+            await svc.discard_import_upload(
+                workspace_id=ws_id, storage_key=key, caller_user_id=caller_id
+            )
+        assert ei.value.status_code == 403
+        assert svc._storage.exists(key)
+        svc._repo.soft_delete.assert_not_awaited()
+
+
+# ---------------------------------------------------------------------------
 # Attach tests
 # ---------------------------------------------------------------------------
 

@@ -113,6 +113,49 @@ class LeadRepository:
         )
         return result.scalar_one_or_none()
 
+    async def filter_existing_emails(
+        self, emails: list[str], *, workspace_id: uuid.UUID
+    ) -> set[str]:
+        """Lowercased subset of *emails* already on a live lead.
+
+        Bulk mirror of find_by_email for the import duplicate pre-check —
+        *emails* must already be lowercased.
+        """
+        if not emails:
+            return set()
+        result = await self._session.execute(
+            select(func.lower(Lead.email))
+            .where(
+                func.lower(Lead.email).in_(emails),
+                Lead.workspace_id == workspace_id,
+                Lead.deleted_at.is_(None),
+            )
+            .distinct()
+        )
+        return set(result.scalars().all())
+
+    async def filter_existing_names(
+        self, names: list[str], *, workspace_id: uuid.UUID
+    ) -> set[str]:
+        """Lowercased subset of *names* on a live, account-less lead.
+
+        Bulk mirror of find_by_name_account(account_id=None) — the fallback
+        dedupe key the import uses for rows without an email.
+        """
+        if not names:
+            return set()
+        result = await self._session.execute(
+            select(func.lower(Lead.full_name))
+            .where(
+                func.lower(Lead.full_name).in_(names),
+                Lead.account_id.is_(None),
+                Lead.workspace_id == workspace_id,
+                Lead.deleted_at.is_(None),
+            )
+            .distinct()
+        )
+        return set(result.scalars().all())
+
     async def list_for_export(
         self, *, workspace_id: uuid.UUID, after_id: uuid.UUID | None = None, batch: int = 500
     ) -> list[Lead]:
