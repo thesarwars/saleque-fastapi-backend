@@ -41,6 +41,7 @@ dev = [
     "mypy>=2.1.0",
     "pytest>=9.0.3",
     "pytest-asyncio>=1.4.0",
+    "pytest-cov>=7.0.0",
     "ruff>=0.15.15",
 ]
 
@@ -399,4 +400,90 @@ forbidden_modules = [
 # data only via TaskService / task.schemas and notification data only via
 # NotificationService, never by importing task.models, task.repository,
 # notification.models, or notification.repository directly.
+allow_indirect_imports = "True"
+
+# ---------------------------------------------------------------------------
+# import-linter: enforce subscription module boundary (EPIC-15, STORY-056, T9)
+# ---------------------------------------------------------------------------
+# Run: uv run lint-imports
+#
+# The subscription (billing) module owns the stripe_customer_id / plan_id
+# columns on `organizations` but must NEVER import `app.modules.organization`
+# directly — every cross-module organization read/write goes exclusively
+# through a lazy-imported `OrganizationService` (see
+# app/modules/subscription/service.py's module docstring). `AuditLogService`
+# is imported directly (a service, not a model/repository) by the webhook
+# and reconcile worker — that is allowed and not a boundary violation.
+# ---------------------------------------------------------------------------
+
+[[tool.importlinter.contracts]]
+name = "subscription must not directly import other modules' models"
+type = "forbidden"
+source_modules = ["app.modules.subscription"]
+forbidden_modules = [
+    "app.modules.account.models",
+    "app.modules.activity.models",
+    "app.modules.attachment.models",
+    "app.modules.audit_log.models",
+    "app.modules.auth.models",
+    "app.modules.calendar.models",
+    "app.modules.csvio.models",
+    "app.modules.custom_field.models",
+    "app.modules.deal.models",
+    "app.modules.integration.models",
+    "app.modules.invite.models",
+    "app.modules.lead.models",
+    "app.modules.notification.models",
+    "app.modules.organization.models",
+    "app.modules.pipeline.models",
+    "app.modules.realtime.models",
+    "app.modules.report.models",
+    "app.modules.role.models",
+    "app.modules.search.models",
+    "app.modules.tag.models",
+    "app.modules.task.models",
+]
+# Only direct imports are forbidden — subscription may call services that
+# internally use models (that is the correct layering).  A DIRECT import of
+# a foreign model inside subscription/service.py, subscription/repository.py,
+# or subscription/api/*.py is the boundary violation we want to catch here.
+allow_indirect_imports = "True"
+
+[[tool.importlinter.contracts]]
+name = "subscription service/schemas/api must not directly import other modules' repositories"
+type = "forbidden"
+source_modules = [
+    "app.modules.subscription.service",
+    "app.modules.subscription.schemas",
+    "app.modules.subscription.api",
+]
+forbidden_modules = [
+    "app.modules.account.repository",
+    "app.modules.activity.repository",
+    "app.modules.attachment.repository",
+    "app.modules.audit_log.repository",
+    "app.modules.auth.repository",
+    "app.modules.calendar.repository",
+    "app.modules.csvio.repository",
+    "app.modules.custom_field.repository",
+    "app.modules.deal.repository",
+    "app.modules.integration.repository",
+    "app.modules.invite.repository",
+    "app.modules.lead.repository",
+    "app.modules.notification.repository",
+    "app.modules.organization.repository",
+    "app.modules.pipeline.repository",
+    "app.modules.realtime.repository",
+    "app.modules.report.repository",
+    "app.modules.role.repository",
+    "app.modules.search.repository",
+    "app.modules.tag.repository",
+    "app.modules.task.repository",
+    "app.modules.trash.repository",
+    "app.modules.workspace.repository",
+]
+# Only direct imports are forbidden — subscription orchestrates via service
+# layers, which are free to use their own repos internally.  A DIRECT repo
+# import inside subscription/service.py, subscription/schemas.py, or
+# subscription/api/*.py is the boundary violation we detect here.
 allow_indirect_imports = "True"
