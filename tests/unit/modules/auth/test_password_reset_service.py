@@ -45,6 +45,8 @@ async def test_forgot_password_sends_email(
     user = User(
         id=uuid.uuid7(),
         email="user@example.com",
+        first_name="User",
+        last_name="",
         full_name="User",
         password_hash=hash_password("old"),
         status="active",
@@ -91,6 +93,8 @@ async def test_reset_password_success(auth_service: AuthService, mock_redis: Asy
     user = User(
         id=user_id,
         email="user@example.com",
+        first_name="User",
+        last_name="",
         full_name="User",
         password_hash=hash_password("old"),
         status="active",

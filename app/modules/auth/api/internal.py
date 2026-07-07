@@ -12,6 +12,7 @@ from fastapi.responses import RedirectResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
+from app.core.name_utils import compose_full_name
 from app.core.security import AccessClaims
 from app.core.cookies import (
     build_refresh_cookie_value,
@@ -151,7 +152,7 @@ async def signup(
             str(result.user_id),
             result.verification_token,
             result.user_email,
-            body.full_name,
+            compose_full_name(body.first_name, body.middle_name, body.last_name),
         )
         email_sent = True
     except Exception:

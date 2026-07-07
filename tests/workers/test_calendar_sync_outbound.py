@@ -158,13 +158,16 @@ async def _insert_user(session: AsyncSession, *, label: str) -> uuid.UUID:
     await session.execute(
         text(
             """
-            INSERT INTO users (id, email, full_name, status, created_at, updated_at)
-            VALUES (:id, :email, :name, 'active', now(), now())
+            INSERT INTO users
+                (id, email, first_name, last_name, full_name, status, created_at, updated_at)
+            VALUES (:id, :email, :first_name, :last_name, :name, 'active', now(), now())
             """
         ),
         {
             "id": str(user_id),
             "email": f"{slug}@calendar-sync-test.example.com",
+            "first_name": label,
+            "last_name": "User",
             "name": f"{label} User",
         },
     )

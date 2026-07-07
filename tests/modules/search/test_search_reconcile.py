@@ -27,6 +27,7 @@ from collections.abc import AsyncGenerator
 from unittest.mock import patch
 
 import pytest
+from app.core.name_utils import split_full_name
 from app.workers.tasks.search import _reconcile_async
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
@@ -101,8 +102,9 @@ async def _insert_parents(
     await session.execute(
         text(
             """
-            INSERT INTO users (id, email, full_name, status, created_at, updated_at)
-            VALUES (:id, :email, 'Test User', 'active', now(), now())
+            INSERT INTO users
+                (id, email, first_name, last_name, full_name, status, created_at, updated_at)
+            VALUES (:id, :email, 'Test', 'User', 'Test User', 'active', now(), now())
             """
         ),
         {"id": str(user_id), "email": f"testuser-{slug_suffix}@example.com"},
@@ -141,12 +143,15 @@ async def _insert_lead(
     """Insert a minimal lead row; return its id."""
     lead_id = uuid.uuid7()
     deleted_clause = "now()" if soft_deleted else "NULL"
+    first_name, middle_name, last_name = split_full_name(full_name)
     await session.execute(
         text(
             f"""
             INSERT INTO leads (id, organization_id, workspace_id, owner_user_id,
-                               full_name, company_name, deleted_at, updated_at, created_at)
-            VALUES (:id, :org, :ws, :owner, :name, :company, {deleted_clause}, now(), now())
+                               first_name, middle_name, last_name, full_name, company_name,
+                               deleted_at, updated_at, created_at)
+            VALUES (:id, :org, :ws, :owner, :first_name, :middle_name, :last_name, :name, :company,
+                    {deleted_clause}, now(), now())
             """  # noqa: S608
         ),
         {
@@ -154,6 +159,9 @@ async def _insert_lead(
             "org": str(org_id),
             "ws": str(ws_id),
             "owner": str(user_id),
+            "first_name": first_name,
+            "middle_name": middle_name,
+            "last_name": last_name,
             "name": full_name,
             "company": company_name,
         },

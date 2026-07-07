@@ -27,6 +27,7 @@ from collections.abc import AsyncGenerator
 from unittest.mock import patch
 
 import pytest
+from app.core.name_utils import split_full_name
 from app.workers.tasks.csvio import _export_csv_async
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
@@ -89,8 +90,9 @@ async def _insert_parents(session: AsyncSession) -> tuple[uuid.UUID, uuid.UUID, 
 
     await session.execute(
         text(
-            "INSERT INTO users (id, email, full_name, status, created_at, updated_at) "
-            "VALUES (:id, :email, 'Test User', 'active', now(), now())"
+            "INSERT INTO users "
+            "(id, email, first_name, last_name, full_name, status, created_at, updated_at) "
+            "VALUES (:id, :email, 'Test', 'User', 'Test User', 'active', now(), now())"
         ),
         {"id": str(user_id), "email": f"csvio-export-{suffix}@example.com"},
     )
@@ -121,17 +123,23 @@ async def _insert_lead(
     email: str | None = None,
 ) -> uuid.UUID:
     lead_id = uuid.uuid7()
+    first_name, middle_name, last_name = split_full_name(full_name)
     await session.execute(
         text(
             "INSERT INTO leads (id, organization_id, workspace_id, owner_user_id, "
-            "full_name, email, deleted_at, updated_at, created_at) "
-            "VALUES (:id, :org, :ws, :owner, :name, :email, NULL, now(), now())"
+            "first_name, middle_name, last_name, full_name, email, "
+            "deleted_at, updated_at, created_at) "
+            "VALUES (:id, :org, :ws, :owner, :first_name, :middle_name, :last_name, :name, "
+            ":email, NULL, now(), now())"
         ),
         {
             "id": str(lead_id),
             "org": str(org_id),
             "ws": str(ws_id),
             "owner": str(user_id),
+            "first_name": first_name,
+            "middle_name": middle_name,
+            "last_name": last_name,
             "name": full_name,
             "email": email,
         },

@@ -441,8 +441,9 @@ async def test_integration_stale_purged_fresh_retained() -> None:
             await _set_bypass(session)
             await session.execute(
                 text(
-                    "INSERT INTO users (id, email, full_name, status, created_at, updated_at) "
-                    "VALUES (:id, :email, 'Test', 'active', now(), now())"
+                    "INSERT INTO users "
+                    "(id, email, first_name, last_name, full_name, status, created_at, updated_at) "
+                    "VALUES (:id, :email, 'Test', '', 'Test', 'active', now(), now())"
                 ),
                 {"id": str(user_id), "email": f"{slug}@test.example.com"},
             )
@@ -464,8 +465,10 @@ async def test_integration_stale_purged_fresh_retained() -> None:
             await session.execute(
                 text(
                     "INSERT INTO leads (id, organization_id, workspace_id, owner_user_id, "
-                    "full_name, source, status, currency, deleted_at, created_at, updated_at) "
-                    "VALUES (:id, :org, :ws, :owner, 'Stale Lead', 'Website', 'Natural', 'USD', "
+                    "first_name, last_name, full_name, source, status, currency, "
+                    "deleted_at, created_at, updated_at) "
+                    "VALUES (:id, :org, :ws, :owner, 'Stale', 'Lead', 'Stale Lead', 'Website', "
+                    "'Natural', 'USD', "
                     "now() - interval '40 days', now() - interval '41 days', now() - interval '41 days')"
                 ),
                 {"id": str(stale_lead_id), "org": str(org_id), "ws": str(ws_id), "owner": str(user_id)},
@@ -474,8 +477,10 @@ async def test_integration_stale_purged_fresh_retained() -> None:
             await session.execute(
                 text(
                     "INSERT INTO leads (id, organization_id, workspace_id, owner_user_id, "
-                    "full_name, source, status, currency, deleted_at, created_at, updated_at) "
-                    "VALUES (:id, :org, :ws, :owner, 'Fresh Lead', 'Website', 'Natural', 'USD', "
+                    "first_name, last_name, full_name, source, status, currency, "
+                    "deleted_at, created_at, updated_at) "
+                    "VALUES (:id, :org, :ws, :owner, 'Fresh', 'Lead', 'Fresh Lead', 'Website', "
+                    "'Natural', 'USD', "
                     "now() - interval '5 days', now() - interval '10 days', now() - interval '10 days')"
                 ),
                 {"id": str(fresh_lead_id), "org": str(org_id), "ws": str(ws_id), "owner": str(user_id)},

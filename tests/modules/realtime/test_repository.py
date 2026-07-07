@@ -89,13 +89,16 @@ async def _insert_user(session: AsyncSession, user_id: uuid.UUID) -> None:
     """Insert a minimal user row; bypass must already be set."""
     await session.execute(
         text(
-            "INSERT INTO users (id, email, full_name, status, onboarding_status)"
-            " VALUES (:id, :email, :full_name, 'active', 'complete')"
+            "INSERT INTO users"
+            " (id, email, first_name, last_name, full_name, status, onboarding_status)"
+            " VALUES (:id, :email, :first_name, :last_name, :full_name, 'active', 'complete')"
             " ON CONFLICT (id) DO NOTHING"
         ),
         {
             "id": str(user_id),
             "email": f"{user_id}@test.invalid",
+            "first_name": "Test",
+            "last_name": "User",
             "full_name": "Test User",
         },
     )
