@@ -544,3 +544,11 @@ class AccountService:
             return (row_status, record_id, err_msg)
         except Exception as exc:  # noqa: BLE001
             return ("error", None, str(exc))
+
+    async def import_duplicate_keys(
+        self, *, workspace_id: uuid.UUID, names: list[str]
+    ) -> set[str]:
+        """Bulk pre-check for the import wizard's Validate step: the
+        lowercased subset of *names* that would match a live account under
+        the same name-CI dedupe import_row applies."""
+        return await self._repo.filter_existing_names(names, workspace_id=workspace_id)

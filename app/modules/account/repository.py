@@ -312,6 +312,27 @@ class AccountRepository:
         )
         return result.scalar_one_or_none()
 
+    async def filter_existing_names(
+        self, names: list[str], *, workspace_id: uuid.UUID
+    ) -> set[str]:
+        """Lowercased subset of *names* already on a live account.
+
+        Bulk mirror of find_by_name for the import duplicate pre-check —
+        *names* must already be lowercased.
+        """
+        if not names:
+            return set()
+        result = await self._session.execute(
+            select(func.lower(Account.name))
+            .where(
+                func.lower(Account.name).in_(names),
+                Account.workspace_id == workspace_id,
+                Account.deleted_at.is_(None),
+            )
+            .distinct()
+        )
+        return set(result.scalars().all())
+
     async def list_for_export(
         self, *, workspace_id: uuid.UUID, after_id: uuid.UUID | None = None, batch: int = 500
     ) -> list[Account]:

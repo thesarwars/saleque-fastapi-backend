@@ -614,6 +614,21 @@ class LeadService:
         except Exception as exc:  # noqa: BLE001 — per-row capture, never fatal
             return ("error", None, str(exc))
 
+    async def import_duplicate_keys(
+        self, *, workspace_id: uuid.UUID, emails: list[str], names: list[str]
+    ) -> tuple[set[str], set[str]]:
+        """Bulk pre-check for the import wizard's Validate step.
+
+        Returns (existing emails, existing account-less full names) — the
+        lowercased subsets of *emails* / *names* that would match a live lead
+        under the same dedupe rules import_row applies (email CI primary;
+        full name only for rows without an email).
+        """
+        return (
+            await self._repo.filter_existing_emails(emails, workspace_id=workspace_id),
+            await self._repo.filter_existing_names(names, workspace_id=workspace_id),
+        )
+
     async def import_csv(
         self,
         content: bytes,

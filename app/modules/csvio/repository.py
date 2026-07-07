@@ -33,6 +33,7 @@ class CsvJobRepository:
         created_by: uuid.UUID,
         kind: str,
         record_type: str,
+        name: str | None = None,
     ) -> CsvJob:
         """Insert a new csv_jobs row in 'pending' state and return it."""
         job = CsvJob(
@@ -41,6 +42,7 @@ class CsvJobRepository:
             created_by=created_by,
             kind=kind,
             record_type=record_type,
+            name=name,
         )
         self._session.add(job)
         await self._session.flush()
@@ -66,6 +68,29 @@ class CsvJobRepository:
             )
         )
         return result.scalar_one_or_none()
+
+    async def list_jobs(
+        self,
+        workspace_id: uuid.UUID,
+        *,
+        kind: str | None = None,
+        record_type: str | None = None,
+        limit: int = 20,
+    ) -> list[CsvJob]:
+        """Most-recent-first jobs for the workspace, optionally filtered.
+
+        The explicit workspace_id filter is the same defence-in-depth as
+        get(); ix_csv_jobs_workspace_kind covers the common (workspace,
+        kind) filter.
+        """
+        stmt = select(CsvJob).where(CsvJob.workspace_id == workspace_id)
+        if kind is not None:
+            stmt = stmt.where(CsvJob.kind == kind)
+        if record_type is not None:
+            stmt = stmt.where(CsvJob.record_type == record_type)
+        stmt = stmt.order_by(CsvJob.created_at.desc()).limit(limit)
+        result = await self._session.execute(stmt)
+        return list(result.scalars().all())
 
     # ------------------------------------------------------------------
     # Status transitions

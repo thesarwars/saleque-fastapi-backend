@@ -309,12 +309,18 @@ def import_run(
     dedupe_on_match: str,
     defaults: dict,
     no_header: bool = False,
+    row_edits: dict | None = None,
+    deleted_rows: list | None = None,
 ) -> dict:
     """Import CRM records from a previously uploaded CSV file.
 
     Processes rows in batches of 1000 per transaction.  Produces a per-row
     result CSV (columns: line,status,record_id,error_message) stored in
     workspace-scoped storage.  The import is audit-logged on completion.
+
+    ``row_edits`` ({row_number: {csv_column: new value}}, keys arrive as
+    strings over the celery JSON wire) and ``deleted_rows`` come from the
+    wizard's Validate step and are applied before mapping.
     """
     return asyncio.run(
         _import_run_async(
@@ -328,12 +334,21 @@ def import_run(
             dedupe_on_match=dedupe_on_match,
             defaults=defaults,
             no_header=no_header,
+            row_edits=row_edits,
+            deleted_rows=deleted_rows,
             task=self,
         )
     )
 
 
 _IMPORT_BATCH_SIZE = 1000
+
+# record_type (singular) -> list page the completion notification links to.
+_IMPORT_DEEP_LINKS = {
+    "lead": "/leads/list",
+    "account": "/accounts/list",
+    "deal": "/deals/list",
+}
 
 
 async def _import_run_async(
@@ -348,6 +363,8 @@ async def _import_run_async(
     dedupe_on_match: str,
     defaults: dict,
     no_header: bool = False,
+    row_edits: dict | None = None,
+    deleted_rows: list | None = None,
     task,
 ) -> dict:
     job_uuid = uuid.UUID(job_id)
@@ -384,7 +401,16 @@ async def _import_run_async(
         processed = 0
 
         # Materialise all rows first (file is small enough; bounded by 10MB upload cap).
-        all_rows = list(csv_parsing.iter_rows(content, xlsx=_is_xlsx, no_header=no_header))
+        # Validate-step fixes: drop deleted rows, overlay cell edits.
+        _deleted = {int(x) for x in (deleted_rows or [])}
+        _edits = {int(k): v for k, v in (row_edits or {}).items()}
+        all_rows = []
+        for _line_no, _row in csv_parsing.iter_rows(content, xlsx=_is_xlsx, no_header=no_header):
+            if _line_no in _deleted:
+                continue
+            if _line_no in _edits:
+                _row = {**_row, **_edits[_line_no]}
+            all_rows.append((_line_no, _row))
 
         batch_start = 0
         while batch_start < len(all_rows):
@@ -488,6 +514,39 @@ async def _import_run_async(
                 error=counters["error"],
             )
 
+        # Step 6.5: notify the initiating user (in-app bell + realtime via the
+        # fanout worker) — the wizard may be closed / the user on another page.
+        try:
+            async with worker_session_factory() as session, session.begin():
+                await apply_session_rls(session, rls_ctx)
+                from app.modules.notification.service import NotificationService
+
+                job_row = await CsvJobService(session).get_job(job_uuid, ws_uuid)
+                notif_ids = await NotificationService(session).create(
+                    event_kind="csv.import_completed",
+                    payload={
+                        "record_type": record_type,
+                        "name": job_row.name,
+                        "total": processed,
+                        "created": counters["created"],
+                        "updated": counters["updated"],
+                        "skipped": counters["skipped"],
+                        "error": counters["error"],
+                    },
+                    recipients=[user_uuid],
+                    channels=["in_app", "push"],
+                    dedup_key=f"csv.import_completed:{job_id}",
+                    workspace_id=ws_uuid,
+                    deep_link=_IMPORT_DEEP_LINKS.get(record_type),
+                )
+            # POST-COMMIT: fan out only after the notification rows are durable.
+            if notif_ids:
+                from app.modules.notification.service import enqueue_fanout
+
+                enqueue_fanout(notif_ids)
+        except Exception:  # noqa: BLE001
+            logger.exception("csvio.import: completion notification failed (non-fatal)")
+
         # Step 7: Audit log the import.
         try:
             async with worker_session_factory() as session, session.begin():
@@ -545,6 +604,30 @@ async def _import_run_async(
                 await CsvJobService(s2).mark_failed(job_uuid, ws_uuid, str(exc))
         except Exception:  # noqa: BLE001
             logger.exception("csvio.import: could not mark job failed")
+
+        # Final attempt only (a retry may still succeed) — tell the user.
+        if task.request.retries >= (task.max_retries or 0):
+            try:
+                async with worker_session_factory() as s3, s3.begin():
+                    await apply_session_rls(s3, rls_ctx)
+                    from app.modules.notification.service import NotificationService
+
+                    notif_ids = await NotificationService(s3).create(
+                        event_kind="csv.import_failed",
+                        payload={"record_type": record_type, "reason": str(exc)[:500]},
+                        recipients=[user_uuid],
+                        channels=["in_app", "push"],
+                        dedup_key=f"csv.import_failed:{job_id}",
+                        workspace_id=ws_uuid,
+                        deep_link=_IMPORT_DEEP_LINKS.get(record_type),
+                    )
+                if notif_ids:
+                    from app.modules.notification.service import enqueue_fanout
+
+                    enqueue_fanout(notif_ids)
+            except Exception:  # noqa: BLE001
+                logger.exception("csvio.import: failure notification failed (non-fatal)")
+
         raise task.retry(exc=exc) from exc
     finally:
         reset_rls_context(token)
