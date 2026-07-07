@@ -142,9 +142,7 @@ class OrganizationService:
             membership_id=membership.id,
         )
 
-    async def _provision_stripe_customer(
-        self, org: Organization, *, user_id: uuid.UUID
-    ) -> None:
+    async def _provision_stripe_customer(self, org: Organization, *, user_id: uuid.UUID) -> None:
         """Eagerly create the org's Stripe customer (ADR-0009 rule 1).
 
         Fail-open: org creation must succeed even when Stripe is unreachable,
@@ -183,6 +181,9 @@ class OrganizationService:
     # ── billing (subscription module boundary) ──────────────────────────
     # The ONLY path subscription-module code may use to read/write
     # organization state — see app/modules/subscription/service.py.
+
+    async def get_organization(self, org_id: uuid.UUID) -> Organization | None:
+        return await self._repo.get_organization(org_id)
 
     async def get_by_stripe_customer_id(self, customer_id: str) -> Organization | None:
         return await self._repo.get_organization_by_stripe_customer_id(customer_id)
