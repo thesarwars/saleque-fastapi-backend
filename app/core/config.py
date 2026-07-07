@@ -118,6 +118,27 @@ class Settings(BaseSettings):
     cookie_secure: bool = Field(default=False, alias="COOKIE_SECURE")
     webhook_secret: str = Field(default="dev-webhook-secret", alias="WEBHOOK_SECRET")
 
+    # Stripe billing (EPIC-15)
+    stripe_secret_key: str = Field(default="sk_test_dev", alias="STRIPE_SECRET_KEY")
+    stripe_publishable_key: str = Field(
+        default="pk_test_dev", alias="STRIPE_PUBLISHABLE_KEY"
+    )
+    stripe_webhook_secret: str = Field(
+        default="whsec_dev", alias="STRIPE_WEBHOOK_SECRET"
+    )
+    stripe_price_silver_monthly: str = Field(
+        default="price_dev_silver_monthly", alias="STRIPE_PRICE_SILVER_MONTHLY"
+    )
+    stripe_price_silver_yearly: str = Field(
+        default="price_dev_silver_yearly", alias="STRIPE_PRICE_SILVER_YEARLY"
+    )
+    stripe_price_gold_monthly: str = Field(
+        default="price_dev_gold_monthly", alias="STRIPE_PRICE_GOLD_MONTHLY"
+    )
+    stripe_price_gold_yearly: str = Field(
+        default="price_dev_gold_yearly", alias="STRIPE_PRICE_GOLD_YEARLY"
+    )
+
     # Attachment storage
     storage_backend: str = Field(default="local", alias="STORAGE_BACKEND")
     attachment_storage_dir: str = Field(
