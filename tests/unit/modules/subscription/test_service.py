@@ -130,8 +130,13 @@ def _fake_invoice(
 
 
 def _fake_payment_method(
-    *, pm_id: str, customer_id: str, brand: str = "visa", last4: str = "4242",
-    exp_month: int = 1, exp_year: int = 2030,
+    *,
+    pm_id: str,
+    customer_id: str,
+    brand: str = "visa",
+    last4: str = "4242",
+    exp_month: int = 1,
+    exp_year: int = 2030,
 ) -> SimpleNamespace:
     return SimpleNamespace(
         id=pm_id,

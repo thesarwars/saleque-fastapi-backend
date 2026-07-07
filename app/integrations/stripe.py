@@ -23,9 +23,7 @@ def _configure() -> None:
     stripe.api_key = get_settings().stripe_secret_key
 
 
-def create_customer(
-    org_id: str, *, email: str | None = None, name: str | None = None
-) -> str:
+def create_customer(org_id: str, *, email: str | None = None, name: str | None = None) -> str:
     """Create a Stripe customer for an organization; return its customer id.
 
     The Stripe idempotency key is the organization id, so a retried call

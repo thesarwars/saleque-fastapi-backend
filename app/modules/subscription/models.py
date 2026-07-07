@@ -58,9 +58,7 @@ class Subscription(Base, UUIDPrimaryKey, Timestamped):
     current_period_end: Mapped[datetime.datetime] = mapped_column(
         DateTime(timezone=True), nullable=False
     )
-    cancel_at_period_end: Mapped[bool] = mapped_column(
-        Boolean, nullable=False, default=False
-    )
+    cancel_at_period_end: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     trial_end: Mapped[datetime.datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
@@ -118,9 +116,7 @@ class Invoice(Base, UUIDPrimaryKey, Timestamped):
     amount_cents: Mapped[int] = mapped_column(BigInteger, nullable=False)
     currency: Mapped[str] = mapped_column(Text, nullable=False, default="USD")
     status: Mapped[str] = mapped_column(Text, nullable=False)
-    issued_at: Mapped[datetime.datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False
-    )
+    issued_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     paid_at: Mapped[datetime.datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )

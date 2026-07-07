@@ -142,9 +142,7 @@ class SubscriptionService:
     def _price_for(self, plan_id: str, cycle: str) -> str:
         price_id = self._plan_to_price.get((plan_id, cycle))
         if price_id is None:
-            raise ValueError(
-                f"No Stripe price configured for plan_id={plan_id!r} cycle={cycle!r}"
-            )
+            raise ValueError(f"No Stripe price configured for plan_id={plan_id!r} cycle={cycle!r}")
         return price_id
 
     def _plan_cycle_for(self, price_id: str) -> tuple[str, str] | None:

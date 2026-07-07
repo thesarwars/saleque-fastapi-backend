@@ -42,9 +42,7 @@ def test_create_customer_passes_idempotency_key_and_optional_fields(
     monkeypatch.setattr(stripe.Customer, "create", fake_create)
 
     org_id = str(uuid.uuid7())
-    customer_id = stripe_wrapper.create_customer(
-        org_id, email="owner@example.com", name="Acme Inc"
-    )
+    customer_id = stripe_wrapper.create_customer(org_id, email="owner@example.com", name="Acme Inc")
 
     assert customer_id == "cus_123"
     assert captured["idempotency_key"] == org_id

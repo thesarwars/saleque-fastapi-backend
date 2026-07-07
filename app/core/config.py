@@ -44,10 +44,7 @@ class Settings(BaseSettings):
         db = data.get("POSTGRES_DB") or data.get("postgres_db") or "saleque"
         driver = data.get("DATABASE_DRIVER") or data.get("database_driver") or "postgresql+asyncpg"
 
-        url = (
-            f"{driver}://{quote_plus(str(user))}:{quote_plus(str(password))}@"
-            f"{host}:{port}/{db}"
-        )
+        url = f"{driver}://{quote_plus(str(user))}:{quote_plus(str(password))}@{host}:{port}/{db}"
         data["database_url"] = url
         data["DATABASE_URL"] = url
         return data
@@ -92,9 +89,7 @@ class Settings(BaseSettings):
     # polling) are env-gated OFF; the webhook endpoint itself is deferred
     # (needs public HTTPS). Polling (poll_inbound) is the default/only active
     # inbound transport today regardless of this flag's value.
-    google_calendar_push_enabled: bool = Field(
-        default=False, alias="GOOGLE_CALENDAR_PUSH_ENABLED"
-    )
+    google_calendar_push_enabled: bool = Field(default=False, alias="GOOGLE_CALENDAR_PUSH_ENABLED")
 
     # Slack integration (EPIC-24)
     slack_client_id: str = Field(default="", alias="SLACK_CLIENT_ID")
@@ -112,6 +107,7 @@ class Settings(BaseSettings):
         if value is None or (isinstance(value, str) and not value.strip()):
             return None
         return value
+
     smtp_port: int = Field(default=1025, alias="SMTP_PORT")
     frontend_url: str = Field(default="http://localhost:3000", alias="FRONTEND_URL")
 
@@ -120,12 +116,8 @@ class Settings(BaseSettings):
 
     # Stripe billing (EPIC-15)
     stripe_secret_key: str = Field(default="sk_test_dev", alias="STRIPE_SECRET_KEY")
-    stripe_publishable_key: str = Field(
-        default="pk_test_dev", alias="STRIPE_PUBLISHABLE_KEY"
-    )
-    stripe_webhook_secret: str = Field(
-        default="whsec_dev", alias="STRIPE_WEBHOOK_SECRET"
-    )
+    stripe_publishable_key: str = Field(default="pk_test_dev", alias="STRIPE_PUBLISHABLE_KEY")
+    stripe_webhook_secret: str = Field(default="whsec_dev", alias="STRIPE_WEBHOOK_SECRET")
     stripe_price_silver_monthly: str = Field(
         default="price_dev_silver_monthly", alias="STRIPE_PRICE_SILVER_MONTHLY"
     )
@@ -144,9 +136,7 @@ class Settings(BaseSettings):
     attachment_storage_dir: str = Field(
         default="/tmp/saleque_attachments", alias="ATTACHMENT_STORAGE_DIR"
     )
-    attachment_max_bytes: int = Field(
-        default=25 * 1024 * 1024, alias="ATTACHMENT_MAX_BYTES"
-    )
+    attachment_max_bytes: int = Field(default=25 * 1024 * 1024, alias="ATTACHMENT_MAX_BYTES")
     # Per-workspace total storage quota. Until billing/subscriptions exist every
     # workspace is treated as the free tier and gets this default allocation.
     # Stored as a setting (not per-row) so a future billing layer can override it
@@ -154,9 +144,7 @@ class Settings(BaseSettings):
     workspace_storage_quota_bytes: int = Field(
         default=100 * 1024 * 1024, alias="WORKSPACE_STORAGE_QUOTA_BYTES"
     )
-    attachment_orphan_ttl_hours: int = Field(
-        default=24, alias="ATTACHMENT_ORPHAN_TTL_HOURS"
-    )
+    attachment_orphan_ttl_hours: int = Field(default=24, alias="ATTACHMENT_ORPHAN_TTL_HOURS")
     attachment_allowed_mime: list[str] = Field(
         default=[
             "image/jpeg",
@@ -190,31 +178,21 @@ class Settings(BaseSettings):
     twilio_from_number: str | None = Field(default=None, alias="TWILIO_FROM_NUMBER")
 
     # Task timer watchdog — auto-stop timers running longer than this threshold.
-    timer_watchdog_max_hours: int = Field(
-        default=12, alias="TIMER_WATCHDOG_MAX_HOURS"
-    )
+    timer_watchdog_max_hours: int = Field(default=12, alias="TIMER_WATCHDOG_MAX_HOURS")
 
     # Inbound email rate-limiting and spam protection (T19).
     # Per-from-address burst window: max N messages per W seconds.
-    inbound_rate_limit_max: int = Field(
-        default=20, alias="INBOUND_RATE_LIMIT_MAX"
-    )
+    inbound_rate_limit_max: int = Field(default=20, alias="INBOUND_RATE_LIMIT_MAX")
     inbound_rate_limit_window_seconds: int = Field(
         default=60, alias="INBOUND_RATE_LIMIT_WINDOW_SECONDS"
     )
     # Longer-window spam threshold: if a from-address sends more than this many
     # messages in the spam_window (tracked separately in Redis), auto-disable.
-    inbound_spam_threshold: int = Field(
-        default=100, alias="INBOUND_SPAM_THRESHOLD"
-    )
-    inbound_spam_window_seconds: int = Field(
-        default=3600, alias="INBOUND_SPAM_WINDOW_SECONDS"
-    )
+    inbound_spam_threshold: int = Field(default=100, alias="INBOUND_SPAM_THRESHOLD")
+    inbound_spam_window_seconds: int = Field(default=3600, alias="INBOUND_SPAM_WINDOW_SECONDS")
 
     # Domain used to derive workspace forwarding addresses (T20).
-    inbound_email_domain: str = Field(
-        default="in.saleque.app", alias="INBOUND_EMAIL_DOMAIN"
-    )
+    inbound_email_domain: str = Field(default="in.saleque.app", alias="INBOUND_EMAIL_DOMAIN")
 
     # S3 / object storage (used when storage_backend == "s3"; LocalStack-compatible).
     # Defaults are LocalStack-friendly: dummy creds + path-style addressing.
@@ -225,12 +203,8 @@ class Settings(BaseSettings):
     # Endpoint the BROWSER uses for presigned URLs. For LocalStack this is the
     # host-published address (http://localhost:4566) — NOT the in-container
     # `localstack:4566`. Leave None for real AWS (uses the default public host).
-    s3_public_endpoint_url: str | None = Field(
-        default=None, alias="S3_PUBLIC_ENDPOINT_URL"
-    )
-    s3_presign_expiry_seconds: int = Field(
-        default=3600, alias="S3_PRESIGN_EXPIRY_SECONDS"
-    )
+    s3_public_endpoint_url: str | None = Field(default=None, alias="S3_PUBLIC_ENDPOINT_URL")
+    s3_presign_expiry_seconds: int = Field(default=3600, alias="S3_PRESIGN_EXPIRY_SECONDS")
     s3_use_path_style: bool = Field(default=True, alias="S3_USE_PATH_STYLE")
     aws_access_key_id: str = Field(default="test", alias="AWS_ACCESS_KEY_ID")
     aws_secret_access_key: str = Field(default="test", alias="AWS_SECRET_ACCESS_KEY")
@@ -245,9 +219,7 @@ class Settings(BaseSettings):
     # vapid_public_key:  base64url uncompressed EC point (browser applicationServerKey).
     vapid_private_key: str = Field(default="", alias="VAPID_PRIVATE_KEY")
     vapid_public_key: str = Field(default="", alias="VAPID_PUBLIC_KEY")
-    vapid_subject: str = Field(
-        default="mailto:notifications@saleque.app", alias="VAPID_SUBJECT"
-    )
+    vapid_subject: str = Field(default="mailto:notifications@saleque.app", alias="VAPID_SUBJECT")
 
     @property
     def push_enabled(self) -> bool:

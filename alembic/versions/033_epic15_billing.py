@@ -83,9 +83,7 @@ def upgrade() -> None:
         sa.Column("plan_id", sa.Text(), nullable=False),
         sa.Column("cycle", sa.Text(), nullable=False),
         sa.Column("status", sa.Text(), nullable=False),
-        sa.Column(
-            "current_period_start", sa.DateTime(timezone=True), nullable=False
-        ),
+        sa.Column("current_period_start", sa.DateTime(timezone=True), nullable=False),
         sa.Column("current_period_end", sa.DateTime(timezone=True), nullable=False),
         sa.Column(
             "cancel_at_period_end",
@@ -149,9 +147,7 @@ def upgrade() -> None:
         sa.Column("last4", sa.Text(), nullable=False),
         sa.Column("exp_month", sa.SmallInteger(), nullable=False),
         sa.Column("exp_year", sa.SmallInteger(), nullable=False),
-        sa.Column(
-            "is_primary", sa.Boolean(), nullable=False, server_default="false"
-        ),
+        sa.Column("is_primary", sa.Boolean(), nullable=False, server_default="false"),
         sa.Column(
             "created_at",
             sa.DateTime(timezone=True),
@@ -190,9 +186,7 @@ def upgrade() -> None:
 
     op.execute("ALTER TABLE billing_methods ENABLE ROW LEVEL SECURITY")
     op.execute("ALTER TABLE billing_methods FORCE ROW LEVEL SECURITY")
-    op.execute(
-        _org_policy("billing_methods", "billing_methods_organization_access", bypass)
-    )
+    op.execute(_org_policy("billing_methods", "billing_methods_organization_access", bypass))
 
     # ------------------------------------------------------------------
     # invoices
@@ -216,9 +210,7 @@ def upgrade() -> None:
         sa.Column("invoice_number", sa.Text(), nullable=False),
         sa.Column("description", sa.Text(), nullable=True),
         sa.Column("amount_cents", sa.BigInteger(), nullable=False),
-        sa.Column(
-            "currency", sa.Text(), nullable=False, server_default="'USD'"
-        ),
+        sa.Column("currency", sa.Text(), nullable=False, server_default="'USD'"),
         sa.Column("status", sa.Text(), nullable=False),
         sa.Column("issued_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column("paid_at", sa.DateTime(timezone=True), nullable=True),
@@ -269,29 +261,19 @@ def downgrade() -> None:
     # ------------------------------------------------------------------
     # billing_methods
     # ------------------------------------------------------------------
-    op.execute(
-        "DROP POLICY IF EXISTS billing_methods_organization_access ON billing_methods"
-    )
+    op.execute("DROP POLICY IF EXISTS billing_methods_organization_access ON billing_methods")
     op.execute("ALTER TABLE billing_methods NO FORCE ROW LEVEL SECURITY")
-    op.drop_index(
-        "uq_billing_methods_org_primary_active", table_name="billing_methods"
-    )
+    op.drop_index("uq_billing_methods_org_primary_active", table_name="billing_methods")
     op.drop_index("ix_billing_methods_org_deleted", table_name="billing_methods")
-    op.drop_index(
-        "uq_billing_methods_stripe_payment_method_id", table_name="billing_methods"
-    )
+    op.drop_index("uq_billing_methods_stripe_payment_method_id", table_name="billing_methods")
     op.drop_table("billing_methods")
 
     # ------------------------------------------------------------------
     # subscriptions
     # ------------------------------------------------------------------
-    op.execute(
-        "DROP POLICY IF EXISTS subscriptions_organization_access ON subscriptions"
-    )
+    op.execute("DROP POLICY IF EXISTS subscriptions_organization_access ON subscriptions")
     op.execute("ALTER TABLE subscriptions NO FORCE ROW LEVEL SECURITY")
     op.drop_index("ix_subscriptions_status", table_name="subscriptions")
-    op.drop_index(
-        "uq_subscriptions_stripe_subscription_id", table_name="subscriptions"
-    )
+    op.drop_index("uq_subscriptions_stripe_subscription_id", table_name="subscriptions")
     op.drop_index("uq_subscriptions_organization_id", table_name="subscriptions")
     op.drop_table("subscriptions")

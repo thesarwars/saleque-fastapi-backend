@@ -45,9 +45,7 @@ class SubscriptionRepository:
         )
         return result.scalar_one_or_none()
 
-    async def get_by_stripe_id(
-        self, stripe_subscription_id: str
-    ) -> Subscription | None:
+    async def get_by_stripe_id(self, stripe_subscription_id: str) -> Subscription | None:
         result = await self._session.execute(
             select(Subscription).where(
                 Subscription.stripe_subscription_id == stripe_subscription_id
@@ -106,9 +104,7 @@ class SubscriptionRepository:
             )
             .returning(Subscription)
         )
-        result = await self._session.execute(
-            stmt, execution_options={"populate_existing": True}
-        )
+        result = await self._session.execute(stmt, execution_options={"populate_existing": True})
         row = result.scalar_one()
         await self._session.flush()
         return row
@@ -182,9 +178,7 @@ class InvoiceRepository:
             )
             .returning(Invoice)
         )
-        result = await self._session.execute(
-            stmt, execution_options={"populate_existing": True}
-        )
+        result = await self._session.execute(stmt, execution_options={"populate_existing": True})
         row = result.scalar_one()
         await self._session.flush()
         return row
@@ -203,9 +197,7 @@ class BillingMethodRepository:
         )
         return list(result.scalars().all())
 
-    async def get_by_stripe_id(
-        self, stripe_payment_method_id: str
-    ) -> BillingMethod | None:
+    async def get_by_stripe_id(self, stripe_payment_method_id: str) -> BillingMethod | None:
         result = await self._session.execute(
             select(BillingMethod).where(
                 BillingMethod.stripe_payment_method_id == stripe_payment_method_id
@@ -250,8 +242,7 @@ class BillingMethodRepository:
         update_cols = {
             k: v
             for k, v in values.items()
-            if k
-            not in ("id", "organization_id", "stripe_payment_method_id", "created_at")
+            if k not in ("id", "organization_id", "stripe_payment_method_id", "created_at")
         }
         stmt = (
             pg_insert(BillingMethod)
@@ -262,9 +253,7 @@ class BillingMethodRepository:
             )
             .returning(BillingMethod)
         )
-        result = await self._session.execute(
-            stmt, execution_options={"populate_existing": True}
-        )
+        result = await self._session.execute(stmt, execution_options={"populate_existing": True})
         row = result.scalar_one()
         await self._session.flush()
         return row

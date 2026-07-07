@@ -112,9 +112,7 @@ async def _cleanup(
     session: AsyncSession, *, org_ids: list[uuid.UUID], user_ids: list[uuid.UUID]
 ) -> None:
     for org_id in org_ids:
-        await session.execute(
-            text("DELETE FROM organizations WHERE id = :o"), {"o": str(org_id)}
-        )
+        await session.execute(text("DELETE FROM organizations WHERE id = :o"), {"o": str(org_id)})
     for user_id in user_ids:
         await session.execute(text("DELETE FROM users WHERE id = :u"), {"u": str(user_id)})
 

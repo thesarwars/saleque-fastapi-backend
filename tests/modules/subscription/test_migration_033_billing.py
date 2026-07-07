@@ -116,10 +116,7 @@ async def test_billing_tables_rls_enabled_and_forced(table_name: str) -> None:
     """pg_class.relrowsecurity and relforcerowsecurity must both be TRUE."""
     async with _new_session() as session, session.begin():
         row = await session.execute(
-            text(
-                "SELECT relrowsecurity, relforcerowsecurity "
-                "FROM pg_class WHERE relname = :table"
-            ),
+            text("SELECT relrowsecurity, relforcerowsecurity FROM pg_class WHERE relname = :table"),
             {"table": table_name},
         )
         enabled, forced = row.one()
@@ -239,13 +236,9 @@ async def _cleanup(
             {"o": str(org_id)},
         )
     for org_id in org_ids:
-        await session.execute(
-            text("DELETE FROM organizations WHERE id = :o"), {"o": str(org_id)}
-        )
+        await session.execute(text("DELETE FROM organizations WHERE id = :o"), {"o": str(org_id)})
     for user_id in user_ids:
-        await session.execute(
-            text("DELETE FROM users WHERE id = :u"), {"u": str(user_id)}
-        )
+        await session.execute(text("DELETE FROM users WHERE id = :u"), {"u": str(user_id)})
 
 
 # ---------------------------------------------------------------------------
@@ -272,9 +265,7 @@ async def _ensure_rls_role(session: AsyncSession) -> None:
             """
         )
     )
-    await session.execute(
-        text(f"GRANT SELECT, INSERT ON subscriptions TO {_RLS_TEST_ROLE}")
-    )
+    await session.execute(text(f"GRANT SELECT, INSERT ON subscriptions TO {_RLS_TEST_ROLE}"))
 
 
 # ---------------------------------------------------------------------------
@@ -330,9 +321,7 @@ async def test_subscriptions_force_rls_cross_org_isolation() -> None:
             await session.execute(text(f"SET LOCAL ROLE {_RLS_TEST_ROLE}"))
             sub_a_id = await _insert_subscription(session, org_id=org_a, label="a")
             result = await session.execute(
-                text(
-                    "SELECT COUNT(*) FROM subscriptions WHERE id = :id"
-                ),
+                text("SELECT COUNT(*) FROM subscriptions WHERE id = :id"),
                 {"id": str(sub_a_id)},
             )
             same_org_count = int(result.scalar_one())
@@ -360,9 +349,7 @@ async def test_subscriptions_force_rls_cross_org_isolation() -> None:
             await _set_bypass(session)
             await session.execute(text(f"SET LOCAL ROLE {_RLS_TEST_ROLE}"))
             result = await session.execute(
-                text(
-                    "SELECT COUNT(*) FROM subscriptions WHERE id IN (:a, :b)"
-                ),
+                text("SELECT COUNT(*) FROM subscriptions WHERE id IN (:a, :b)"),
                 {"a": str(sub_a_id), "b": str(sub_b)},
             )
             bypass_count = int(result.scalar_one())
@@ -376,9 +363,7 @@ async def test_subscriptions_force_rls_cross_org_isolation() -> None:
             await _cleanup(session, org_ids=[org_a, org_b], user_ids=[user_a, user_b])
         try:
             async with _new_session() as session, session.begin():
-                await session.execute(
-                    text(f"REVOKE ALL ON subscriptions FROM {_RLS_TEST_ROLE}")
-                )
+                await session.execute(text(f"REVOKE ALL ON subscriptions FROM {_RLS_TEST_ROLE}"))
                 await session.execute(text(f"DROP ROLE IF EXISTS {_RLS_TEST_ROLE}"))
         except Exception:  # noqa: BLE001
             pass
