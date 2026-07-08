@@ -24,6 +24,7 @@ Test inventory
 ---------------
 - test_null_customer_org_is_backfilled_and_persisted
 - test_reconcile_detects_and_corrects_drift
+- test_reconcile_detects_plan_change_drift
 - test_reconcile_no_drift_is_a_noop
 """
 
@@ -34,6 +35,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from app.core.config import get_settings
 
 # ---------------------------------------------------------------------------
 # Helpers — fake session / context-manager factories (mirrors test_trash_purge.py)
@@ -188,7 +190,83 @@ async def test_reconcile_detects_and_corrects_drift() -> None:
 
 
 # ---------------------------------------------------------------------------
-# 3. No drift -> no correction, no alert
+# 3. Plan changed in Stripe, status unchanged -> drift detected + corrected
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_reconcile_detects_plan_change_drift() -> None:
+    """A manual plan change in Stripe (silver -> gold) that leaves the status
+    unchanged ('active' both sides) is still detected as drift and corrected.
+
+    Reads the gold-monthly price id from the same settings singleton the
+    worker's ``SubscriptionService`` uses, so the assertion holds regardless
+    of any ``STRIPE_PRICE_*`` env override.
+    """
+    org_id = uuid.uuid7()
+    enumerate_session = _make_session(execute_rows=[(str(org_id), "Acme Inc", "cus_1")])
+    reconcile_session = _make_session()
+
+    local_sub = SimpleNamespace(
+        stripe_subscription_id="sub_1",
+        status="active",
+        cancel_at_period_end=False,
+        plan_id="silver",
+        cycle="monthly",
+    )
+    gold_monthly_price = get_settings().stripe_price_gold_monthly
+    remote_sub = SimpleNamespace(
+        status="active",
+        cancel_at_period_end=False,
+        items=SimpleNamespace(data=[SimpleNamespace(price=SimpleNamespace(id=gold_monthly_price))]),
+    )
+
+    with (
+        patch(
+            "app.workers.tasks.billing.worker_session_factory",
+            side_effect=_routing_factory(enumerate_session, reconcile_session),
+        ),
+        patch("app.workers.tasks.billing.set_rls_bypass", return_value=object()),
+        patch("app.workers.tasks.billing.reset_rls_context"),
+        patch("app.workers.tasks.billing.apply_session_rls", new_callable=AsyncMock),
+        patch(
+            "app.modules.subscription.repository.SubscriptionRepository.get_by_org",
+            AsyncMock(return_value=local_sub),
+        ),
+        patch("app.integrations.stripe.retrieve_subscription", return_value=remote_sub),
+        patch(
+            "app.modules.subscription.service.SubscriptionService.apply_subscription_event",
+            new_callable=AsyncMock,
+        ) as mock_apply,
+        patch(
+            "app.modules.audit_log.service.AuditLogService.record",
+            new_callable=AsyncMock,
+        ) as mock_audit,
+        patch("app.workers.tasks.billing.logger"),
+    ):
+        from app.workers.tasks.billing import _reconcile_async
+
+        result = await _reconcile_async()
+
+    assert result["reconciled"] == 1
+    assert result["drift_detected"] == 1
+
+    mock_apply.assert_awaited_once()
+    synthetic_event = mock_apply.await_args.args[0]
+    assert synthetic_event.type == "customer.subscription.updated"
+    assert synthetic_event.data.object.id == "sub_1"
+
+    mock_audit.assert_awaited_once()
+    audit_kwargs = mock_audit.await_args.kwargs
+    assert audit_kwargs["action"] == "billing.drift_detected"
+    assert audit_kwargs["metadata"]["plan"] == {
+        "local": {"plan_id": "silver", "cycle": "monthly"},
+        "remote": {"plan_id": "gold", "cycle": "monthly"},
+    }
+
+
+# ---------------------------------------------------------------------------
+# 4. No drift -> no correction, no alert
 # ---------------------------------------------------------------------------
 
 

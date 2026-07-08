@@ -74,9 +74,9 @@ Stripe retries.
    seconds.
 3. If the change did not reflect locally (a missed webhook), **resend the
    event**: Dashboard → **Developers → Events** → find the event → **Resend**.
-   This is the primary recovery for a missed subscription event — a *plan-only*
-   change whose status is unchanged is **not** caught by the nightly drift check
-   (see below), so resending the event is the correct fix.
+   This is the fastest recovery for a missed subscription event; failing that,
+   the nightly reconcile also catches the drift (including a *plan-only* change
+   whose status is unchanged — see below).
 
 ### Force a reconcile
 
@@ -93,13 +93,13 @@ asyncio.run(_reconcile_async())
 ```
 
 Reconcile (1) **backfills** any org whose `stripe_customer_id` is `NULL`, and
-(2) for each org with a local subscription row, compares `status` +
-`cancel_at_period_end` against Stripe and **write-through-corrects** drift by
-replaying the change through the same handler the webhook uses (logging
-`billing.drift_detected` and writing an audit row). **Scope note:** the drift
-check keys on `status` / `cancel_at_period_end`; a plan-only change (e.g.
-silver → gold, both `active`) that missed its webhook is best recovered by
-resending the Stripe event.
+(2) for each org with a local subscription row, compares `status`,
+`cancel_at_period_end`, **and the derived `plan_id` / `cycle`** against Stripe
+and **write-through-corrects** drift by replaying the change through the same
+handler the webhook uses (logging `billing.drift_detected` and writing an audit
+row). A plan-only change (e.g. silver → gold, both `active`) that missed its
+webhook is therefore caught on the next nightly run; the `plan` key in the
+`billing.drift_detected` audit metadata records the local→remote plan delta.
 
 ## Configuration
 

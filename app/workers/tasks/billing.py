@@ -181,6 +181,18 @@ async def _backfill_customer(org: _OrgRow) -> bool:
     return True
 
 
+def _remote_plan_cycle(service: Any, remote: Any) -> tuple[str, str] | None:
+    """Derive ``(plan_id, cycle)`` from a Stripe subscription's first line
+    item's price, or ``None`` when there is no line item or the price is not
+    one of the configured plan prices (the webhook path logs unknown prices;
+    reconcile simply skips plan drift for them rather than thrashing)."""
+    try:
+        price_id = remote.items.data[0].price.id
+    except AttributeError, IndexError, KeyError:
+        return None
+    return service._plan_cycle_for(price_id)
+
+
 async def _reconcile_org(session: AsyncSession, org: _OrgRow) -> bool:
     """Compare org's local subscription mirror against Stripe truth.
 
@@ -210,10 +222,21 @@ async def _reconcile_org(session: AsyncSession, org: _OrgRow) -> bool:
         )
         return False
 
+    service = SubscriptionService(session)
     remote_status = _map_status(remote.status)
     remote_cancel_at_period_end = bool(remote.cancel_at_period_end)
+    # Derive the remote (plan_id, cycle) from the subscription's price so a
+    # manual plan change in Stripe that leaves the status unchanged (e.g.
+    # silver -> gold, both 'active') is still detected as drift.
+    remote_plan_cycle = _remote_plan_cycle(service, remote)
 
-    if remote_status == local.status and remote_cancel_at_period_end == local.cancel_at_period_end:
+    status_drift = remote_status != local.status
+    cancel_drift = remote_cancel_at_period_end != local.cancel_at_period_end
+    plan_drift = remote_plan_cycle is not None and remote_plan_cycle != (
+        local.plan_id,
+        local.cycle,
+    )
+    if not (status_drift or cancel_drift or plan_drift):
         return False
 
     diff: dict[str, Any] = {
@@ -223,10 +246,16 @@ async def _reconcile_org(session: AsyncSession, org: _OrgRow) -> bool:
             "remote": remote_cancel_at_period_end,
         },
     }
+    if plan_drift:
+        diff["plan"] = {
+            "local": {"plan_id": local.plan_id, "cycle": local.cycle},
+            "remote": {"plan_id": remote_plan_cycle[0], "cycle": remote_plan_cycle[1]},
+        }
 
     # Reuse the webhook's own correction path via a synthetic event — a
     # 'deleted' event type forces the org plan downgrade the same way a real
-    # subscription-deletion webhook would.
+    # subscription-deletion webhook would; an 'updated' event re-derives and
+    # writes through the corrected plan_id/cycle/status.
     event_type = (
         "customer.subscription.deleted"
         if remote_status == "canceled"
@@ -236,7 +265,7 @@ async def _reconcile_org(session: AsyncSession, org: _OrgRow) -> bool:
         type=event_type,
         data=SimpleNamespace(object=SimpleNamespace(id=local.stripe_subscription_id)),
     )
-    await SubscriptionService(session).apply_subscription_event(synthetic_event)
+    await service.apply_subscription_event(synthetic_event)
 
     logger.warning("billing.drift_detected org_id=%s diff=%s", org.id, diff)
     await AuditLogService(session).record(
