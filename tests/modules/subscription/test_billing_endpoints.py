@@ -247,7 +247,7 @@ _SUMMARY_OUT = BillingSummaryOut(
     plan=PlanSummaryOut(
         plan_id="gold",
         name="Gold",
-        price_cents=9900,
+        price_cents=4900,
         currency="USD",
         cycle="monthly",
         status="active",
@@ -348,16 +348,16 @@ async def test_billing_summary_org_not_found_404() -> None:
 _PLAN_CATALOG_OUT = PlanCatalogOut(
     plans=[
         PlanCatalogItemOut(
-            plan_id="silver", name="Silver", cycle="monthly", price_cents=2900, currency="USD"
+            plan_id="silver", name="Silver", cycle="monthly", price_cents=1900, currency="USD"
         ),
         PlanCatalogItemOut(
-            plan_id="silver", name="Silver", cycle="yearly", price_cents=29000, currency="USD"
+            plan_id="silver", name="Silver", cycle="yearly", price_cents=19000, currency="USD"
         ),
         PlanCatalogItemOut(
-            plan_id="gold", name="Gold", cycle="monthly", price_cents=9900, currency="USD"
+            plan_id="gold", name="Gold", cycle="monthly", price_cents=4900, currency="USD"
         ),
         PlanCatalogItemOut(
-            plan_id="gold", name="Gold", cycle="yearly", price_cents=99000, currency="USD"
+            plan_id="gold", name="Gold", cycle="yearly", price_cents=49000, currency="USD"
         ),
     ]
 )
@@ -385,10 +385,10 @@ async def test_billing_plans_owner_200() -> None:
     assert len(body["plans"]) == 4
     pairs = {(p["plan_id"], p["cycle"]): p["price_cents"] for p in body["plans"]}
     assert pairs == {
-        ("silver", "monthly"): 2900,
-        ("silver", "yearly"): 29000,
-        ("gold", "monthly"): 9900,
-        ("gold", "yearly"): 99000,
+        ("silver", "monthly"): 1900,
+        ("silver", "yearly"): 19000,
+        ("gold", "monthly"): 4900,
+        ("gold", "yearly"): 49000,
     }
 
 

@@ -133,21 +133,21 @@ class Settings(BaseSettings):
     # Plan price catalog (STORY-058) — integer cents, keyed by (plan_id, cycle)
     # in SubscriptionService._build_plan_catalog. Free is hardcoded at 0 cents
     # (not a config field).
-    # placeholder — set to real Stripe amounts before launch
+    # mirrors the configured Stripe price (unit_amount)
     plan_price_silver_monthly_cents: int = Field(
-        default=2900, alias="PLAN_PRICE_SILVER_MONTHLY_CENTS"
+        default=1900, alias="PLAN_PRICE_SILVER_MONTHLY_CENTS"
     )
-    # placeholder — set to real Stripe amounts before launch
+    # mirrors the configured Stripe price (unit_amount)
     plan_price_silver_yearly_cents: int = Field(
-        default=29000, alias="PLAN_PRICE_SILVER_YEARLY_CENTS"
+        default=19000, alias="PLAN_PRICE_SILVER_YEARLY_CENTS"
     )
-    # placeholder — set to real Stripe amounts before launch
+    # mirrors the configured Stripe price (unit_amount)
     plan_price_gold_monthly_cents: int = Field(
-        default=9900, alias="PLAN_PRICE_GOLD_MONTHLY_CENTS"
+        default=4900, alias="PLAN_PRICE_GOLD_MONTHLY_CENTS"
     )
-    # placeholder — set to real Stripe amounts before launch
+    # mirrors the configured Stripe price (unit_amount)
     plan_price_gold_yearly_cents: int = Field(
-        default=99000, alias="PLAN_PRICE_GOLD_YEARLY_CENTS"
+        default=49000, alias="PLAN_PRICE_GOLD_YEARLY_CENTS"
     )
 
     # Attachment storage
