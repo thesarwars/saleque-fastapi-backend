@@ -49,6 +49,8 @@ from app.modules.subscription.schemas import (
     BillingMethodOut,
     BillingSummaryOut,
     InvoiceOut,
+    PlanCatalogItemOut,
+    PlanCatalogOut,
     PlanSummaryOut,
 )
 
@@ -417,4 +419,31 @@ class SubscriptionService:
             methods=[BillingMethodOut.model_validate(m) for m in methods],
             invoices=[InvoiceOut.model_validate(i) for i in invoices[:10]],
             credits=None,
+        )
+
+    # ------------------------------------------------------------------
+    # Plan catalog (read-only, STORY-058)
+    # ------------------------------------------------------------------
+
+    async def get_plan_catalog(self, org: _OrgLike) -> PlanCatalogOut:
+        """Return the 4 paid (plan_id, cycle) offerings for the Upgrade dialog.
+
+        Sourced from ``self._plan_catalog`` (built once in ``__init__`` via
+        ``_build_plan_catalog``) — the same single source of truth
+        ``get_billing_summary`` uses for ``price_cents``. ``currency`` is
+        derived the same way as ``get_billing_summary``: the org's
+        ``default_currency``, falling back to ``"USD"``.
+        """
+        currency = getattr(org, "default_currency", None) or "USD"
+        return PlanCatalogOut(
+            plans=[
+                PlanCatalogItemOut(
+                    plan_id=plan_id,
+                    name=_plan_display_name(plan_id),
+                    cycle=cycle,
+                    price_cents=price_cents,
+                    currency=currency,
+                )
+                for (plan_id, cycle), price_cents in self._plan_catalog.items()
+            ]
         )

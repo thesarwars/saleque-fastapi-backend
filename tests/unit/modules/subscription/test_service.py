@@ -30,6 +30,9 @@ Test inventory
   exactly; ``credits`` is always ``None``; methods/invoices pass through the
   repos as-is (invoices sliced to the 10 most recent); ``price_cents``
   resolved from the plan catalog for a known ``(plan_id, cycle)``.
+- get_plan_catalog: returns exactly the 4 (plan_id, cycle) offerings sourced
+  from ``_build_plan_catalog``, with ``currency`` derived the same way as
+  ``get_billing_summary`` (org default_currency, falling back to "USD").
 """
 
 from __future__ import annotations
@@ -789,3 +792,46 @@ async def test_get_billing_summary_unknown_plan_cycle_falls_back_to_zero() -> No
 
     assert result.plan.price_cents == 0
     assert result.plan.name == "Platinum"
+
+
+# ===========================================================================
+# get_plan_catalog
+# ===========================================================================
+
+
+@pytest.mark.asyncio
+async def test_get_plan_catalog_returns_four_items_from_catalog() -> None:
+    svc = _service()
+    org = FakeOrg(id=uuid.uuid7(), default_currency="USD")
+
+    result = await svc.get_plan_catalog(org)
+
+    pairs = {(item.plan_id, item.cycle): item.price_cents for item in result.plans}
+    assert pairs == {
+        ("silver", "monthly"): 1900,
+        ("silver", "yearly"): 19000,
+        ("gold", "monthly"): 4900,
+        ("gold", "yearly"): 49000,
+    }
+
+
+@pytest.mark.asyncio
+async def test_get_plan_catalog_names_and_currency() -> None:
+    svc = _service()
+    org = FakeOrg(id=uuid.uuid7(), default_currency="EUR")
+
+    result = await svc.get_plan_catalog(org)
+
+    names = {item.plan_id: item.name for item in result.plans}
+    assert names == {"silver": "Silver", "gold": "Gold"}
+    assert all(item.currency == "EUR" for item in result.plans)
+
+
+@pytest.mark.asyncio
+async def test_get_plan_catalog_currency_defaults_to_usd() -> None:
+    svc = _service()
+    org = FakeOrg(id=uuid.uuid7(), default_currency="")
+
+    result = await svc.get_plan_catalog(org)
+
+    assert all(item.currency == "USD" for item in result.plans)

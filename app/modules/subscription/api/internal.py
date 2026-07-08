@@ -8,6 +8,8 @@ POST /api/internal/billing/portal                   open the Stripe billing
                                                      portal (manage:billing:org)
 GET  /api/internal/billing/summary                  read billing summary
                                                      (read:billing:org)
+GET  /api/internal/billing/plans                    read the plan catalog
+                                                     (read:billing:org)
 
 All endpoints resolve the caller's organization via ``OrganizationService``
 (the only sanctioned cross-module path — see
@@ -37,6 +39,7 @@ from app.modules.subscription.schemas import (
     BillingSummaryOut,
     CheckoutSubscriptionIn,
     CheckoutUrlOut,
+    PlanCatalogOut,
     PortalUrlOut,
 )
 from app.modules.subscription.service import SubscriptionService
@@ -106,3 +109,16 @@ async def billing_summary(
 ) -> BillingSummaryOut:
     org = await _get_org(session, uuid.UUID(claims.org_id))
     return await SubscriptionService(session).get_billing_summary(org)
+
+
+@router.get(
+    "/plans",
+    response_model=PlanCatalogOut,
+    dependencies=[require("read:billing:org")],
+)
+async def billing_plans(
+    claims: Annotated[AccessClaims, Depends(get_access_claims)],
+    session: Annotated[AsyncSession, Depends(get_db)],
+) -> PlanCatalogOut:
+    org = await _get_org(session, uuid.UUID(claims.org_id))
+    return await SubscriptionService(session).get_plan_catalog(org)

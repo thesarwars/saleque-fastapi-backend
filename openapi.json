@@ -10331,6 +10331,104 @@
         }
       }
     },
+    "/api/internal/billing/summary": {
+      "get": {
+        "tags": [
+          "billing"
+        ],
+        "summary": "Billing Summary",
+        "operationId": "billing_summary_api_internal_billing_summary_get",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BillingSummaryOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/internal/billing/plans": {
+      "get": {
+        "tags": [
+          "billing"
+        ],
+        "summary": "Billing Plans",
+        "operationId": "billing_plans_api_internal_billing_plans_get",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlanCatalogOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/webhooks/stripe": {
       "post": {
         "tags": [
@@ -11888,6 +11986,85 @@
         ],
         "title": "AutoStoppedOut"
       },
+      "BillingMethodOut": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "brand": {
+            "type": "string",
+            "title": "Brand"
+          },
+          "last4": {
+            "type": "string",
+            "title": "Last4"
+          },
+          "exp_month": {
+            "type": "integer",
+            "title": "Exp Month"
+          },
+          "exp_year": {
+            "type": "integer",
+            "title": "Exp Year"
+          },
+          "is_primary": {
+            "type": "boolean",
+            "title": "Is Primary"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "brand",
+          "last4",
+          "exp_month",
+          "exp_year",
+          "is_primary"
+        ],
+        "title": "BillingMethodOut",
+        "description": "Public representation of a billing_methods row."
+      },
+      "BillingSummaryOut": {
+        "properties": {
+          "plan": {
+            "$ref": "#/components/schemas/PlanSummaryOut"
+          },
+          "methods": {
+            "items": {
+              "$ref": "#/components/schemas/BillingMethodOut"
+            },
+            "type": "array",
+            "title": "Methods"
+          },
+          "invoices": {
+            "items": {
+              "$ref": "#/components/schemas/InvoiceOut"
+            },
+            "type": "array",
+            "title": "Invoices"
+          },
+          "credits": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CreditSummaryOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "plan",
+          "methods",
+          "invoices"
+        ],
+        "title": "BillingSummaryOut",
+        "description": "Aggregate payload for ``GET /api/internal/billing/summary``."
+      },
       "Body_import_leads_api_internal_leads_import_post": {
         "properties": {
           "file": {
@@ -12212,6 +12389,12 @@
           "prefill"
         ],
         "title": "ConvertToDealOut"
+      },
+      "CreditSummaryOut": {
+        "properties": {},
+        "type": "object",
+        "title": "CreditSummaryOut",
+        "description": "STORY-057 \u2014 not built; always null this story."
       },
       "CsvJobOut": {
         "properties": {
@@ -14030,6 +14213,84 @@
         ],
         "title": "InvitePreviewOut"
       },
+      "InvoiceOut": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "invoice_number": {
+            "type": "string",
+            "title": "Invoice Number"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "amount_cents": {
+            "type": "integer",
+            "title": "Amount Cents"
+          },
+          "currency": {
+            "type": "string",
+            "title": "Currency"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "issued_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Issued At"
+          },
+          "paid_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Paid At"
+          },
+          "pdf_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pdf Url"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "invoice_number",
+          "description",
+          "amount_cents",
+          "currency",
+          "status",
+          "issued_at",
+          "paid_at",
+          "pdf_url"
+        ],
+        "title": "InvoiceOut",
+        "description": "Public representation of an invoices row."
+      },
       "JobEnqueueOut": {
         "properties": {
           "job_id": {
@@ -15499,6 +15760,134 @@
         },
         "type": "object",
         "title": "PipelineUpdateIn"
+      },
+      "PlanCatalogItemOut": {
+        "properties": {
+          "plan_id": {
+            "type": "string",
+            "title": "Plan Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "cycle": {
+            "type": "string",
+            "title": "Cycle"
+          },
+          "price_cents": {
+            "type": "integer",
+            "title": "Price Cents"
+          },
+          "currency": {
+            "type": "string",
+            "title": "Currency",
+            "default": "USD"
+          }
+        },
+        "type": "object",
+        "required": [
+          "plan_id",
+          "name",
+          "cycle",
+          "price_cents"
+        ],
+        "title": "PlanCatalogItemOut",
+        "description": "A single (plan_id, cycle) entry in the Upgrade dialog's plan catalog."
+      },
+      "PlanCatalogOut": {
+        "properties": {
+          "plans": {
+            "items": {
+              "$ref": "#/components/schemas/PlanCatalogItemOut"
+            },
+            "type": "array",
+            "title": "Plans"
+          }
+        },
+        "type": "object",
+        "required": [
+          "plans"
+        ],
+        "title": "PlanCatalogOut",
+        "description": "Aggregate payload for ``GET /api/internal/billing/plans``."
+      },
+      "PlanSummaryOut": {
+        "properties": {
+          "plan_id": {
+            "type": "string",
+            "title": "Plan Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "price_cents": {
+            "type": "integer",
+            "title": "Price Cents"
+          },
+          "currency": {
+            "type": "string",
+            "title": "Currency",
+            "default": "USD"
+          },
+          "cycle": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cycle"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "current_period_end": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Current Period End"
+          },
+          "cancel_at_period_end": {
+            "type": "boolean",
+            "title": "Cancel At Period End"
+          },
+          "trial_end": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trial End"
+          }
+        },
+        "type": "object",
+        "required": [
+          "plan_id",
+          "name",
+          "price_cents",
+          "cycle",
+          "status",
+          "current_period_end",
+          "cancel_at_period_end",
+          "trial_end"
+        ],
+        "title": "PlanSummaryOut",
+        "description": "The org's current plan, as shown on the Billing page's Plan Summary card.\n\n``status`` is normally one of the ``subscriptions.status`` DB enum values\n(``trialing``, ``active``, ``past_due``, ``paused``, ``canceled``,\n``expired``) but for an org with no subscription row it is the\nRESPONSE-ONLY sentinel ``\"free\"`` \u2014 that value is NOT a member of the\n``subscriptions.status`` DB enum."
       },
       "PortalUrlOut": {
         "properties": {

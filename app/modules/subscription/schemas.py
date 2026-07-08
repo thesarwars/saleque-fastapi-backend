@@ -83,3 +83,19 @@ class BillingSummaryOut(BaseModel):
     methods: list[BillingMethodOut]
     invoices: list[InvoiceOut]
     credits: CreditSummaryOut | None = None
+
+
+class PlanCatalogItemOut(BaseModel):
+    """A single (plan_id, cycle) entry in the Upgrade dialog's plan catalog."""
+
+    plan_id: str
+    name: str
+    cycle: str
+    price_cents: int
+    currency: str = "USD"
+
+
+class PlanCatalogOut(BaseModel):
+    """Aggregate payload for ``GET /api/internal/billing/plans``."""
+
+    plans: list[PlanCatalogItemOut]

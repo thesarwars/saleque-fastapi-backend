@@ -24,6 +24,11 @@ Test inventory
 - test_billing_summary_member_403           — member lacks read:billing:org -> 403.
 - test_billing_summary_viewer_403           — viewer lacks read:billing:org -> 403.
 - test_billing_summary_org_not_found_404    — unknown org -> 404.
+- test_billing_plans_owner_200               — owner ('*') gets the 4-item plan catalog.
+- test_billing_plans_admin_200                — admin has read:billing:org -> 200.
+- test_billing_plans_member_403               — member lacks read:billing:org -> 403.
+- test_billing_plans_viewer_403               — viewer lacks read:billing:org -> 403.
+- test_billing_plans_org_not_found_404        — unknown org -> 404.
 """
 
 from __future__ import annotations
@@ -37,7 +42,12 @@ import pytest
 from app.core.dependencies import get_access_claims, get_db
 from app.core.security import AccessClaims
 from app.main import create_app
-from app.modules.subscription.schemas import BillingSummaryOut, PlanSummaryOut
+from app.modules.subscription.schemas import (
+    BillingSummaryOut,
+    PlanCatalogItemOut,
+    PlanCatalogOut,
+    PlanSummaryOut,
+)
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 
@@ -49,6 +59,7 @@ _ORG_SVC = "app.modules.organization.service.OrganizationService"
 _CHECKOUT_URL = "/api/internal/billing/checkout/subscription"
 _PORTAL_URL = "/api/internal/billing/portal"
 _SUMMARY_URL = "/api/internal/billing/summary"
+_PLANS_URL = "/api/internal/billing/plans"
 
 
 @dataclass
@@ -105,6 +116,7 @@ def test_billing_routes_registered() -> None:
     assert (_CHECKOUT_URL, frozenset({"POST"})) in route_set
     assert (_PORTAL_URL, frozenset({"POST"})) in route_set
     assert (_SUMMARY_URL, frozenset({"GET"})) in route_set
+    assert (_PLANS_URL, frozenset({"GET"})) in route_set
 
 
 def test_billing_routes_in_openapi_schema() -> None:
@@ -113,6 +125,7 @@ def test_billing_routes_in_openapi_schema() -> None:
     assert _CHECKOUT_URL in schema["paths"]
     assert _PORTAL_URL in schema["paths"]
     assert _SUMMARY_URL in schema["paths"]
+    assert _PLANS_URL in schema["paths"]
 
 
 # ---------------------------------------------------------------------------
@@ -324,5 +337,111 @@ async def test_billing_summary_org_not_found_404() -> None:
 
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             response = await client.get(_SUMMARY_URL)
+
+    assert response.status_code == 404
+
+
+# ---------------------------------------------------------------------------
+# GET /plans
+# ---------------------------------------------------------------------------
+
+_PLAN_CATALOG_OUT = PlanCatalogOut(
+    plans=[
+        PlanCatalogItemOut(
+            plan_id="silver", name="Silver", cycle="monthly", price_cents=2900, currency="USD"
+        ),
+        PlanCatalogItemOut(
+            plan_id="silver", name="Silver", cycle="yearly", price_cents=29000, currency="USD"
+        ),
+        PlanCatalogItemOut(
+            plan_id="gold", name="Gold", cycle="monthly", price_cents=9900, currency="USD"
+        ),
+        PlanCatalogItemOut(
+            plan_id="gold", name="Gold", cycle="yearly", price_cents=99000, currency="USD"
+        ),
+    ]
+)
+
+
+@pytest.mark.asyncio
+async def test_billing_plans_owner_200() -> None:
+    app = _make_app(["owner"])
+    org = FakeOrg(id=_ORG_ID)
+
+    with (
+        patch(_ORG_SVC) as MockOrgSvc,
+        patch(
+            "app.modules.subscription.service.SubscriptionService.get_plan_catalog",
+            new=AsyncMock(return_value=_PLAN_CATALOG_OUT),
+        ),
+    ):
+        MockOrgSvc.return_value = _org_service_mock(org)
+
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.get(_PLANS_URL)
+
+    assert response.status_code == 200
+    body = response.json()
+    assert len(body["plans"]) == 4
+    pairs = {(p["plan_id"], p["cycle"]): p["price_cents"] for p in body["plans"]}
+    assert pairs == {
+        ("silver", "monthly"): 2900,
+        ("silver", "yearly"): 29000,
+        ("gold", "monthly"): 9900,
+        ("gold", "yearly"): 99000,
+    }
+
+
+@pytest.mark.asyncio
+async def test_billing_plans_admin_200() -> None:
+    """Admin has read:billing:org (not manage) -> still 200."""
+    app = _make_app(["admin"])
+    org = FakeOrg(id=_ORG_ID)
+
+    with (
+        patch(_ORG_SVC) as MockOrgSvc,
+        patch(
+            "app.modules.subscription.service.SubscriptionService.get_plan_catalog",
+            new=AsyncMock(return_value=_PLAN_CATALOG_OUT),
+        ),
+    ):
+        MockOrgSvc.return_value = _org_service_mock(org)
+
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.get(_PLANS_URL)
+
+    assert response.status_code == 200
+    assert len(response.json()["plans"]) == 4
+
+
+@pytest.mark.asyncio
+async def test_billing_plans_member_403() -> None:
+    app = _make_app(["member"])
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.get(_PLANS_URL)
+
+    assert response.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_billing_plans_viewer_403() -> None:
+    app = _make_app(["viewer"])
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.get(_PLANS_URL)
+
+    assert response.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_billing_plans_org_not_found_404() -> None:
+    app = _make_app(["owner"])
+
+    with patch(_ORG_SVC) as MockOrgSvc:
+        MockOrgSvc.return_value = _org_service_mock(None)
+
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.get(_PLANS_URL)
 
     assert response.status_code == 404
