@@ -2,7 +2,10 @@
 
 Owns Stripe customer / subscription / invoice / payment-method lifecycle for
 the THREE tables this module owns (``subscriptions``, ``billing_methods``,
-``invoices``).
+``invoices``). Credit balance/ledger (``credit_balances``, ``credit_ledger``)
+are owned by the sibling ``CreditService`` (STORY-057, same module) — see
+``_credit_service()`` below, used only by ``get_billing_summary`` to
+populate its ``credits`` slice.
 
 Modular-monolith boundary
 --------------------------
@@ -40,6 +43,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings, get_settings
 from app.integrations import stripe as stripe_billing
+from app.modules.subscription.credit_service import CreditService
 from app.modules.subscription.repository import (
     BillingMethodRepository,
     InvoiceRepository,
@@ -377,12 +381,19 @@ class SubscriptionService:
     # Billing summary (read-only, STORY-058)
     # ------------------------------------------------------------------
 
-    async def get_billing_summary(self, org: _OrgLike) -> BillingSummaryOut:
-        """Aggregate the org's plan, billing methods, and recent invoices.
+    def _credit_service(self) -> CreditService:
+        """Same-module import (not lazy — no cross-module boundary here)."""
+        return CreditService(self._session, self._settings)
 
-        Read-only: no Stripe call is made and no write happens here — the
-        caller must not ``session.commit()`` after this. Credits are
-        STUBBED to ``None`` (STORY-057 is not built yet).
+    async def get_billing_summary(self, org: _OrgLike) -> BillingSummaryOut:
+        """Aggregate the org's plan, billing methods, recent invoices, and credits.
+
+        Read-only for the plan/methods/invoices slices — no Stripe call is
+        made there. The credits slice calls ``CreditService.get_credit_summary``,
+        which LAZILY CREATES the org's ``credit_balances`` row on first read
+        (STORY-057) — so unlike the other slices, this one write can happen
+        under the hood; the caller must still ``session.commit()`` (or the
+        create is rolled back) since this method itself never commits.
         """
         currency = getattr(org, "default_currency", None) or "USD"
         sub = await self._subscriptions.get_by_org(org.id)
@@ -413,12 +424,13 @@ class SubscriptionService:
 
         methods = await self._billing_methods.list_for_org(org.id)
         invoices = await self._invoices.get_by_org(org.id)
+        credits = await self._credit_service().get_credit_summary(org)
 
         return BillingSummaryOut(
             plan=plan,
             methods=[BillingMethodOut.model_validate(m) for m in methods],
             invoices=[InvoiceOut.model_validate(i) for i in invoices[:10]],
-            credits=None,
+            credits=credits,
         )
 
     # ------------------------------------------------------------------

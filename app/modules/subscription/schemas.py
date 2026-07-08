@@ -1,4 +1,4 @@
-"""Pydantic schemas for the subscription module — EPIC-15 (STORY-056, STORY-058)."""
+"""Pydantic schemas for the subscription module — EPIC-15 (STORY-056, STORY-057, STORY-058)."""
 
 from __future__ import annotations
 
@@ -6,7 +6,12 @@ import uuid
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, field_validator, model_validator
+
+#: The only valid credit-pack sizes (pack size == credit count). Shared by
+#: ``CreditCheckoutIn``/``AutoRechargeIn`` validation and by
+#: ``credit_service.py``'s pack catalog / price lookups.
+CREDIT_PACK_SIZES: tuple[int, ...] = (100, 500, 1000)
 
 
 class CheckoutSubscriptionIn(BaseModel):
@@ -73,7 +78,63 @@ class InvoiceOut(BaseModel):
 
 
 class CreditSummaryOut(BaseModel):
-    """STORY-057 — not built; always null this story."""
+    """The org's AI-credit balance, as shown on the Billing page (STORY-057).
+
+    ``monthly_free_total - monthly_free_used + additional_credits_total -
+    additional_credits_used`` is the remaining balance the topbar credit
+    chip reads (per ``credit_balances.md``); this schema exposes the raw
+    components rather than a pre-computed remainder so the frontend can
+    render both buckets separately.
+    """
+
+    monthly_free_total: int
+    monthly_free_used: int
+    additional_credits_total: int
+    additional_credits_used: int
+    auto_recharge_enabled: bool
+    auto_recharge_pack_size: int | None
+    cycle_reset_at: datetime
+
+
+class CreditPackOut(BaseModel):
+    """A single purchasable credit-pack offering in the catalog (STORY-057)."""
+
+    pack: int
+    credits: int
+    price_cents: int
+    currency: str
+
+
+class CreditPackCatalogOut(BaseModel):
+    """Aggregate payload for ``GET /api/internal/billing/credit-packs``."""
+
+    packs: list[CreditPackOut]
+
+
+class AutoRechargeIn(BaseModel):
+    """Body for ``PATCH /api/internal/billing/credits/auto-recharge``."""
+
+    enabled: bool
+    pack_size: int | None = None
+
+    @model_validator(mode="after")
+    def _validate_pack_size_when_enabled(self) -> AutoRechargeIn:
+        if self.enabled and self.pack_size not in CREDIT_PACK_SIZES:
+            raise ValueError(f"pack_size must be one of {CREDIT_PACK_SIZES} when enabled")
+        return self
+
+
+class CreditCheckoutIn(BaseModel):
+    """Body for ``POST /api/internal/billing/checkout/credits``."""
+
+    pack: int
+
+    @field_validator("pack")
+    @classmethod
+    def _validate_pack(cls, value: int) -> int:
+        if value not in CREDIT_PACK_SIZES:
+            raise ValueError(f"pack must be one of {CREDIT_PACK_SIZES}")
+        return value
 
 
 class BillingSummaryOut(BaseModel):

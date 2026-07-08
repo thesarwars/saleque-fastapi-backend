@@ -57,6 +57,35 @@ def create_subscription_checkout_session(
     return session.url
 
 
+def create_credit_pack_checkout_session(
+    customer_id: str,
+    price_id: str,
+    success_url: str,
+    cancel_url: str,
+    metadata: dict[str, str],
+) -> str:
+    """Create a Stripe Checkout session for a one-off credit-pack purchase; return its URL.
+
+    ``mode="payment"`` (NOT ``"subscription"``) — a credit pack is a single
+    charge, never a recurring subscription item. ``metadata`` is echoed back
+    on the ``checkout.session.completed`` webhook event so the handler can
+    resolve the organization + pack without a second Stripe round-trip (see
+    ``app.modules.subscription.api.webhooks``).
+    """
+    _configure()
+    session = stripe.checkout.Session.create(
+        customer=customer_id,
+        mode="payment",
+        line_items=[{"price": price_id, "quantity": 1}],
+        success_url=success_url,
+        cancel_url=cancel_url,
+        metadata=metadata,
+    )
+    if not session.url:
+        raise ValueError("Stripe checkout session was created without a url")
+    return session.url
+
+
 def create_billing_portal_session(customer_id: str, return_url: str) -> str:
     """Create a Stripe Billing Portal session; return its URL."""
     _configure()

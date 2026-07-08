@@ -1,4 +1,4 @@
-"""Unit tests for SubscriptionService — EPIC-15 (STORY-056, STORY-058), T4.
+"""Unit tests for SubscriptionService — EPIC-15 (STORY-056, STORY-057, STORY-058), T4.
 
 All DB/Stripe calls are mocked — no real DB, no real Stripe network calls.
 Repositories are monkeypatched directly on the service instance (mirrors
@@ -9,7 +9,11 @@ docstring), never on a locally-imported name, so the same patch works
 regardless of how the service references the function internally.
 ``OrganizationService`` (the only path this module uses to touch
 organizations) is patched at its defining module, matching how the lazy
-import resolves it at call time.
+import resolves it at call time. ``CreditService`` (STORY-057) is stubbed
+via ``svc._credit_service = lambda: <fake>`` — the same instance-attribute
+override pattern already used for ``svc._subscriptions`` etc. — so these
+SubscriptionService-focused tests never touch the real credit_balances
+repository.
 
 Test inventory
 ---------------
@@ -27,9 +31,10 @@ Test inventory
 - apply_payment_method_event: upserts the billing_methods row.
 - get_billing_summary: subscription status states map straight through to
   ``plan.status``; free/no-subscription default slice matches ruling 2
-  exactly; ``credits`` is always ``None``; methods/invoices pass through the
-  repos as-is (invoices sliced to the 10 most recent); ``price_cents``
-  resolved from the plan catalog for a known ``(plan_id, cycle)``.
+  exactly; ``credits`` is populated from ``CreditService.get_credit_summary``
+  (STORY-057); methods/invoices pass through the repos as-is (invoices
+  sliced to the 10 most recent); ``price_cents`` resolved from the plan
+  catalog for a known ``(plan_id, cycle)``.
 - get_plan_catalog: returns exactly the 4 (plan_id, cycle) offerings sourced
   from ``_build_plan_catalog``, with ``currency`` derived the same way as
   ``get_billing_summary`` (org default_currency, falling back to "USD").
@@ -45,6 +50,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 from app.core.config import Settings
+from app.modules.subscription.schemas import CreditSummaryOut
 from app.modules.subscription.service import (
     ALLOWED_STATUSES,
     SubscriptionService,
@@ -52,6 +58,16 @@ from app.modules.subscription.service import (
 )
 
 _ORG_SVC = "app.modules.organization.service.OrganizationService"
+
+_FAKE_CREDIT_SUMMARY = CreditSummaryOut(
+    monthly_free_total=600,
+    monthly_free_used=120,
+    additional_credits_total=100,
+    additional_credits_used=0,
+    auto_recharge_enabled=False,
+    auto_recharge_pack_size=None,
+    cycle_reset_at=datetime.datetime(2026, 8, 1, tzinfo=datetime.UTC),
+)
 
 
 @dataclass
@@ -82,6 +98,9 @@ def _service() -> SubscriptionService:
     svc._subscriptions = AsyncMock()
     svc._invoices = AsyncMock()
     svc._billing_methods = AsyncMock()
+    credit_service_mock = AsyncMock()
+    credit_service_mock.get_credit_summary = AsyncMock(return_value=_FAKE_CREDIT_SUMMARY)
+    svc._credit_service = lambda: credit_service_mock
     return svc
 
 
@@ -696,7 +715,7 @@ async def test_get_billing_summary_free_slice_when_no_subscription() -> None:
     assert result.plan.current_period_end is None
     assert result.plan.cancel_at_period_end is False
     assert result.plan.trial_end is None
-    assert result.credits is None
+    assert result.credits == _FAKE_CREDIT_SUMMARY
 
 
 @pytest.mark.asyncio
@@ -713,7 +732,7 @@ async def test_get_billing_summary_free_slice_defaults_currency_to_usd() -> None
 
 
 @pytest.mark.asyncio
-async def test_get_billing_summary_credits_always_none() -> None:
+async def test_get_billing_summary_credits_populated_from_credit_service() -> None:
     svc = _service()
     org = FakeOrg(id=uuid.uuid7())
     svc._subscriptions.get_by_org = AsyncMock(return_value=_fake_subscription_row())
@@ -722,7 +741,8 @@ async def test_get_billing_summary_credits_always_none() -> None:
 
     result = await svc.get_billing_summary(org)
 
-    assert result.credits is None
+    assert result.credits == _FAKE_CREDIT_SUMMARY
+    svc._credit_service().get_credit_summary.assert_awaited_with(org)
 
 
 @pytest.mark.asyncio
