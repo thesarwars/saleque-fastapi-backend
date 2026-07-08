@@ -118,6 +118,30 @@ services:
       - attachment_data:/app/attachment_data
     command: ["celery", "-A", "app.workers.celery_app:celery_app", "worker", "--loglevel=info"]
 
+  beat:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    env_file:
+      - .env
+    environment:
+      <<: [*postgres-env, *s3-env]
+      DATABASE_URL: ""
+      APP_ENV: local
+      REDIS_URL: redis://redis:6379/0
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      localstack:
+        condition: service_healthy
+    volumes:
+      - ./app:/app/app
+      - ./alembic:/app/alembic
+      - attachment_data:/app/attachment_data
+    command: ["celery", "-A", "app.workers.celery_app:celery_app", "beat", "--loglevel=info"]
+
   localstack:
     # Pinned to the 3.x community line — S3 emulation works without a license.
     # (The `latest` tag now resolves to a license-gated build that exits 55.)
