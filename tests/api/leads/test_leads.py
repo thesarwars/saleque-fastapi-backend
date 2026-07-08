@@ -53,14 +53,13 @@ def _make_lead_out(**overrides) -> LeadOut:
 
     now = datetime.datetime.now(datetime.timezone.utc)
     full_name = overrides.get("full_name", "Alice Smith")
-    first_name, middle_name, last_name = split_full_name(full_name)
+    first_name, last_name = split_full_name(full_name)
     return LeadOut(
         id=overrides.get("id", _LEAD_ID),
         organization_id=_ORG_ID,
         workspace_id=_WS_ID,
         owner_user_id=_USER_ID,
         first_name=overrides.get("first_name", first_name),
-        middle_name=overrides.get("middle_name", middle_name),
         last_name=overrides.get("last_name", last_name),
         full_name=full_name,
         status=overrides.get("status", "Natural"),

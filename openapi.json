@@ -14119,18 +14119,6 @@
             "minLength": 1,
             "title": "First Name"
           },
-          "middle_name": {
-            "anyOf": [
-              {
-                "type": "string",
-                "maxLength": 512
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Middle Name"
-          },
           "last_name": {
             "type": "string",
             "maxLength": 512,
@@ -14401,17 +14389,6 @@
             "type": "string",
             "title": "First Name"
           },
-          "middle_name": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Middle Name"
-          },
           "last_name": {
             "type": "string",
             "title": "Last Name"
@@ -14609,18 +14586,6 @@
               }
             ],
             "title": "First Name"
-          },
-          "middle_name": {
-            "anyOf": [
-              {
-                "type": "string",
-                "maxLength": 512
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Middle Name"
           },
           "last_name": {
             "anyOf": [
@@ -16668,18 +16633,6 @@
             "minLength": 1,
             "title": "First Name"
           },
-          "middle_name": {
-            "anyOf": [
-              {
-                "type": "string",
-                "maxLength": 255
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Middle Name"
-          },
           "last_name": {
             "type": "string",
             "maxLength": 255,
@@ -17791,17 +17744,6 @@
           "first_name": {
             "type": "string",
             "title": "First Name"
-          },
-          "middle_name": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Middle Name"
           },
           "last_name": {
             "type": "string",

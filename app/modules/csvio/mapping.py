@@ -24,7 +24,6 @@ BUILTIN_FIELDS: dict[str, dict[str, list[str]]] = {
     "lead": {
         "full_name": ["full_name", "name", "fullname", "full name", "lead name", "contact name", "contact"],
         "first_name": ["first_name", "first name", "given name", "first"],
-        "middle_name": ["middle_name", "middle name", "middle"],
         "last_name": ["last_name", "last name", "surname", "family name", "last"],
         "company_name": ["company_name", "company", "organization", "org", "account", "account name"],
         "title": ["title", "position", "job title", "role"],

@@ -208,8 +208,7 @@ async def test_oauth_callback_new_user_splits_profile_name(
     assert len(created_users) == 1
     user = created_users[0]
     assert user.first_name == "Mary"
-    assert user.middle_name == "Jane"
-    assert user.last_name == "Watson"
+    assert user.last_name == "Jane Watson"
     assert user.full_name == "Mary Jane Watson"
 
 

@@ -172,12 +172,12 @@ async def seed_workspace(session, ws: Workspace, org_id, owner_id) -> str:
         spec = dict(spec)
         tag_names = spec.pop("tags")
         account_idx = spec.pop("account")
-        first_name, middle_name, last_name = split_full_name(spec.get("full_name"))
+        first_name, last_name = split_full_name(spec.get("full_name"))
         lead = Lead(
             organization_id=org_id, workspace_id=ws.id, owner_user_id=owner_id,
             account_id=accounts[account_idx].id if account_idx is not None else None,
             last_activity_at=days_ago(1 + len(leads)),
-            first_name=first_name, middle_name=middle_name, last_name=last_name,
+            first_name=first_name, last_name=last_name,
             **spec,
         )
         session.add(lead)

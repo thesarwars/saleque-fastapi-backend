@@ -152,7 +152,7 @@ async def signup(
             str(result.user_id),
             result.verification_token,
             result.user_email,
-            compose_full_name(body.first_name, body.middle_name, body.last_name),
+            compose_full_name(body.first_name, body.last_name),
         )
         email_sent = True
     except Exception:

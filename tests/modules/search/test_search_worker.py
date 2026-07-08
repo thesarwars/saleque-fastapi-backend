@@ -161,14 +161,14 @@ async def _insert_lead(
     """Insert a minimal lead row; return its id."""
     lead_id = uuid.uuid7()
     deleted_clause = "now()" if soft_deleted else "NULL"
-    first_name, middle_name, last_name = split_full_name(full_name)
+    first_name, last_name = split_full_name(full_name)
     await session.execute(
         text(
             f"""
             INSERT INTO leads (id, organization_id, workspace_id, owner_user_id,
-                               first_name, middle_name, last_name, full_name, company_name,
+                               first_name, last_name, full_name, company_name,
                                deleted_at, updated_at, created_at)
-            VALUES (:id, :org, :ws, :owner, :first_name, :middle_name, :last_name, :name, :company,
+            VALUES (:id, :org, :ws, :owner, :first_name, :last_name, :name, :company,
                     {deleted_clause}, now(), now())
             """  # noqa: S608
         ),
@@ -178,7 +178,6 @@ async def _insert_lead(
             "ws": str(ws_id),
             "owner": str(user_id),
             "first_name": first_name,
-            "middle_name": middle_name,
             "last_name": last_name,
             "name": full_name,
             "company": company_name,

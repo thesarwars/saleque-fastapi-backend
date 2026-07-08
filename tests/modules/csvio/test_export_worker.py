@@ -123,13 +123,13 @@ async def _insert_lead(
     email: str | None = None,
 ) -> uuid.UUID:
     lead_id = uuid.uuid7()
-    first_name, middle_name, last_name = split_full_name(full_name)
+    first_name, last_name = split_full_name(full_name)
     await session.execute(
         text(
             "INSERT INTO leads (id, organization_id, workspace_id, owner_user_id, "
-            "first_name, middle_name, last_name, full_name, email, "
+            "first_name, last_name, full_name, email, "
             "deleted_at, updated_at, created_at) "
-            "VALUES (:id, :org, :ws, :owner, :first_name, :middle_name, :last_name, :name, "
+            "VALUES (:id, :org, :ws, :owner, :first_name, :last_name, :name, "
             ":email, NULL, now(), now())"
         ),
         {
@@ -138,7 +138,6 @@ async def _insert_lead(
             "ws": str(ws_id),
             "owner": str(user_id),
             "first_name": first_name,
-            "middle_name": middle_name,
             "last_name": last_name,
             "name": full_name,
             "email": email,
