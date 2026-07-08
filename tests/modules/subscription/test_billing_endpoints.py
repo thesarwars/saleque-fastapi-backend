@@ -1,4 +1,4 @@
-"""Endpoint tests for the billing API — EPIC-15 (STORY-056), T6.
+"""Endpoint tests for the billing API — EPIC-15 (STORY-056/058), T6.
 
 Approach mirrors ``tests/api/integrations/test_integration_api.py``:
 ``dependency_overrides`` replace auth/DB, ``OrganizationService`` is patched
@@ -9,8 +9,8 @@ at its defining module (matching the lazy-import boundary — see
 
 Test inventory
 ---------------
-- test_billing_routes_registered            — both routes present in app.routes.
-- test_billing_routes_in_openapi_schema     — both paths present in the OpenAPI schema.
+- test_billing_routes_registered            — all three routes present in app.routes.
+- test_billing_routes_in_openapi_schema     — all three paths present in the OpenAPI schema.
 - test_checkout_subscription_owner_200      — owner (role grants '*') gets a checkout URL.
 - test_checkout_subscription_member_403     — member lacks manage:billing:org -> 403.
 - test_checkout_subscription_viewer_403     — viewer lacks manage:billing:org -> 403.
@@ -18,6 +18,12 @@ Test inventory
 - test_portal_owner_200                     — owner gets a billing portal URL.
 - test_portal_member_403                    — member lacks manage:billing:org -> 403.
 - test_portal_viewer_403                    — viewer lacks manage:billing:org -> 403.
+- test_billing_summary_owner_200            — owner ('*') gets the summary.
+- test_billing_summary_admin_200            — admin has read:billing:org (not
+  manage) -> 200; proves the two routes use distinct permissions.
+- test_billing_summary_member_403           — member lacks read:billing:org -> 403.
+- test_billing_summary_viewer_403           — viewer lacks read:billing:org -> 403.
+- test_billing_summary_org_not_found_404    — unknown org -> 404.
 """
 
 from __future__ import annotations
@@ -31,6 +37,7 @@ import pytest
 from app.core.dependencies import get_access_claims, get_db
 from app.core.security import AccessClaims
 from app.main import create_app
+from app.modules.subscription.schemas import BillingSummaryOut, PlanSummaryOut
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 
@@ -41,6 +48,7 @@ _USER_ID = uuid.uuid7()
 _ORG_SVC = "app.modules.organization.service.OrganizationService"
 _CHECKOUT_URL = "/api/internal/billing/checkout/subscription"
 _PORTAL_URL = "/api/internal/billing/portal"
+_SUMMARY_URL = "/api/internal/billing/summary"
 
 
 @dataclass
@@ -50,6 +58,7 @@ class FakeOrg:
     id: uuid.UUID
     name: str = "Acme Inc"
     stripe_customer_id: str | None = "cus_existing"
+    default_currency: str = "USD"
 
 
 def _make_claims(roles: list[str]) -> AccessClaims:
@@ -95,6 +104,7 @@ def test_billing_routes_registered() -> None:
     }
     assert (_CHECKOUT_URL, frozenset({"POST"})) in route_set
     assert (_PORTAL_URL, frozenset({"POST"})) in route_set
+    assert (_SUMMARY_URL, frozenset({"GET"})) in route_set
 
 
 def test_billing_routes_in_openapi_schema() -> None:
@@ -102,6 +112,7 @@ def test_billing_routes_in_openapi_schema() -> None:
     schema = app.openapi()
     assert _CHECKOUT_URL in schema["paths"]
     assert _PORTAL_URL in schema["paths"]
+    assert _SUMMARY_URL in schema["paths"]
 
 
 # ---------------------------------------------------------------------------
@@ -213,3 +224,105 @@ async def test_portal_viewer_403() -> None:
         response = await client.post(_PORTAL_URL)
 
     assert response.status_code == 403
+
+
+# ---------------------------------------------------------------------------
+# GET /summary
+# ---------------------------------------------------------------------------
+
+_SUMMARY_OUT = BillingSummaryOut(
+    plan=PlanSummaryOut(
+        plan_id="gold",
+        name="Gold",
+        price_cents=9900,
+        currency="USD",
+        cycle="monthly",
+        status="active",
+        current_period_end=None,
+        cancel_at_period_end=False,
+        trial_end=None,
+    ),
+    methods=[],
+    invoices=[],
+    credits=None,
+)
+
+
+@pytest.mark.asyncio
+async def test_billing_summary_owner_200() -> None:
+    app = _make_app(["owner"])
+    org = FakeOrg(id=_ORG_ID)
+
+    with (
+        patch(_ORG_SVC) as MockOrgSvc,
+        patch(
+            "app.modules.subscription.service.SubscriptionService.get_billing_summary",
+            new=AsyncMock(return_value=_SUMMARY_OUT),
+        ),
+    ):
+        MockOrgSvc.return_value = _org_service_mock(org)
+
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.get(_SUMMARY_URL)
+
+    assert response.status_code == 200
+    body = response.json()
+    assert set(body.keys()) == {"plan", "methods", "invoices", "credits"}
+    assert body["credits"] is None
+
+
+@pytest.mark.asyncio
+async def test_billing_summary_admin_200() -> None:
+    """Admin has read:billing:org but NOT manage:billing:org -> still 200."""
+    app = _make_app(["admin"])
+    org = FakeOrg(id=_ORG_ID)
+
+    with (
+        patch(_ORG_SVC) as MockOrgSvc,
+        patch(
+            "app.modules.subscription.service.SubscriptionService.get_billing_summary",
+            new=AsyncMock(return_value=_SUMMARY_OUT),
+        ),
+    ):
+        MockOrgSvc.return_value = _org_service_mock(org)
+
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.get(_SUMMARY_URL)
+
+    assert response.status_code == 200
+    body = response.json()
+    assert set(body.keys()) == {"plan", "methods", "invoices", "credits"}
+    assert body["credits"] is None
+
+
+@pytest.mark.asyncio
+async def test_billing_summary_member_403() -> None:
+    app = _make_app(["member"])
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.get(_SUMMARY_URL)
+
+    assert response.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_billing_summary_viewer_403() -> None:
+    app = _make_app(["viewer"])
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.get(_SUMMARY_URL)
+
+    assert response.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_billing_summary_org_not_found_404() -> None:
+    app = _make_app(["owner"])
+
+    with patch(_ORG_SVC) as MockOrgSvc:
+        MockOrgSvc.return_value = _org_service_mock(None)
+
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.get(_SUMMARY_URL)
+
+    assert response.status_code == 404

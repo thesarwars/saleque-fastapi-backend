@@ -45,6 +45,12 @@ from app.modules.subscription.repository import (
     InvoiceRepository,
     SubscriptionRepository,
 )
+from app.modules.subscription.schemas import (
+    BillingMethodOut,
+    BillingSummaryOut,
+    InvoiceOut,
+    PlanSummaryOut,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -61,6 +67,7 @@ class _OrgLike(Protocol):
     id: uuid.UUID
     name: str
     stripe_customer_id: str | None
+    default_currency: str
 
 
 # Stripe subscription.status -> local app-level status. 'resumed' is NOT a
@@ -111,6 +118,14 @@ def _epoch_to_dt_or_none(ts: int | None) -> datetime.datetime | None:
     return _epoch_to_dt(ts) if ts is not None else None
 
 
+#: plan_id -> display name for the Billing page's Plan Summary card.
+_PLAN_DISPLAY_NAMES: dict[str, str] = {"silver": "Silver", "gold": "Gold"}
+
+
+def _plan_display_name(plan_id: str) -> str:
+    return _PLAN_DISPLAY_NAMES.get(plan_id, plan_id.title())
+
+
 class SubscriptionService:
     def __init__(self, session: AsyncSession, settings: Settings | None = None) -> None:
         self._session = session
@@ -119,6 +134,7 @@ class SubscriptionService:
         self._invoices = InvoiceRepository(session)
         self._billing_methods = BillingMethodRepository(session)
         self._price_to_plan, self._plan_to_price = self._build_price_maps(self._settings)
+        self._plan_catalog = self._build_plan_catalog(self._settings)
 
     @staticmethod
     def _build_price_maps(
@@ -132,6 +148,20 @@ class SubscriptionService:
         }
         plan_to_price = {plan_cycle: price for price, plan_cycle in price_to_plan.items()}
         return price_to_plan, plan_to_price
+
+    @staticmethod
+    def _build_plan_catalog(settings: Settings) -> dict[tuple[str, str], int]:
+        """Config-driven, integer-cents plan price catalog keyed by (plan_id, cycle).
+
+        Free is hardcoded at 0 cents elsewhere (not a config field — see the
+        free/no-subscription slice in ``get_billing_summary``).
+        """
+        return {
+            ("silver", "monthly"): settings.plan_price_silver_monthly_cents,
+            ("silver", "yearly"): settings.plan_price_silver_yearly_cents,
+            ("gold", "monthly"): settings.plan_price_gold_monthly_cents,
+            ("gold", "yearly"): settings.plan_price_gold_yearly_cents,
+        }
 
     def _org_service(self) -> Any:
         """Lazy import — the ONLY path this module uses to touch organizations."""
@@ -339,4 +369,52 @@ class SubscriptionService:
             exp_month=int(getattr(card, "exp_month", 0)) if card is not None else 0,
             exp_year=int(getattr(card, "exp_year", 0)) if card is not None else 0,
             is_primary=False,
+        )
+
+    # ------------------------------------------------------------------
+    # Billing summary (read-only, STORY-058)
+    # ------------------------------------------------------------------
+
+    async def get_billing_summary(self, org: _OrgLike) -> BillingSummaryOut:
+        """Aggregate the org's plan, billing methods, and recent invoices.
+
+        Read-only: no Stripe call is made and no write happens here — the
+        caller must not ``session.commit()`` after this. Credits are
+        STUBBED to ``None`` (STORY-057 is not built yet).
+        """
+        currency = getattr(org, "default_currency", None) or "USD"
+        sub = await self._subscriptions.get_by_org(org.id)
+        if sub is None:
+            plan = PlanSummaryOut(
+                plan_id="free",
+                name="Free",
+                price_cents=0,
+                currency=currency,
+                cycle=None,
+                status="free",
+                current_period_end=None,
+                cancel_at_period_end=False,
+                trial_end=None,
+            )
+        else:
+            plan = PlanSummaryOut(
+                plan_id=sub.plan_id,
+                name=_plan_display_name(sub.plan_id),
+                price_cents=self._plan_catalog.get((sub.plan_id, sub.cycle), 0),
+                currency=currency,
+                cycle=sub.cycle,
+                status=sub.status,
+                current_period_end=sub.current_period_end,
+                cancel_at_period_end=sub.cancel_at_period_end,
+                trial_end=sub.trial_end,
+            )
+
+        methods = await self._billing_methods.list_for_org(org.id)
+        invoices = await self._invoices.get_by_org(org.id)
+
+        return BillingSummaryOut(
+            plan=plan,
+            methods=[BillingMethodOut.model_validate(m) for m in methods],
+            invoices=[InvoiceOut.model_validate(i) for i in invoices[:10]],
+            credits=None,
         )

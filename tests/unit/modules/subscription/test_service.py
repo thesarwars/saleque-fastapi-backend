@@ -1,4 +1,4 @@
-"""Unit tests for SubscriptionService — EPIC-15 (STORY-056), T4.
+"""Unit tests for SubscriptionService — EPIC-15 (STORY-056, STORY-058), T4.
 
 All DB/Stripe calls are mocked — no real DB, no real Stripe network calls.
 Repositories are monkeypatched directly on the service instance (mirrors
@@ -25,6 +25,11 @@ Test inventory
 - apply_invoice_event: paid, payment_failed (+ subscription -> past_due);
   unknown customer short-circuits.
 - apply_payment_method_event: upserts the billing_methods row.
+- get_billing_summary: subscription status states map straight through to
+  ``plan.status``; free/no-subscription default slice matches ruling 2
+  exactly; ``credits`` is always ``None``; methods/invoices pass through the
+  repos as-is (invoices sliced to the 10 most recent); ``price_cents``
+  resolved from the plan catalog for a known ``(plan_id, cycle)``.
 """
 
 from __future__ import annotations
@@ -53,6 +58,7 @@ class FakeOrg:
     id: uuid.UUID
     name: str = "Acme Inc"
     stripe_customer_id: str | None = None
+    default_currency: str = "USD"
 
 
 def _settings() -> Settings:
@@ -61,6 +67,10 @@ def _settings() -> Settings:
         STRIPE_PRICE_SILVER_YEARLY="price_silver_y",
         STRIPE_PRICE_GOLD_MONTHLY="price_gold_m",
         STRIPE_PRICE_GOLD_YEARLY="price_gold_y",
+        PLAN_PRICE_SILVER_MONTHLY_CENTS=1900,
+        PLAN_PRICE_SILVER_YEARLY_CENTS=19000,
+        PLAN_PRICE_GOLD_MONTHLY_CENTS=4900,
+        PLAN_PRICE_GOLD_YEARLY_CENTS=49000,
     )
 
 
@@ -595,3 +605,187 @@ async def test_apply_payment_method_event_unknown_customer_skips_write() -> None
         await svc.apply_payment_method_event(event)
 
     svc._billing_methods.upsert.assert_not_awaited()
+
+
+# ===========================================================================
+# get_billing_summary
+# ===========================================================================
+
+
+def _fake_subscription_row(
+    *,
+    plan_id: str = "gold",
+    cycle: str = "monthly",
+    status: str = "active",
+    current_period_end: datetime.datetime | None = None,
+    cancel_at_period_end: bool = False,
+    trial_end: datetime.datetime | None = None,
+) -> SimpleNamespace:
+    return SimpleNamespace(
+        plan_id=plan_id,
+        cycle=cycle,
+        status=status,
+        current_period_end=current_period_end
+        or datetime.datetime(2026, 8, 1, tzinfo=datetime.UTC),
+        cancel_at_period_end=cancel_at_period_end,
+        trial_end=trial_end,
+    )
+
+
+def _fake_invoice_row(*, invoice_id: str, issued_at: datetime.datetime) -> SimpleNamespace:
+    return SimpleNamespace(
+        id=uuid.uuid7(),
+        invoice_number=invoice_id,
+        description=None,
+        amount_cents=1000,
+        currency="USD",
+        status="paid",
+        issued_at=issued_at,
+        paid_at=issued_at,
+        pdf_url=None,
+    )
+
+
+def _fake_billing_method_row(*, is_primary: bool = True) -> SimpleNamespace:
+    return SimpleNamespace(
+        id=uuid.uuid7(),
+        brand="visa",
+        last4="4242",
+        exp_month=1,
+        exp_year=2030,
+        is_primary=is_primary,
+    )
+
+
+@pytest.mark.parametrize(
+    "status", ["trialing", "active", "past_due", "paused", "canceled", "expired"]
+)
+@pytest.mark.asyncio
+async def test_get_billing_summary_status_maps_straight_through(status: str) -> None:
+    svc = _service()
+    org = FakeOrg(id=uuid.uuid7(), default_currency="USD")
+    sub = _fake_subscription_row(status=status)
+    svc._subscriptions.get_by_org = AsyncMock(return_value=sub)
+    svc._billing_methods.list_for_org = AsyncMock(return_value=[])
+    svc._invoices.get_by_org = AsyncMock(return_value=[])
+
+    result = await svc.get_billing_summary(org)
+
+    assert result.plan.status == status
+
+
+@pytest.mark.asyncio
+async def test_get_billing_summary_free_slice_when_no_subscription() -> None:
+    svc = _service()
+    org = FakeOrg(id=uuid.uuid7(), default_currency="EUR")
+    svc._subscriptions.get_by_org = AsyncMock(return_value=None)
+    svc._billing_methods.list_for_org = AsyncMock(return_value=[])
+    svc._invoices.get_by_org = AsyncMock(return_value=[])
+
+    result = await svc.get_billing_summary(org)
+
+    assert result.plan.plan_id == "free"
+    assert result.plan.name == "Free"
+    assert result.plan.price_cents == 0
+    assert result.plan.currency == "EUR"
+    assert result.plan.cycle is None
+    assert result.plan.status == "free"
+    assert result.plan.current_period_end is None
+    assert result.plan.cancel_at_period_end is False
+    assert result.plan.trial_end is None
+    assert result.credits is None
+
+
+@pytest.mark.asyncio
+async def test_get_billing_summary_free_slice_defaults_currency_to_usd() -> None:
+    svc = _service()
+    org = FakeOrg(id=uuid.uuid7(), default_currency="")
+    svc._subscriptions.get_by_org = AsyncMock(return_value=None)
+    svc._billing_methods.list_for_org = AsyncMock(return_value=[])
+    svc._invoices.get_by_org = AsyncMock(return_value=[])
+
+    result = await svc.get_billing_summary(org)
+
+    assert result.plan.currency == "USD"
+
+
+@pytest.mark.asyncio
+async def test_get_billing_summary_credits_always_none() -> None:
+    svc = _service()
+    org = FakeOrg(id=uuid.uuid7())
+    svc._subscriptions.get_by_org = AsyncMock(return_value=_fake_subscription_row())
+    svc._billing_methods.list_for_org = AsyncMock(return_value=[])
+    svc._invoices.get_by_org = AsyncMock(return_value=[])
+
+    result = await svc.get_billing_summary(org)
+
+    assert result.credits is None
+
+
+@pytest.mark.asyncio
+async def test_get_billing_summary_methods_reflect_repo_output() -> None:
+    svc = _service()
+    org = FakeOrg(id=uuid.uuid7())
+    methods = [_fake_billing_method_row(is_primary=True), _fake_billing_method_row(is_primary=False)]
+    svc._subscriptions.get_by_org = AsyncMock(return_value=_fake_subscription_row())
+    svc._billing_methods.list_for_org = AsyncMock(return_value=methods)
+    svc._invoices.get_by_org = AsyncMock(return_value=[])
+
+    result = await svc.get_billing_summary(org)
+
+    assert len(result.methods) == 2
+    assert result.methods[0].is_primary is True
+    assert result.methods[1].is_primary is False
+
+
+@pytest.mark.asyncio
+async def test_get_billing_summary_invoices_ordered_and_capped_at_10() -> None:
+    svc = _service()
+    org = FakeOrg(id=uuid.uuid7())
+    # Repo already orders issued_at DESC; simulate 12 rows already sorted.
+    invoices = [
+        _fake_invoice_row(
+            invoice_id=f"INV-{i}",
+            issued_at=datetime.datetime(2026, 1, 1, tzinfo=datetime.UTC)
+            - datetime.timedelta(days=i),
+        )
+        for i in range(12)
+    ]
+    svc._subscriptions.get_by_org = AsyncMock(return_value=_fake_subscription_row())
+    svc._billing_methods.list_for_org = AsyncMock(return_value=[])
+    svc._invoices.get_by_org = AsyncMock(return_value=invoices)
+
+    result = await svc.get_billing_summary(org)
+
+    assert len(result.invoices) == 10
+    assert [i.invoice_number for i in result.invoices] == [f"INV-{i}" for i in range(10)]
+
+
+@pytest.mark.asyncio
+async def test_get_billing_summary_price_cents_resolved_from_catalog() -> None:
+    svc = _service()
+    org = FakeOrg(id=uuid.uuid7())
+    sub = _fake_subscription_row(plan_id="silver", cycle="yearly")
+    svc._subscriptions.get_by_org = AsyncMock(return_value=sub)
+    svc._billing_methods.list_for_org = AsyncMock(return_value=[])
+    svc._invoices.get_by_org = AsyncMock(return_value=[])
+
+    result = await svc.get_billing_summary(org)
+
+    assert result.plan.price_cents == 19000
+    assert result.plan.name == "Silver"
+
+
+@pytest.mark.asyncio
+async def test_get_billing_summary_unknown_plan_cycle_falls_back_to_zero() -> None:
+    svc = _service()
+    org = FakeOrg(id=uuid.uuid7())
+    sub = _fake_subscription_row(plan_id="platinum", cycle="monthly")
+    svc._subscriptions.get_by_org = AsyncMock(return_value=sub)
+    svc._billing_methods.list_for_org = AsyncMock(return_value=[])
+    svc._invoices.get_by_org = AsyncMock(return_value=[])
+
+    result = await svc.get_billing_summary(org)
+
+    assert result.plan.price_cents == 0
+    assert result.plan.name == "Platinum"

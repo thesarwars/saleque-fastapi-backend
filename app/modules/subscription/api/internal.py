@@ -6,15 +6,18 @@ POST /api/internal/billing/checkout/subscription   start/change a paid plan
                                                      (manage:billing:org)
 POST /api/internal/billing/portal                   open the Stripe billing
                                                      portal (manage:billing:org)
+GET  /api/internal/billing/summary                  read billing summary
+                                                     (read:billing:org)
 
-Both endpoints resolve the caller's organization via ``OrganizationService``
+All endpoints resolve the caller's organization via ``OrganizationService``
 (the only sanctioned cross-module path — see
 ``app.modules.subscription.service``'s module docstring) and delegate to
-``SubscriptionService``, which lazily provisions a Stripe customer on demand
-inside ``ensure_stripe_customer`` — callers never need to pre-provision one.
+``SubscriptionService``. The checkout/portal endpoints lazily provision a
+Stripe customer on demand inside ``ensure_stripe_customer`` — callers never
+need to pre-provision one. ``/summary`` is read-only and makes no Stripe
+call.
 
-No ``/summary`` or credit-balance endpoints live here — those belong to
-STORY-057/058.
+No credit-balance endpoints live here yet — those belong to STORY-057.
 """
 
 from __future__ import annotations
@@ -31,6 +34,7 @@ from app.core.exceptions import AppError
 from app.core.permissions import require
 from app.core.security import AccessClaims
 from app.modules.subscription.schemas import (
+    BillingSummaryOut,
     CheckoutSubscriptionIn,
     CheckoutUrlOut,
     PortalUrlOut,
@@ -89,3 +93,16 @@ async def billing_portal(
     )
     await session.commit()
     return PortalUrlOut(url=url)
+
+
+@router.get(
+    "/summary",
+    response_model=BillingSummaryOut,
+    dependencies=[require("read:billing:org")],
+)
+async def billing_summary(
+    claims: Annotated[AccessClaims, Depends(get_access_claims)],
+    session: Annotated[AsyncSession, Depends(get_db)],
+) -> BillingSummaryOut:
+    org = await _get_org(session, uuid.UUID(claims.org_id))
+    return await SubscriptionService(session).get_billing_summary(org)
