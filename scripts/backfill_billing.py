@@ -72,8 +72,13 @@ async def _backfill_customer(svc: SubscriptionService, customer_id: str) -> None
     )
     logger.info("backfill.subscription_applied sub_id=%s status=%s", sub.id, sub.status)
 
-    # 2) Payment methods — mirrors payment_method.attached.
-    pms = stripe.PaymentMethod.list(customer=customer_id, type="card")
+    # 2) Payment methods — mirrors payment_method.attached. Lists ALL
+    #    attached payment methods regardless of type (e.g. "card", "link")
+    #    so non-card methods still get a billing_methods row.
+    if hasattr(stripe.Customer, "list_payment_methods"):
+        pms = stripe.Customer.list_payment_methods(customer_id)
+    else:
+        pms = stripe.PaymentMethod.list(customer=customer_id)
     for pm in pms.data:
         await svc.apply_payment_method_event(_event("payment_method.attached", pm))
     logger.info("backfill.payment_methods_applied count=%d", len(pms.data))
