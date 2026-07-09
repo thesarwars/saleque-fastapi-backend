@@ -25,6 +25,7 @@ from app.modules.pipeline.api.internal import router as pipeline_router
 from app.modules.realtime.api.internal import router as realtime_router
 from app.modules.report.api.internal import router as report_router
 from app.modules.search.api.internal import router as search_router
+from app.modules.subscription.api.internal import router as billing_router
 from app.modules.tag.api.internal import record_tag_router, tag_router
 from app.modules.task.api.internal import router as task_router
 from app.modules.trash.api.internal import router as trash_router
@@ -61,3 +62,4 @@ router.include_router(audit_log_router)
 router.include_router(csvio_router)
 router.include_router(csvio_record_router)
 router.include_router(calendar_router)
+router.include_router(billing_router)

@@ -50,4 +50,13 @@ celery_app.conf.beat_schedule = {
         "task": "calendar.poll_calendar_inbound",
         "schedule": crontab(minute="*/10"),
     },
+    # EPIC-15 / STORY-056 (T8) — nightly Stripe reconciliation: backfill any
+    # organization missing a Stripe customer and correct any local
+    # subscription mirror that has drifted from Stripe's authoritative state
+    # (a missed webhook). 02:30 — distinct from the existing :00, :30, 03:00,
+    # 04:15, */15, */10 entries above.
+    "billing-reconcile-daily": {
+        "task": "billing.reconcile",
+        "schedule": crontab(hour=2, minute=30),
+    },
 }

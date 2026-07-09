@@ -290,8 +290,8 @@ def _lead_dedupe_name(row: dict[str, str], cols: dict[str, str]) -> str:
     """Compose the dedupe name for a lead row, mirroring import_row's priority:
 
     a mapped ``full_name`` column wins; else compose from mapped
-    ``first_name``/``middle_name``/``last_name`` columns (empty if neither
-    first_name nor last_name is mapped).
+    ``first_name``/``last_name`` columns (empty if neither first_name nor
+    last_name is mapped).
     """
     full_name_col = cols.get("full_name")
     if full_name_col:
@@ -300,10 +300,8 @@ def _lead_dedupe_name(row: dict[str, str], cols: dict[str, str]) -> str:
     last_col = cols.get("last_name")
     if not first_col and not last_col:
         return ""
-    middle_col = cols.get("middle_name")
     return compose_full_name(
         row.get(first_col, "") if first_col else "",
-        row.get(middle_col, "") if middle_col else "",
         row.get(last_col, "") if last_col else "",
     )
 

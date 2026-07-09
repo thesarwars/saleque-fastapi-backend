@@ -14,6 +14,7 @@ from app.modules.pipeline.models import Pipeline, PipelineStage
 from app.modules.realtime.models import WebPushSubscription
 from app.modules.report.models import Report
 from app.modules.role.models import Role, RolePermission
+from app.modules.subscription.models import BillingMethod, Invoice, Subscription
 from app.modules.tag.models import RecordTag, Tag
 from app.modules.task.models import Task, TaskTimeEntry
 
@@ -23,10 +24,12 @@ __all__ = [
     "Attachment",
     "AttachmentLink",
     "AuditLog",
+    "BillingMethod",
     "CsvJob",
     "CustomField",
     "CustomFieldValue",
     "Invite",
+    "Invoice",
     "Lead",
     "Membership",
     "OAuthAccount",
@@ -37,6 +40,7 @@ __all__ = [
     "Report",
     "Role",
     "RolePermission",
+    "Subscription",
     "Tag",
     "Task",
     "TaskTimeEntry",

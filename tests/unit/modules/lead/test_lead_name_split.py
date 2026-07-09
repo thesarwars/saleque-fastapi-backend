@@ -1,7 +1,7 @@
-"""Unit tests — first_name/middle_name/last_name split + full_name compose on leads.
+"""Unit tests — first_name/last_name split + full_name compose on leads.
 
 Covers the write paths that compose ``full_name`` from the split parts:
-  1. LeadRepository.create — composes full_name from first/middle/last.
+  1. LeadRepository.create — composes full_name from first/last.
   2. LeadService.create — forwards the schema's parts to the repository.
   3. LeadService.update — recomposes full_name when any name part changes.
   4. LeadService.import_row — the mapped-column CSV import path: explicit
@@ -36,35 +36,19 @@ def mock_session() -> AsyncMock:
 
 
 @pytest.mark.asyncio
-async def test_repo_create_composes_full_name_with_middle(mock_session: AsyncMock) -> None:
+async def test_repo_create_composes_full_name(mock_session: AsyncMock) -> None:
     repo = LeadRepository(mock_session)
     lead = await repo.create(
         organization_id=uuid.uuid7(),
         workspace_id=uuid.uuid7(),
         owner_user_id=uuid.uuid7(),
         first_name="Jane",
-        middle_name="Q",
         last_name="Doe",
     )
     assert lead.first_name == "Jane"
-    assert lead.middle_name == "Q"
     assert lead.last_name == "Doe"
-    assert lead.full_name == "Jane Q Doe"
-    mock_session.add.assert_called_once_with(lead)
-
-
-@pytest.mark.asyncio
-async def test_repo_create_composes_full_name_without_middle(mock_session: AsyncMock) -> None:
-    repo = LeadRepository(mock_session)
-    lead = await repo.create(
-        organization_id=uuid.uuid7(),
-        workspace_id=uuid.uuid7(),
-        owner_user_id=uuid.uuid7(),
-        first_name="Jane",
-        last_name="Doe",
-    )
-    assert lead.middle_name is None
     assert lead.full_name == "Jane Doe"
+    mock_session.add.assert_called_once_with(lead)
 
 
 # ---------------------------------------------------------------------------
@@ -77,24 +61,6 @@ async def test_service_create_forwards_parts_and_composes_full_name(
     mock_session: AsyncMock,
 ) -> None:
     svc = LeadService(mock_session)
-    payload = LeadCreateIn(first_name="Bob", middle_name="J", last_name="Jones")
-
-    lead = await svc.create(
-        payload,
-        organization_id=uuid.uuid7(),
-        workspace_id=uuid.uuid7(),
-        owner_user_id=uuid.uuid7(),
-    )
-
-    assert lead.first_name == "Bob"
-    assert lead.middle_name == "J"
-    assert lead.last_name == "Jones"
-    assert lead.full_name == "Bob J Jones"
-
-
-@pytest.mark.asyncio
-async def test_service_create_middle_omitted(mock_session: AsyncMock) -> None:
-    svc = LeadService(mock_session)
     payload = LeadCreateIn(first_name="Bob", last_name="Jones")
 
     lead = await svc.create(
@@ -104,7 +70,8 @@ async def test_service_create_middle_omitted(mock_session: AsyncMock) -> None:
         owner_user_id=uuid.uuid7(),
     )
 
-    assert lead.middle_name is None
+    assert lead.first_name == "Bob"
+    assert lead.last_name == "Jones"
     assert lead.full_name == "Bob Jones"
 
 
@@ -182,7 +149,10 @@ async def test_update_without_name_fields_does_not_touch_full_name(
 
 @pytest.mark.asyncio
 async def test_import_row_splits_mapped_full_name_column(mock_session: AsyncMock) -> None:
-    """Only a full_name column is mapped — split via split_full_name."""
+    """Only a full_name column is mapped — split via split_full_name.
+
+    New two-part rule: first token -> first_name, everything after -> last_name.
+    """
     svc = LeadService(mock_session)
     svc._repo.find_by_email = AsyncMock(return_value=None)
     svc._repo.find_by_name_account = AsyncMock(return_value=None)
@@ -209,8 +179,7 @@ async def test_import_row_splits_mapped_full_name_column(mock_session: AsyncMock
     assert len(created_leads) == 1
     lead = created_leads[0]
     assert lead.first_name == "Mary"
-    assert lead.middle_name == "Jane"
-    assert lead.last_name == "Watson"
+    assert lead.last_name == "Jane Watson"
     assert lead.full_name == "Mary Jane Watson"
 
 
@@ -232,7 +201,7 @@ async def test_import_row_prefers_explicit_first_last_columns(mock_session: Asyn
     svc._repo.create = _capture_create
 
     status, record_id, error = await svc.import_row(
-        {"first_name": "Peter", "middle_name": "B", "last_name": "Parker"},
+        {"first_name": "Peter", "last_name": "Parker"},
         organization_id=uuid.uuid7(),
         workspace_id=uuid.uuid7(),
         owner_user_id=uuid.uuid7(),
@@ -243,9 +212,8 @@ async def test_import_row_prefers_explicit_first_last_columns(mock_session: Asyn
     assert len(created_leads) == 1
     lead = created_leads[0]
     assert lead.first_name == "Peter"
-    assert lead.middle_name == "B"
     assert lead.last_name == "Parker"
-    assert lead.full_name == "Peter B Parker"
+    assert lead.full_name == "Peter Parker"
 
 
 @pytest.mark.asyncio

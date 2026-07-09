@@ -46,6 +46,30 @@ class OrganizationRepository:
         )
         return list(result.scalars().all())
 
+    async def get_organization_by_stripe_customer_id(self, customer_id: str) -> Organization | None:
+        result = await self._session.execute(
+            select(Organization).where(Organization.stripe_customer_id == customer_id)
+        )
+        return result.scalar_one_or_none()
+
+    async def set_stripe_customer_id(
+        self, organization_id: uuid.UUID, customer_id: str
+    ) -> Organization | None:
+        org = await self.get_organization(organization_id)
+        if org is None:
+            return None
+        org.stripe_customer_id = customer_id
+        await self._session.flush()
+        return org
+
+    async def set_plan_id(self, organization_id: uuid.UUID, plan_id: str) -> Organization | None:
+        org = await self.get_organization(organization_id)
+        if org is None:
+            return None
+        org.plan_id = plan_id
+        await self._session.flush()
+        return org
+
     # ── workspaces ───────────────────────────────────────────────────────
 
     async def create_workspace(
@@ -96,9 +120,7 @@ class OrganizationRepository:
         )
         return list(result.scalars().all())
 
-    async def list_workspaces_for_membership(
-        self, membership_id: uuid.UUID
-    ) -> list[Workspace]:
+    async def list_workspaces_for_membership(self, membership_id: uuid.UUID) -> list[Workspace]:
         """Workspaces this membership is explicitly scoped to."""
         result = await self._session.execute(
             select(Workspace)
@@ -156,9 +178,7 @@ class OrganizationRepository:
         )
         return result.scalar_one_or_none()
 
-    async def list_memberships_for_org(
-        self, organization_id: uuid.UUID
-    ) -> list[Membership]:
+    async def list_memberships_for_org(self, organization_id: uuid.UUID) -> list[Membership]:
         result = await self._session.execute(
             select(Membership).where(
                 Membership.organization_id == organization_id,

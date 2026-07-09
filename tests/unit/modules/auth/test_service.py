@@ -117,7 +117,6 @@ async def test_signup_composes_full_name_from_parts(
         email="parts@example.com",
         password="password123",
         first_name="Jane",
-        middle_name="Q",
         last_name="Doe",
     )
     await auth_service.signup(payload, ip_address="127.0.0.1")
@@ -125,39 +124,7 @@ async def test_signup_composes_full_name_from_parts(
     assert len(created_users) == 1
     user = created_users[0]
     assert user.first_name == "Jane"
-    assert user.middle_name == "Q"
     assert user.last_name == "Doe"
-    assert user.full_name == "Jane Q Doe"
-
-
-@pytest.mark.asyncio
-async def test_signup_composes_full_name_without_middle(
-    auth_service: AuthService, mock_redis: AsyncMock
-) -> None:
-    auth_service.users.get_by_email_any = AsyncMock(return_value=None)
-
-    created_users: list[User] = []
-
-    async def _create_user(u: User) -> User:
-        u.id = uuid.uuid7()
-        created_users.append(u)
-        return u
-
-    auth_service.users.create = AsyncMock(side_effect=_create_user)
-    auth_service.organizations.bootstrap_for_user = AsyncMock(
-        return_value=BootstrapResult(
-            organization_id=uuid.uuid7(), workspace_id=uuid.uuid7(), membership_id=uuid.uuid7()
-        )
-    )
-    auth_service.audit.record = AsyncMock()
-
-    payload = SignupIn(
-        email="nomiddle@example.com", password="password123", first_name="Jane", last_name="Doe"
-    )
-    await auth_service.signup(payload, ip_address="127.0.0.1")
-
-    user = created_users[0]
-    assert user.middle_name is None
     assert user.full_name == "Jane Doe"
 
 

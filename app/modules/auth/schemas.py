@@ -13,7 +13,6 @@ class SignupIn(BaseModel):
     email: EmailStr
     password: str = Field(min_length=8, max_length=128)
     first_name: str = Field(min_length=1, max_length=255)
-    middle_name: str | None = Field(default=None, max_length=255)
     last_name: str = Field(min_length=1, max_length=255)
     phone: str | None = None
 
@@ -146,7 +145,6 @@ class UserOut(BaseModel):
     id: uuid.UUID
     email: str
     first_name: str
-    middle_name: str | None = None
     last_name: str
     full_name: str
     status: str

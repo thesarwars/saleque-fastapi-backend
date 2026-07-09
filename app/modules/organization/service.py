@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import re
 import secrets
 import uuid
@@ -8,8 +9,11 @@ from dataclasses import dataclass
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import AppError
+from app.modules.organization.models import Organization
 from app.modules.organization.repository import OrganizationRepository
 from app.modules.role.repository import RoleRepository
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -78,6 +82,7 @@ class OrganizationService:
             resource_id=str(org.id),
             metadata={"name": name},
         )
+        await self._provision_stripe_customer(org, user_id=user_id)
         return BootstrapResult(
             organization_id=org.id,
             workspace_id=workspace.id,
@@ -130,8 +135,61 @@ class OrganizationService:
             organization_id=org.id,
             role_id=owner_role.id,
         )
+        await self._provision_stripe_customer(org, user_id=user_id)
         return BootstrapResult(
             organization_id=org.id,
             workspace_id=workspace.id,
             membership_id=membership.id,
         )
+
+    async def _provision_stripe_customer(self, org: Organization, *, user_id: uuid.UUID) -> None:
+        """Eagerly create the org's Stripe customer (ADR-0009 rule 1).
+
+        Fail-open: org creation must succeed even when Stripe is unreachable,
+        so any failure here is caught, logged with a stable event name, and
+        recorded as an audit row — it never propagates to the caller.
+        ``stripe_customer_id`` simply stays NULL on failure; a later billing
+        action (checkout/portal) provisions it lazily via
+        ``SubscriptionService.ensure_stripe_customer``.
+        """
+        from app.modules.audit_log.service import AuditLogService
+
+        try:
+            from app.modules.subscription.service import SubscriptionService
+
+            customer_id = await SubscriptionService(self._session).ensure_stripe_customer(org)
+        except Exception:
+            logger.warning("billing.customer_provision_failed org_id=%s", org.id)
+            await AuditLogService(self._session).record(
+                action="billing.customer_provision_failed",
+                organization_id=org.id,
+                user_id=user_id,
+                resource_type="organization",
+                resource_id=str(org.id),
+            )
+            return
+
+        await AuditLogService(self._session).record(
+            action="billing.customer_provisioned",
+            organization_id=org.id,
+            user_id=user_id,
+            resource_type="organization",
+            resource_id=str(org.id),
+            metadata={"stripe_customer_id": customer_id},
+        )
+
+    # ── billing (subscription module boundary) ──────────────────────────
+    # The ONLY path subscription-module code may use to read/write
+    # organization state — see app/modules/subscription/service.py.
+
+    async def get_organization(self, org_id: uuid.UUID) -> Organization | None:
+        return await self._repo.get_organization(org_id)
+
+    async def get_by_stripe_customer_id(self, customer_id: str) -> Organization | None:
+        return await self._repo.get_organization_by_stripe_customer_id(customer_id)
+
+    async def set_stripe_customer_id(self, org_id: uuid.UUID, customer_id: str) -> None:
+        await self._repo.set_stripe_customer_id(org_id, customer_id)
+
+    async def set_plan_id(self, org_id: uuid.UUID, plan_id: str) -> None:
+        await self._repo.set_plan_id(org_id, plan_id)

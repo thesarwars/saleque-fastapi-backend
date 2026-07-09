@@ -295,15 +295,13 @@ class AuthService:
                 raise AppError("E_VALIDATION", str(exc), status_code=422) from exc
 
         first_name = payload.first_name.strip()
-        middle_name = payload.middle_name.strip() if payload.middle_name else None
         last_name = payload.last_name.strip()
         user = User(
             email=email,
             password_hash=hash_password(payload.password),
             first_name=first_name,
-            middle_name=middle_name,
             last_name=last_name,
-            full_name=compose_full_name(first_name, middle_name, last_name),
+            full_name=compose_full_name(first_name, last_name),
             phone=phone,
             status="pending_verification",
         )
@@ -1152,14 +1150,13 @@ class AuthService:
                 )
             return existing_by_email, False, True
 
-        first_name, middle_name, last_name = split_full_name(full_name)
+        first_name, last_name = split_full_name(full_name)
         user = User(
             email=email,
             password_hash=None,
             first_name=first_name,
-            middle_name=middle_name,
             last_name=last_name,
-            full_name=compose_full_name(first_name, middle_name, last_name),
+            full_name=compose_full_name(first_name, last_name),
             status="active",
             email_verified_at=datetime.now(UTC),
         )

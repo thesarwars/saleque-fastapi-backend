@@ -39,7 +39,6 @@ class LeadRepository:
         owner_user_id: uuid.UUID,
         first_name: str,
         last_name: str,
-        middle_name: str | None = None,
         company_name: str | None = None,
         title: str | None = None,
         email: str | None = None,
@@ -58,9 +57,8 @@ class LeadRepository:
             workspace_id=workspace_id,
             owner_user_id=owner_user_id,
             first_name=first_name,
-            middle_name=middle_name,
             last_name=last_name,
-            full_name=compose_full_name(first_name, middle_name, last_name),
+            full_name=compose_full_name(first_name, last_name),
             company_name=company_name,
             title=title,
             email=email.lower() if email else None,
@@ -296,7 +294,7 @@ class LeadRepository:
     async def update(self, lead: Lead, **fields) -> Lead:
         for key, value in fields.items():
             if value is not None or key in {
-                "next_action", "image_url", "company_name", "title", "middle_name",
+                "next_action", "image_url", "company_name", "title",
             }:
                 setattr(lead, key, value)
         await self._session.flush()

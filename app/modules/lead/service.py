@@ -117,11 +117,10 @@ class LeadService:
         updates = payload.model_dump(exclude_unset=True)
         if "email" in updates and updates["email"]:
             updates["email"] = updates["email"].lower()
-        if {"first_name", "middle_name", "last_name"} & updates.keys():
+        if {"first_name", "last_name"} & updates.keys():
             first_name = updates.get("first_name", lead.first_name)
-            middle_name = updates.get("middle_name", lead.middle_name)
             last_name = updates.get("last_name", lead.last_name)
-            updates["full_name"] = compose_full_name(first_name, middle_name, last_name)
+            updates["full_name"] = compose_full_name(first_name, last_name)
         if updates:
             await self._repo.update(lead, **updates)
         return lead
@@ -528,14 +527,13 @@ class LeadService:
         # full_name column (see csvio/mapping.py BUILTIN_FIELDS["lead"]).
         first_name = (values.get("first_name") or "").strip()
         last_name = (values.get("last_name") or "").strip()
-        middle_name = (values.get("middle_name") or "").strip() or None
         if first_name and last_name:
-            full_name = compose_full_name(first_name, middle_name, last_name)
+            full_name = compose_full_name(first_name, last_name)
         else:
             full_name = (values.get("full_name") or "").strip()
             if not full_name:
                 return ("error", None, "full_name is required")
-            first_name, middle_name, last_name = split_full_name(full_name)
+            first_name, last_name = split_full_name(full_name)
 
         email = (values.get("email") or "").strip().lower() or None
         status = values.get("status") or "Natural"
@@ -545,7 +543,6 @@ class LeadService:
 
         fields = dict(
             first_name=first_name,
-            middle_name=middle_name,
             last_name=last_name,
             full_name=full_name,
             company_name=values.get("company_name") or None,
@@ -699,12 +696,11 @@ class LeadService:
             if status not in VALID_STATUSES:
                 status = "Natural"
 
-            first_name, middle_name, last_name = split_full_name(full_name)
+            first_name, last_name = split_full_name(full_name)
 
             try:
                 payload = LeadCreateIn(
                     first_name=first_name,
-                    middle_name=middle_name,
                     last_name=last_name,
                     email=row.get("email") or None,
                     phone=row.get("phone") or None,
