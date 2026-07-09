@@ -24,17 +24,6 @@ from app.modules.auth.models import User
 router = APIRouter(prefix="/attachments", tags=["attachments"])
 
 
-def _is_manager(claims: AccessClaims) -> bool:
-    return has_permission(claims.roles, "delete:attachment:own") and has_permission(
-        claims.roles, "read:attachment:workspace"
-    )
-
-
-def _can_manage(claims: AccessClaims) -> bool:
-    """True if the caller has workspace-level delete (admin/manager/owner)."""
-    return has_permission(claims.roles, "delete:attachment:own")
-
-
 # ---------------------------------------------------------------------------
 # Upload
 # ---------------------------------------------------------------------------

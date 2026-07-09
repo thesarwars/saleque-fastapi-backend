@@ -32,11 +32,6 @@ def workspace_channel(workspace_id: object) -> str:
     return f"rt:ws:{workspace_id}"
 
 
-def ticket_channel(token: str) -> str:
-    """Return the ephemeral ticket channel for *token*: ``rt:ticket:{token}``."""
-    return f"rt:ticket:{token}"
-
-
 async def publish(channel: str, payload: dict, *, client=None) -> None:  # type: ignore[type-arg]
     """Publish *payload* as JSON to *channel*.
 

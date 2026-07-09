@@ -5,7 +5,7 @@ from __future__ import annotations
 import uuid
 from datetime import UTC, datetime
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -168,12 +168,3 @@ class WebPushSubscriptionRepository:
             )
         )
         return result.scalar_one_or_none()
-
-    async def count_for_user(self, user_id: uuid.UUID) -> int:
-        """Return the number of active subscriptions for *user_id*."""
-        result = await self._session.execute(
-            select(func.count())
-            .select_from(WebPushSubscription)
-            .where(WebPushSubscription.user_id == user_id)
-        )
-        return result.scalar_one()

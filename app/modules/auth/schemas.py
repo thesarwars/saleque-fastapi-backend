@@ -114,10 +114,6 @@ class LoginOut(BaseModel):
     verification_required: bool
 
 
-class TokenPairOut(BaseModel):
-    access_token: str
-
-
 class RefreshOut(BaseModel):
     access_token: str
 

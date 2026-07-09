@@ -159,8 +159,7 @@ async def set_custom_field_value(
     await session.commit()
     await session.refresh(cfv)
     field = await svc._repo.get(field_id, workspace_id=uuid.UUID(claims.workspace_id))
-    from app.modules.custom_field.schemas import CustomFieldOut as CFOut
-    return CustomFieldValueOut(field=CFOut.model_validate(field), value=cfv.value)
+    return CustomFieldValueOut(field=CustomFieldOut.model_validate(field), value=cfv.value)
 
 
 @cf_value_router.get(
