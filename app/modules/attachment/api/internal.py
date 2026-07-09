@@ -149,7 +149,10 @@ async def storage_usage(
     session: Annotated[AsyncSession, Depends(get_db)],
 ) -> StorageUsageOut:
     svc = AttachmentService(session)
-    return await svc.storage_usage(workspace_id=uuid.UUID(claims.workspace_id))
+    return await svc.storage_usage(
+        workspace_id=uuid.UUID(claims.workspace_id),
+        organization_id=uuid.UUID(claims.org_id),
+    )
 
 
 # ---------------------------------------------------------------------------

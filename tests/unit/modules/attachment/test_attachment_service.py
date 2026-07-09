@@ -87,6 +87,9 @@ class _MockStorage:
         return None
 
 
+_ORG_SVC = "app.modules.organization.service.OrganizationService"
+
+
 def _wire(svc: AttachmentService, ws_id=None) -> None:
     """Replace service internals with AsyncMock doubles."""
     svc._repo = AsyncMock()
@@ -94,6 +97,12 @@ def _wire(svc: AttachmentService, ws_id=None) -> None:
     svc._storage = _MockStorage()
     # Default: empty workspace so the quota check passes unless a test overrides it.
     svc._repo.sum_size_bytes = AsyncMock(return_value=0)
+    # Default: free-tier limit (mirrors an org with no/unknown plan_id) so tests
+    # that aren't focused on billing-plan tiering never need to touch
+    # OrganizationService. Plan-tiering tests (TestPlanTieredQuota) restore the
+    # real bound method (``del svc._resolve_quota_bytes``) and mock
+    # OrganizationService directly instead.
+    svc._resolve_quota_bytes = AsyncMock(return_value=svc._settings.workspace_storage_quota_bytes)
 
 
 # ---------------------------------------------------------------------------
@@ -239,15 +248,152 @@ class TestStorageQuota:
 
     @pytest.mark.asyncio
     async def test_storage_usage_returns_used_and_limit(self, mock_session) -> None:
-        (ws_id,) = _ids(1)
+        ws_id, org_id = _ids(2)
         svc = AttachmentService(mock_session)
         _wire(svc)
         svc._repo.sum_size_bytes = AsyncMock(return_value=42)
 
-        out = await svc.storage_usage(workspace_id=ws_id)
+        out = await svc.storage_usage(workspace_id=ws_id, organization_id=org_id)
         assert out.used_bytes == 42
         assert out.limit_bytes == svc._settings.workspace_storage_quota_bytes
         svc._repo.sum_size_bytes.assert_awaited_once_with(workspace_id=ws_id)
+        svc._resolve_quota_bytes.assert_awaited_once_with(org_id)
+
+
+# ---------------------------------------------------------------------------
+# Plan-tiered storage quota (EPIC-15) — _resolve_quota_bytes() maps the org's
+# billing plan_id to a byte limit via OrganizationService (lazy cross-module
+# import). These exercise the REAL _resolve_quota_bytes (the default mock
+# installed by _wire() is removed) against a mocked OrganizationService, per
+# the pattern in tests/unit/modules/subscription/test_service.py.
+# ---------------------------------------------------------------------------
+
+
+class TestPlanTieredQuota:
+    @pytest.mark.asyncio
+    async def test_resolve_quota_bytes_free_plan_uses_default(self, mock_session) -> None:
+        (org_id,) = _ids(1)
+        svc = AttachmentService(mock_session)
+        _wire(svc)
+        del svc._resolve_quota_bytes  # exercise the real resolver
+
+        fake_org = SimpleNamespace(id=org_id, plan_id="free")
+        with patch(_ORG_SVC) as MockOrgSvc:
+            instance = AsyncMock()
+            instance.get_organization = AsyncMock(return_value=fake_org)
+            MockOrgSvc.return_value = instance
+
+            limit = await svc._resolve_quota_bytes(org_id)
+
+        assert limit == svc._settings.workspace_storage_quota_bytes
+        instance.get_organization.assert_awaited_once_with(org_id)
+
+    @pytest.mark.asyncio
+    async def test_resolve_quota_bytes_unknown_plan_uses_default(self, mock_session) -> None:
+        (org_id,) = _ids(1)
+        svc = AttachmentService(mock_session)
+        _wire(svc)
+        del svc._resolve_quota_bytes
+
+        fake_org = SimpleNamespace(id=org_id, plan_id="platinum")
+        with patch(_ORG_SVC) as MockOrgSvc:
+            instance = AsyncMock()
+            instance.get_organization = AsyncMock(return_value=fake_org)
+            MockOrgSvc.return_value = instance
+
+            limit = await svc._resolve_quota_bytes(org_id)
+
+        assert limit == svc._settings.workspace_storage_quota_bytes
+
+    @pytest.mark.asyncio
+    async def test_resolve_quota_bytes_missing_org_uses_default(self, mock_session) -> None:
+        (org_id,) = _ids(1)
+        svc = AttachmentService(mock_session)
+        _wire(svc)
+        del svc._resolve_quota_bytes
+
+        with patch(_ORG_SVC) as MockOrgSvc:
+            instance = AsyncMock()
+            instance.get_organization = AsyncMock(return_value=None)
+            MockOrgSvc.return_value = instance
+
+            limit = await svc._resolve_quota_bytes(org_id)
+
+        assert limit == svc._settings.workspace_storage_quota_bytes
+
+    @pytest.mark.asyncio
+    async def test_resolve_quota_bytes_silver_plan(self, mock_session) -> None:
+        (org_id,) = _ids(1)
+        svc = AttachmentService(mock_session)
+        _wire(svc)
+        del svc._resolve_quota_bytes
+
+        fake_org = SimpleNamespace(id=org_id, plan_id="silver")
+        with patch(_ORG_SVC) as MockOrgSvc:
+            instance = AsyncMock()
+            instance.get_organization = AsyncMock(return_value=fake_org)
+            MockOrgSvc.return_value = instance
+
+            limit = await svc._resolve_quota_bytes(org_id)
+
+        assert limit == svc._settings.plan_storage_quota_silver_bytes
+        assert limit == 5 * 1024**3
+
+    @pytest.mark.asyncio
+    async def test_resolve_quota_bytes_gold_plan(self, mock_session) -> None:
+        (org_id,) = _ids(1)
+        svc = AttachmentService(mock_session)
+        _wire(svc)
+        del svc._resolve_quota_bytes
+
+        fake_org = SimpleNamespace(id=org_id, plan_id="gold")
+        with patch(_ORG_SVC) as MockOrgSvc:
+            instance = AsyncMock()
+            instance.get_organization = AsyncMock(return_value=fake_org)
+            MockOrgSvc.return_value = instance
+
+            limit = await svc._resolve_quota_bytes(org_id)
+
+        assert limit == svc._settings.plan_storage_quota_gold_bytes
+        assert limit == 50 * 1024**3
+
+    @pytest.mark.asyncio
+    async def test_upload_rejected_at_silver_tier_limit(self, mock_session) -> None:
+        """End-to-end: upload -> _check_quota -> _resolve_quota_bytes honors a
+        silver-plan org's higher (but still finite) limit."""
+        ws_id, org_id, user_id = _ids(3)
+        svc = AttachmentService(mock_session)
+        _wire(svc)
+        silver_limit = svc._settings.plan_storage_quota_silver_bytes
+        svc._resolve_quota_bytes = AsyncMock(return_value=silver_limit)
+        svc._repo.sum_size_bytes = AsyncMock(return_value=silver_limit)
+
+        with pytest.raises(AppError) as ei:
+            await svc.upload(
+                fileobj=b"x",
+                filename="more.pdf",
+                mime_type="application/pdf",
+                size_bytes=1,
+                organization_id=org_id,
+                workspace_id=ws_id,
+                uploaded_by=user_id,
+            )
+        assert ei.value.status_code == 413
+        assert ei.value.code == "E_STORAGE_QUOTA_EXCEEDED"
+        svc._resolve_quota_bytes.assert_awaited_once_with(org_id)
+
+    @pytest.mark.asyncio
+    async def test_storage_usage_returns_gold_tier_limit(self, mock_session) -> None:
+        ws_id, org_id = _ids(2)
+        svc = AttachmentService(mock_session)
+        _wire(svc)
+        gold_limit = svc._settings.plan_storage_quota_gold_bytes
+        svc._resolve_quota_bytes = AsyncMock(return_value=gold_limit)
+        svc._repo.sum_size_bytes = AsyncMock(return_value=999)
+
+        out = await svc.storage_usage(workspace_id=ws_id, organization_id=org_id)
+        assert out.used_bytes == 999
+        assert out.limit_bytes == gold_limit
 
 
 # ---------------------------------------------------------------------------
