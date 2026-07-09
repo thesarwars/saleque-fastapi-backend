@@ -174,12 +174,22 @@ class Settings(BaseSettings):
         default="/tmp/saleque_attachments", alias="ATTACHMENT_STORAGE_DIR"
     )
     attachment_max_bytes: int = Field(default=25 * 1024 * 1024, alias="ATTACHMENT_MAX_BYTES")
-    # Per-workspace total storage quota. Until billing/subscriptions exist every
-    # workspace is treated as the free tier and gets this default allocation.
-    # Stored as a setting (not per-row) so a future billing layer can override it
-    # per workspace without a schema change.
+    # Per-workspace total storage quota — the FREE-tier default / fallback.
+    # Billing plans (EPIC-15) override this per org via the
+    # plan_storage_quota_*_bytes settings below (see
+    # Settings.storage_quota_bytes_for_plan); this value is what free-tier and
+    # unknown-plan orgs get.
     workspace_storage_quota_bytes: int = Field(
         default=100 * 1024 * 1024, alias="WORKSPACE_STORAGE_QUOTA_BYTES"
+    )
+    # Billing-tier attachment storage quotas (EPIC-15). Keyed by
+    # organizations.plan_id; free/unknown falls back to
+    # workspace_storage_quota_bytes above.
+    plan_storage_quota_silver_bytes: int = Field(
+        default=5 * 1024**3, alias="PLAN_STORAGE_QUOTA_SILVER_BYTES"
+    )
+    plan_storage_quota_gold_bytes: int = Field(
+        default=50 * 1024**3, alias="PLAN_STORAGE_QUOTA_GOLD_BYTES"
     )
     attachment_orphan_ttl_hours: int = Field(default=24, alias="ATTACHMENT_ORPHAN_TTL_HOURS")
     attachment_allowed_mime: list[str] = Field(
@@ -278,6 +288,17 @@ class Settings(BaseSettings):
             and self.google_oauth_client_secret
             and self.google_calendar_redirect_uri
         )
+
+    def storage_quota_bytes_for_plan(self, plan_id: str | None) -> int:
+        """Total attachment-storage bytes allowed for an org on the given plan.
+
+        free/unknown -> the free-tier default (workspace_storage_quota_bytes).
+        """
+        if plan_id == "silver":
+            return self.plan_storage_quota_silver_bytes
+        if plan_id == "gold":
+            return self.plan_storage_quota_gold_bytes
+        return self.workspace_storage_quota_bytes
 
 
 @lru_cache

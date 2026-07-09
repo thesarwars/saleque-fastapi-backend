@@ -367,13 +367,26 @@ class SubscriptionService:
             return
 
         card = getattr(pm, "card", None)
+        if card is not None:
+            brand = getattr(card, "brand", "") or ""
+            last4 = getattr(card, "last4", "") or ""
+            exp_month = int(getattr(card, "exp_month", 0) or 0)
+            exp_year = int(getattr(card, "exp_year", 0) or 0)
+        else:
+            # Non-card payment methods (e.g. Stripe Link) have no ``card``
+            # object — fall back to the Stripe ``type`` (e.g. "link") as the
+            # displayable brand so the billing page is never blank.
+            brand = getattr(pm, "type", "") or ""
+            last4 = ""
+            exp_month = 0
+            exp_year = 0
         await self._billing_methods.upsert(
             organization_id=org.id,
             stripe_payment_method_id=pm.id,
-            brand=getattr(card, "brand", "") if card is not None else "",
-            last4=getattr(card, "last4", "") if card is not None else "",
-            exp_month=int(getattr(card, "exp_month", 0)) if card is not None else 0,
-            exp_year=int(getattr(card, "exp_year", 0)) if card is not None else 0,
+            brand=brand,
+            last4=last4,
+            exp_month=exp_month,
+            exp_year=exp_year,
             is_primary=False,
         )
 

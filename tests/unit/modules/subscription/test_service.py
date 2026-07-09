@@ -28,7 +28,8 @@ Test inventory
   customer/price short-circuit with no write.
 - apply_invoice_event: paid, payment_failed (+ subscription -> past_due);
   unknown customer short-circuits.
-- apply_payment_method_event: upserts the billing_methods row.
+- apply_payment_method_event: upserts the billing_methods row; a Link-style
+  method (no ``card``) falls back to ``pm.type`` as brand.
 - get_billing_summary: subscription status states map straight through to
   ``plan.status``; free/no-subscription default slice matches ruling 2
   exactly; ``credits`` is populated from ``CreditService.get_credit_summary``
@@ -614,6 +615,32 @@ async def test_apply_payment_method_event_upserts_billing_method() -> None:
     assert kwargs["last4"] == "4242"
     assert kwargs["exp_month"] == 1
     assert kwargs["exp_year"] == 2030
+
+
+@pytest.mark.asyncio
+async def test_apply_payment_method_event_link_method_stores_type_as_brand() -> None:
+    """A Stripe Link payment method has no ``card`` object — fall back to
+    ``pm.type`` (e.g. "link") as brand, with empty last4/exp so the billing
+    page still shows something instead of a blank row."""
+    svc = _service()
+    org_id = uuid.uuid7()
+    org = FakeOrg(id=org_id, stripe_customer_id="cus_1")
+    pm = SimpleNamespace(id="pm_link_1", customer="cus_1", card=None, type="link")
+    event = _fake_event("payment_method.attached", pm)
+
+    with patch(_ORG_SVC) as MockOrgSvc:
+        MockOrgSvc.return_value = _org_service_mock(org)
+        await svc.apply_payment_method_event(event)
+
+    svc._billing_methods.upsert.assert_awaited_once()
+    kwargs = svc._billing_methods.upsert.await_args.kwargs
+    assert kwargs["organization_id"] == org_id
+    assert kwargs["stripe_payment_method_id"] == "pm_link_1"
+    assert kwargs["brand"] == "link"
+    assert kwargs["last4"] == ""
+    assert kwargs["exp_month"] == 0
+    assert kwargs["exp_year"] == 0
+    assert kwargs["is_primary"] is False
 
 
 @pytest.mark.asyncio

@@ -48,6 +48,7 @@ def create_subscription_checkout_session(
     session = stripe.checkout.Session.create(
         customer=customer_id,
         mode="subscription",
+        payment_method_types=["card"],
         line_items=[{"price": price_id, "quantity": 1}],
         success_url=success_url,
         cancel_url=cancel_url,
@@ -76,6 +77,7 @@ def create_credit_pack_checkout_session(
     session = stripe.checkout.Session.create(
         customer=customer_id,
         mode="payment",
+        payment_method_types=["card"],
         line_items=[{"price": price_id, "quantity": 1}],
         success_url=success_url,
         cancel_url=cancel_url,

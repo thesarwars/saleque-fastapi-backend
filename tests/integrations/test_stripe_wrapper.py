@@ -8,8 +8,10 @@ Test inventory
 1.  create_customer passes idempotency_key=org_id + optional email/name,
     returns the customer id.
 2.  create_customer omits email/name from the Stripe call when not given.
-3.  create_subscription_checkout_session passes price/urls, returns the
-    session url.
+3.  create_subscription_checkout_session passes price/urls (+ forces
+    payment_method_types=["card"]), returns the session url.
+3b. create_credit_pack_checkout_session passes price/urls/metadata (+
+    forces payment_method_types=["card"]), returns the session url.
 4.  create_billing_portal_session passes customer/return_url, returns url.
 5.  construct_event raises on an invalid signature (does not swallow it).
 6.  construct_event returns the parsed event on a valid signature.
@@ -88,9 +90,39 @@ def test_create_subscription_checkout_session_passes_params_and_returns_url(
     assert url == "https://checkout.stripe.com/session_abc"
     assert captured["customer"] == "cus_123"
     assert captured["mode"] == "subscription"
+    assert captured["payment_method_types"] == ["card"]
     assert captured["line_items"] == [{"price": "price_gold_monthly", "quantity": 1}]
     assert captured["success_url"] == "https://app.saleque.com/billing/success"
     assert captured["cancel_url"] == "https://app.saleque.com/billing/cancel"
+
+
+def test_create_credit_pack_checkout_session_passes_params_and_returns_url(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: dict[str, Any] = {}
+
+    def fake_create(**kwargs: Any) -> SimpleNamespace:
+        captured.update(kwargs)
+        return SimpleNamespace(url="https://checkout.stripe.com/credits_abc")
+
+    monkeypatch.setattr(stripe.checkout.Session, "create", fake_create)
+
+    url = stripe_wrapper.create_credit_pack_checkout_session(
+        "cus_123",
+        "price_pack_500",
+        "https://app.saleque.com/billing/success",
+        "https://app.saleque.com/billing/cancel",
+        {"kind": "credit_pack", "pack": "500"},
+    )
+
+    assert url == "https://checkout.stripe.com/credits_abc"
+    assert captured["customer"] == "cus_123"
+    assert captured["mode"] == "payment"
+    assert captured["payment_method_types"] == ["card"]
+    assert captured["line_items"] == [{"price": "price_pack_500", "quantity": 1}]
+    assert captured["success_url"] == "https://app.saleque.com/billing/success"
+    assert captured["cancel_url"] == "https://app.saleque.com/billing/cancel"
+    assert captured["metadata"] == {"kind": "credit_pack", "pack": "500"}
 
 
 def test_create_billing_portal_session_passes_params_and_returns_url(
