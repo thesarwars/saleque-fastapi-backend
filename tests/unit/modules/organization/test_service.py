@@ -146,6 +146,7 @@ async def test_bootstrap_for_user_new_org_provisions_stripe_customer_once() -> N
     _wire_create_repo(svc, org=org, ws_id=ws_id, membership_id=membership_id)
 
     with (
+        patch(_PIPELINE_SEED, new=AsyncMock()),
         patch(_AUDIT_SVC) as MockAuditSvc,
         patch(_SUB_SVC) as MockSubSvc,
     ):
@@ -160,6 +161,37 @@ async def test_bootstrap_for_user_new_org_provisions_stripe_customer_once() -> N
 
     sub_instance.ensure_stripe_customer.assert_awaited_once_with(org)
     assert result.organization_id == org_id
+
+
+@pytest.mark.asyncio
+async def test_bootstrap_for_user_seeds_default_pipelines() -> None:
+    """STORY-008: bootstrap_for_user must seed the default deal + task
+    pipelines (with stages) for the workspace it creates, exactly like
+    ``create_for_user`` does."""
+    svc = _service()
+    svc._repo.get_first_membership = AsyncMock(return_value=None)
+    org_id = uuid.uuid7()
+    org = _stub_org(org_id)
+    ws_id, membership_id, user_id = uuid.uuid7(), uuid.uuid7(), uuid.uuid7()
+    _wire_create_repo(svc, org=org, ws_id=ws_id, membership_id=membership_id)
+
+    with (
+        patch(_PIPELINE_SEED, new=AsyncMock()) as mock_seed,
+        patch(_AUDIT_SVC) as MockAuditSvc,
+        patch(_SUB_SVC) as MockSubSvc,
+    ):
+        MockAuditSvc.return_value = AsyncMock()
+        sub_instance = AsyncMock()
+        sub_instance.ensure_stripe_customer = AsyncMock(return_value="cus_789")
+        MockSubSvc.return_value = sub_instance
+
+        await svc.bootstrap_for_user(user_id, display_name="Jane", email="jane@example.com")
+
+    mock_seed.assert_awaited_once_with(
+        svc._session,
+        organization_id=org_id,
+        workspace_id=ws_id,
+    )
 
 
 @pytest.mark.asyncio
