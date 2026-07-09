@@ -35,6 +35,9 @@ class Lead(Base, UUIDPrimaryKey, Timestamped, SoftDelete):
         ForeignKey("users.id", ondelete="SET NULL"),
         nullable=False,
     )
+    first_name: Mapped[str] = mapped_column(Text, nullable=False)
+    middle_name: Mapped[str | None] = mapped_column(Text, nullable=True)
+    last_name: Mapped[str] = mapped_column(Text, nullable=False)
     full_name: Mapped[str] = mapped_column(Text, nullable=False)
     company_name: Mapped[str | None] = mapped_column(Text, nullable=True)
     title: Mapped[str | None] = mapped_column(Text, nullable=True)

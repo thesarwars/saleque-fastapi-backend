@@ -15,7 +15,9 @@ VALID_STATUSES = {"Qualified", "Hot", "Warm", "Natural", "Cold"}
 class LeadCreateIn(BaseModel):
     # Optional {custom_field_id: value} map; required fields enforced on create.
     custom_fields: Optional[dict[str, Any]] = None
-    full_name: str = Field(..., min_length=1, max_length=512)
+    first_name: str = Field(..., min_length=1, max_length=512)
+    middle_name: Optional[str] = Field(default=None, max_length=512)
+    last_name: str = Field(..., min_length=1, max_length=512)
     company_name: Optional[str] = None
     title: Optional[str] = None
     email: Optional[str] = None
@@ -31,7 +33,9 @@ class LeadCreateIn(BaseModel):
 
 
 class LeadUpdateIn(BaseModel):
-    full_name: Optional[str] = Field(default=None, min_length=1, max_length=512)
+    first_name: Optional[str] = Field(default=None, min_length=1, max_length=512)
+    middle_name: Optional[str] = Field(default=None, max_length=512)
+    last_name: Optional[str] = Field(default=None, min_length=1, max_length=512)
     company_name: Optional[str] = None
     title: Optional[str] = None
     email: Optional[str] = None
@@ -55,6 +59,9 @@ class LeadOut(BaseModel):
     organization_id: uuid.UUID
     workspace_id: uuid.UUID
     owner_user_id: uuid.UUID
+    first_name: str
+    middle_name: Optional[str] = None
+    last_name: str
     full_name: str
     company_name: Optional[str] = None
     title: Optional[str] = None

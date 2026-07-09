@@ -30,6 +30,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 
 from app.core.csv_coerce import parse_amount_to_cents, parse_int
+from app.core.name_utils import compose_full_name
 from app.modules.account.schemas import VALID_STATUSES as ACCOUNT_STATUSES
 from app.modules.csvio import mapping as csv_mapping
 from app.modules.deal.schemas import VALID_PRIORITIES
@@ -42,6 +43,9 @@ MAX_ISSUE_ROWS = 500
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 _REQUIRED_FIELD = {"lead": "full_name", "account": "name", "deal": "name"}
+# Leads accept an explicit first_name + last_name mapping instead of a single
+# full_name column — see app.modules.lead.service.import_row.
+_LEAD_NAME_PARTS = ("first_name", "last_name")
 _EMAIL_FIELDS = {
     "lead": {"email"},
     "account": {"email"},
@@ -202,11 +206,28 @@ def _resolve_deal_pipeline_stage(
     return problems
 
 
-def _check_builtin(record_type: str, field: str, column: str, raw: str) -> dict | None:
+def _required_target_fields(record_type: str, builtin_map: dict[str, str]) -> list[str]:
+    """Target field(s) that must be non-empty for a row of *record_type* to import.
+
+    Leads accept either a single ``full_name`` column, or explicit
+    ``first_name`` + ``last_name`` columns instead — mirrors the priority
+    ``lead.service.import_row`` applies.
+    """
+    if record_type == "lead":
+        mapped_targets = set(builtin_map.values())
+        if "full_name" not in mapped_targets and set(_LEAD_NAME_PARTS) <= mapped_targets:
+            return list(_LEAD_NAME_PARTS)
+        return ["full_name"]
+    return [_REQUIRED_FIELD[record_type]]
+
+
+def _check_builtin(
+    record_type: str, field: str, column: str, raw: str, required_fields: list[str]
+) -> dict | None:
     """Return an issue dict for one mapped builtin cell, or None if fine."""
     value = (raw or "").strip()
 
-    if field == _REQUIRED_FIELD[record_type]:
+    if field in required_fields:
         if not value:
             return _issue(column, field, f"{field} is required — the row will fail", "error")
         return None
@@ -265,6 +286,28 @@ def _check_custom(cf_id: str, cf_type: str | None, column: str, raw: str) -> dic
     return None
 
 
+def _lead_dedupe_name(row: dict[str, str], cols: dict[str, str]) -> str:
+    """Compose the dedupe name for a lead row, mirroring import_row's priority:
+
+    a mapped ``full_name`` column wins; else compose from mapped
+    ``first_name``/``middle_name``/``last_name`` columns (empty if neither
+    first_name nor last_name is mapped).
+    """
+    full_name_col = cols.get("full_name")
+    if full_name_col:
+        return (row.get(full_name_col, "") or "").strip()
+    first_col = cols.get("first_name")
+    last_col = cols.get("last_name")
+    if not first_col and not last_col:
+        return ""
+    middle_col = cols.get("middle_name")
+    return compose_full_name(
+        row.get(first_col, "") if first_col else "",
+        row.get(middle_col, "") if middle_col else "",
+        row.get(last_col, "") if last_col else "",
+    )
+
+
 def import_dedupe_keys(
     record_type: str,
     rows: Iterable[tuple[int, dict[str, str]]],
@@ -283,7 +326,7 @@ def import_dedupe_keys(
     builtin_map, _custom, _tags = csv_mapping.split_targets(mappings)
     cols = {f: c for c, f in builtin_map.items()}
     email_col = cols.get("email") if record_type == "lead" else None
-    name_col = cols.get("full_name" if record_type == "lead" else "name")
+    name_col = cols.get("name") if record_type == "account" else None
 
     emails: set[str] = set()
     names: set[str] = set()
@@ -292,7 +335,10 @@ def import_dedupe_keys(
         if email:
             emails.add(email)
             continue
-        name = (row.get(name_col, "") if name_col else "").strip().lower()
+        if record_type == "lead":
+            name = _lead_dedupe_name(row, cols).strip().lower()
+        else:
+            name = (row.get(name_col, "") if name_col else "").strip().lower()
         if name:
             names.add(name)
     return sorted(emails), sorted(names)
@@ -319,7 +365,7 @@ def count_duplicate_rows(
     builtin_map, _custom, _tags = csv_mapping.split_targets(mappings)
     cols = {f: c for c, f in builtin_map.items()}
     email_col = cols.get("email") if record_type == "lead" else None
-    name_col = cols.get("full_name" if record_type == "lead" else "name")
+    name_col = cols.get("name") if record_type == "account" else None
 
     seen_emails: set[str] = set()
     seen_names: set[str] = set()
@@ -331,7 +377,10 @@ def count_duplicate_rows(
                 duplicates += 1
             seen_emails.add(email)
             continue
-        name = (row.get(name_col, "") if name_col else "").strip().lower()
+        if record_type == "lead":
+            name = _lead_dedupe_name(row, cols).strip().lower()
+        else:
+            name = (row.get(name_col, "") if name_col else "").strip().lower()
         if name:
             if name in existing_names or name in seen_names:
                 duplicates += 1
@@ -371,8 +420,9 @@ def validate_rows(
     builtin_map, custom_map, _tag_cols = csv_mapping.split_targets(mappings)
     defaults = defaults or {}
 
-    required = _REQUIRED_FIELD[record_type]
-    missing_required = [] if required in builtin_map.values() else [required]
+    required_fields = _required_target_fields(record_type, builtin_map)
+    mapped_targets = set(builtin_map.values())
+    missing_required = [f for f in required_fields if f not in mapped_targets]
 
     mapped_columns = list(builtin_map.keys()) + list(custom_map.keys())
     # field -> source column, for attributing row-level (pipeline/stage) issues.
@@ -388,7 +438,9 @@ def validate_rows(
         row_issues: list[dict] = []
 
         for column, field_name in builtin_map.items():
-            found = _check_builtin(record_type, field_name, column, row.get(column, ""))
+            found = _check_builtin(
+                record_type, field_name, column, row.get(column, ""), required_fields
+            )
             if found:
                 row_issues.append(found)
 

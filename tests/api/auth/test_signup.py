@@ -58,7 +58,8 @@ async def test_signup_endpoint_returns_201(signup_app) -> None:
                 json={
                     "email": "test@example.com",
                     "password": "password123",
-                    "full_name": "Test User",
+                    "first_name": "Test",
+                    "last_name": "User",
                 },
             )
 
@@ -86,7 +87,8 @@ async def test_signup_endpoint_duplicate_email(signup_app) -> None:
             json={
                 "email": "taken@example.com",
                 "password": "password123",
-                "full_name": "Test User",
+                "first_name": "Test",
+                "last_name": "User",
             },
         )
 

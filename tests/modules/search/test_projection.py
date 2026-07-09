@@ -99,8 +99,9 @@ async def _insert_parents(
     await session.execute(
         text(
             """
-            INSERT INTO users (id, email, full_name, status, created_at, updated_at)
-            VALUES (:id, :email, 'Test User', 'active', now(), now())
+            INSERT INTO users
+                (id, email, first_name, last_name, full_name, status, created_at, updated_at)
+            VALUES (:id, :email, 'Test', 'User', 'Test User', 'active', now(), now())
             """
         ),
         {"id": str(user_id), "email": f"testuser-{slug_suffix}@example.com"},
@@ -183,8 +184,11 @@ async def test_project_lead() -> None:
             text(
                 """
                 INSERT INTO leads (id, organization_id, workspace_id, owner_user_id,
-                                   full_name, company_name, updated_at, created_at)
-                VALUES (:id, :org, :ws, :owner, 'Alice Smith', 'Acme Corp', now(), now())
+                                   first_name, last_name, full_name, company_name,
+                                   updated_at, created_at)
+                VALUES
+                    (:id, :org, :ws, :owner, 'Alice', 'Smith', 'Alice Smith', 'Acme Corp',
+                     now(), now())
                 """
             ),
             {"id": str(lead_id), "org": str(org_id), "ws": str(ws_id), "owner": str(user_id)},
@@ -221,8 +225,11 @@ async def test_project_lead_email_subtitle() -> None:
             text(
                 """
                 INSERT INTO leads (id, organization_id, workspace_id, owner_user_id,
-                                   full_name, email, updated_at, created_at)
-                VALUES (:id, :org, :ws, :owner, 'Bob Jones', 'bob@example.com', now(), now())
+                                   first_name, last_name, full_name, email,
+                                   updated_at, created_at)
+                VALUES
+                    (:id, :org, :ws, :owner, 'Bob', 'Jones', 'Bob Jones', 'bob@example.com',
+                     now(), now())
                 """
             ),
             {"id": str(lead_id), "org": str(org_id), "ws": str(ws_id), "owner": str(user_id)},
@@ -254,8 +261,11 @@ async def test_project_lead_soft_deleted() -> None:
             text(
                 """
                 INSERT INTO leads (id, organization_id, workspace_id, owner_user_id,
-                                   full_name, deleted_at, updated_at, created_at)
-                VALUES (:id, :org, :ws, :owner, 'Deleted Person', now(), now(), now())
+                                   first_name, last_name, full_name,
+                                   deleted_at, updated_at, created_at)
+                VALUES
+                    (:id, :org, :ws, :owner, 'Deleted', 'Person', 'Deleted Person',
+                     now(), now(), now())
                 """
             ),
             {"id": str(lead_id), "org": str(org_id), "ws": str(ws_id), "owner": str(user_id)},

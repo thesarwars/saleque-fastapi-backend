@@ -163,11 +163,18 @@ async def _insert_org_ws_user(
     await session.execute(
         text(
             """
-            INSERT INTO users (id, email, full_name, status, created_at, updated_at)
-            VALUES (:id, :email, :name, 'active', now(), now())
+            INSERT INTO users
+                (id, email, first_name, last_name, full_name, status, created_at, updated_at)
+            VALUES (:id, :email, :first_name, :last_name, :name, 'active', now(), now())
             """
         ),
-        {"id": str(user_id), "email": f"{slug}@rls-test.example.com", "name": f"{label} User"},
+        {
+            "id": str(user_id),
+            "email": f"{slug}@rls-test.example.com",
+            "first_name": label,
+            "last_name": "User",
+            "name": f"{label} User",
+        },
     )
     await session.execute(
         text(
@@ -264,8 +271,9 @@ async def _insert_lead(
         text(
             """
             INSERT INTO leads (id, organization_id, workspace_id, owner_user_id,
-                full_name, source, status, currency, created_at, updated_at)
-            VALUES (:id, :org, :ws, :owner, :name, :source, 'Natural', 'USD', now(), now())
+                first_name, last_name, full_name, source, status, currency, created_at, updated_at)
+            VALUES (:id, :org, :ws, :owner, :first_name, :last_name, :name, :source,
+                'Natural', 'USD', now(), now())
             """
         ),
         {
@@ -273,6 +281,8 @@ async def _insert_lead(
             "org": str(org_id),
             "ws": str(ws_id),
             "owner": str(user_id),
+            "first_name": "Lead",
+            "last_name": str(lead_id),
             "name": f"Lead {lead_id}",
             "source": source,
         },

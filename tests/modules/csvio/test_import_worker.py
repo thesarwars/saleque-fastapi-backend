@@ -87,8 +87,9 @@ async def _insert_parents(session: AsyncSession) -> tuple[uuid.UUID, uuid.UUID, 
 
     await session.execute(
         text(
-            "INSERT INTO users (id, email, full_name, status, created_at, updated_at) "
-            "VALUES (:id, :email, 'ImportUser', 'active', now(), now())"
+            "INSERT INTO users "
+            "(id, email, first_name, last_name, full_name, status, created_at, updated_at) "
+            "VALUES (:id, :email, 'Import', 'User', 'ImportUser', 'active', now(), now())"
         ),
         {"id": str(user_id), "email": f"csvio-import-{suffix}@example.com"},
     )
