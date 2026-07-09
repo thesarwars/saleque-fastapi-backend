@@ -1,4 +1,4 @@
-"""Tests for POST /webhooks/stripe — EPIC-15 (STORY-056), T7.
+"""Tests for POST /webhooks/stripe — EPIC-15 (STORY-056, STORY-057), T7.
 
 100% statement + branch coverage of ``app.modules.subscription.api.webhooks``
 is a hard gate for this file — see the coordinator's coverage command in the
@@ -14,9 +14,9 @@ Approach
 - Redis is a tiny in-memory fake (``_FakeRedis``) supporting ``SET NX`` +
   ``DELETE`` semantics — deterministic, no live Redis dependency.
 - The DB session is an ``AsyncMock`` produced by a fake ``async_session_factory``
-  context manager; ``SubscriptionService`` / ``OrganizationService`` /
-  ``AuditLogService`` are patched at their defining modules (mirrors
-  ``tests/unit/modules/subscription/test_service.py`` /
+  context manager; ``SubscriptionService`` / ``CreditService`` /
+  ``OrganizationService`` / ``AuditLogService`` are patched at their defining
+  modules (mirrors ``tests/unit/modules/subscription/test_service.py`` /
   ``tests/workers/test_trash_purge.py``) so no real DB or Stripe network call
   ever happens.
 
@@ -37,6 +37,12 @@ Test inventory
 13. test_unknown_event_type_is_ignored_200
 14. test_replayed_event_is_a_noop
 15. test_handler_exception_releases_idempotency_key_and_500
+16. test_checkout_session_completed_credit_pack_grants_credits (STORY-057)
+17. test_checkout_session_completed_subscription_mode_ignored (STORY-057)
+18. test_checkout_session_completed_non_credit_pack_kind_ignored (STORY-057)
+19. test_checkout_session_completed_unknown_org_skips_grant (STORY-057)
+20. test_checkout_session_completed_invalid_pack_skips_grant (STORY-057)
+21. test_checkout_session_completed_resolves_org_via_customer_fallback (STORY-057)
 """
 
 from __future__ import annotations
@@ -123,6 +129,16 @@ def _fake_payment_method_object(*, pm_id: str = "pm_1", customer: str = "cus_1")
     return SimpleNamespace(id=pm_id, customer=customer)
 
 
+def _fake_checkout_session_object(
+    *,
+    session_id: str = "cs_1",
+    mode: str = "payment",
+    customer: Any = "cus_1",
+    metadata: dict[str, str] | None = None,
+) -> SimpleNamespace:
+    return SimpleNamespace(id=session_id, mode=mode, customer=customer, metadata=metadata or {})
+
+
 class FakeOrg:
     def __init__(self, *, id: uuid.UUID, plan_id: str = "free") -> None:
         self.id = id
@@ -132,6 +148,7 @@ class FakeOrg:
 def _org_service_mock(org: FakeOrg | None) -> AsyncMock:
     instance = AsyncMock()
     instance.get_by_stripe_customer_id = AsyncMock(return_value=org)
+    instance.get_organization = AsyncMock(return_value=org)
     return instance
 
 
@@ -498,6 +515,193 @@ async def test_payment_method_attached_dispatches_handler() -> None:
 
 
 # ===========================================================================
+# 16-21. checkout.session.completed dispatch (STORY-057, credit packs)
+# ===========================================================================
+
+
+@pytest.mark.asyncio
+async def test_checkout_session_completed_credit_pack_grants_credits() -> None:
+    app = _make_app()
+    org_id = uuid.uuid7()
+    org = FakeOrg(id=org_id)
+    obj = _fake_checkout_session_object(
+        session_id="cs_1",
+        mode="payment",
+        customer="cus_1",
+        metadata={"kind": "credit_pack", "organization_id": str(org_id), "pack": "500"},
+    )
+    event = _fake_event("checkout.session.completed", obj, event_id="evt_checkout_1")
+    session = _make_session()
+    fake_redis = _FakeRedis()
+
+    with (
+        patch(f"{_WEBHOOKS_MOD}.stripe_billing.construct_event", return_value=event),
+        patch(f"{_WEBHOOKS_MOD}.get_redis", return_value=fake_redis),
+        patch(f"{_WEBHOOKS_MOD}.async_session_factory", new=_fake_session_factory(session)),
+        patch(_ORG_SVC) as MockOrgSvc,
+        patch(f"{_WEBHOOKS_MOD}.CreditService") as MockCreditSvc,
+    ):
+        MockOrgSvc.return_value = _org_service_mock(org)
+        credit_instance = AsyncMock()
+        MockCreditSvc.return_value = credit_instance
+
+        response = await _post_webhook(app)
+
+    assert response.status_code == 200
+    credit_instance.grant_pack.assert_awaited_once_with(
+        org, 500, invoice_id=None, reason="stripe_checkout_session:cs_1"
+    )
+
+
+@pytest.mark.asyncio
+async def test_checkout_session_completed_subscription_mode_ignored() -> None:
+    """A subscription-mode checkout session must never trigger a credit grant."""
+    app = _make_app()
+    obj = _fake_checkout_session_object(
+        session_id="cs_2",
+        mode="subscription",
+        metadata={"kind": "credit_pack", "pack": "500"},
+    )
+    event = _fake_event("checkout.session.completed", obj, event_id="evt_checkout_2")
+    session = _make_session()
+    fake_redis = _FakeRedis()
+
+    with (
+        patch(f"{_WEBHOOKS_MOD}.stripe_billing.construct_event", return_value=event),
+        patch(f"{_WEBHOOKS_MOD}.get_redis", return_value=fake_redis),
+        patch(f"{_WEBHOOKS_MOD}.async_session_factory", new=_fake_session_factory(session)),
+        patch(f"{_WEBHOOKS_MOD}.CreditService") as MockCreditSvc,
+    ):
+        credit_instance = AsyncMock()
+        MockCreditSvc.return_value = credit_instance
+
+        response = await _post_webhook(app)
+
+    assert response.status_code == 200
+    credit_instance.grant_pack.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_checkout_session_completed_non_credit_pack_kind_ignored() -> None:
+    """A payment-mode session without ``metadata.kind == "credit_pack"`` is ignored."""
+    app = _make_app()
+    obj = _fake_checkout_session_object(session_id="cs_3", mode="payment", metadata={})
+    event = _fake_event("checkout.session.completed", obj, event_id="evt_checkout_3")
+    session = _make_session()
+    fake_redis = _FakeRedis()
+
+    with (
+        patch(f"{_WEBHOOKS_MOD}.stripe_billing.construct_event", return_value=event),
+        patch(f"{_WEBHOOKS_MOD}.get_redis", return_value=fake_redis),
+        patch(f"{_WEBHOOKS_MOD}.async_session_factory", new=_fake_session_factory(session)),
+        patch(f"{_WEBHOOKS_MOD}.CreditService") as MockCreditSvc,
+    ):
+        credit_instance = AsyncMock()
+        MockCreditSvc.return_value = credit_instance
+
+        response = await _post_webhook(app)
+
+    assert response.status_code == 200
+    credit_instance.grant_pack.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_checkout_session_completed_unknown_org_skips_grant() -> None:
+    app = _make_app()
+    obj = _fake_checkout_session_object(
+        session_id="cs_4",
+        mode="payment",
+        customer="cus_missing",
+        metadata={"kind": "credit_pack", "pack": "100"},
+    )
+    event = _fake_event("checkout.session.completed", obj, event_id="evt_checkout_4")
+    session = _make_session()
+    fake_redis = _FakeRedis()
+
+    with (
+        patch(f"{_WEBHOOKS_MOD}.stripe_billing.construct_event", return_value=event),
+        patch(f"{_WEBHOOKS_MOD}.get_redis", return_value=fake_redis),
+        patch(f"{_WEBHOOKS_MOD}.async_session_factory", new=_fake_session_factory(session)),
+        patch(_ORG_SVC) as MockOrgSvc,
+        patch(f"{_WEBHOOKS_MOD}.CreditService") as MockCreditSvc,
+    ):
+        MockOrgSvc.return_value = _org_service_mock(None)
+        credit_instance = AsyncMock()
+        MockCreditSvc.return_value = credit_instance
+
+        response = await _post_webhook(app)
+
+    assert response.status_code == 200
+    credit_instance.grant_pack.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_checkout_session_completed_invalid_pack_skips_grant() -> None:
+    app = _make_app()
+    org = FakeOrg(id=uuid.uuid7())
+    obj = _fake_checkout_session_object(
+        session_id="cs_5",
+        mode="payment",
+        metadata={"kind": "credit_pack", "organization_id": str(org.id), "pack": "250"},
+    )
+    event = _fake_event("checkout.session.completed", obj, event_id="evt_checkout_5")
+    session = _make_session()
+    fake_redis = _FakeRedis()
+
+    with (
+        patch(f"{_WEBHOOKS_MOD}.stripe_billing.construct_event", return_value=event),
+        patch(f"{_WEBHOOKS_MOD}.get_redis", return_value=fake_redis),
+        patch(f"{_WEBHOOKS_MOD}.async_session_factory", new=_fake_session_factory(session)),
+        patch(_ORG_SVC) as MockOrgSvc,
+        patch(f"{_WEBHOOKS_MOD}.CreditService") as MockCreditSvc,
+    ):
+        MockOrgSvc.return_value = _org_service_mock(org)
+        credit_instance = AsyncMock()
+        MockCreditSvc.return_value = credit_instance
+
+        response = await _post_webhook(app)
+
+    assert response.status_code == 200
+    credit_instance.grant_pack.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_checkout_session_completed_resolves_org_via_customer_fallback() -> None:
+    """No ``metadata.organization_id`` -> falls back to the session's customer id."""
+    app = _make_app()
+    org = FakeOrg(id=uuid.uuid7())
+    obj = _fake_checkout_session_object(
+        session_id="cs_6",
+        mode="payment",
+        customer="cus_fallback",
+        metadata={"kind": "credit_pack", "pack": "1000"},
+    )
+    event = _fake_event("checkout.session.completed", obj, event_id="evt_checkout_6")
+    session = _make_session()
+    fake_redis = _FakeRedis()
+
+    with (
+        patch(f"{_WEBHOOKS_MOD}.stripe_billing.construct_event", return_value=event),
+        patch(f"{_WEBHOOKS_MOD}.get_redis", return_value=fake_redis),
+        patch(f"{_WEBHOOKS_MOD}.async_session_factory", new=_fake_session_factory(session)),
+        patch(_ORG_SVC) as MockOrgSvc,
+        patch(f"{_WEBHOOKS_MOD}.CreditService") as MockCreditSvc,
+    ):
+        org_svc_instance = _org_service_mock(org)
+        MockOrgSvc.return_value = org_svc_instance
+        credit_instance = AsyncMock()
+        MockCreditSvc.return_value = credit_instance
+
+        response = await _post_webhook(app)
+
+    assert response.status_code == 200
+    org_svc_instance.get_by_stripe_customer_id.assert_awaited_once_with("cus_fallback")
+    credit_instance.grant_pack.assert_awaited_once_with(
+        org, 1000, invoice_id=None, reason="stripe_checkout_session:cs_6"
+    )
+
+
+# ===========================================================================
 # 13. Unknown event type -> ignored, 200
 # ===========================================================================
 
@@ -506,7 +710,7 @@ async def test_payment_method_attached_dispatches_handler() -> None:
 async def test_unknown_event_type_is_ignored_200() -> None:
     app = _make_app()
     event = _fake_event(
-        "checkout.session.completed", SimpleNamespace(id="cs_1"), event_id="evt_unknown_type"
+        "customer.updated", SimpleNamespace(id="cus_1"), event_id="evt_unknown_type"
     )
     session = _make_session()
     fake_redis = _FakeRedis()

@@ -130,6 +130,43 @@ class Settings(BaseSettings):
     stripe_price_gold_yearly: str = Field(
         default="price_dev_gold_yearly", alias="STRIPE_PRICE_GOLD_YEARLY"
     )
+    # Plan price catalog (STORY-058) — integer cents, keyed by (plan_id, cycle)
+    # in SubscriptionService._build_plan_catalog. Free is hardcoded at 0 cents
+    # (not a config field).
+    # mirrors the configured Stripe price (unit_amount)
+    plan_price_silver_monthly_cents: int = Field(
+        default=1900, alias="PLAN_PRICE_SILVER_MONTHLY_CENTS"
+    )
+    # mirrors the configured Stripe price (unit_amount)
+    plan_price_silver_yearly_cents: int = Field(
+        default=19000, alias="PLAN_PRICE_SILVER_YEARLY_CENTS"
+    )
+    # mirrors the configured Stripe price (unit_amount)
+    plan_price_gold_monthly_cents: int = Field(
+        default=4900, alias="PLAN_PRICE_GOLD_MONTHLY_CENTS"
+    )
+    # mirrors the configured Stripe price (unit_amount)
+    plan_price_gold_yearly_cents: int = Field(
+        default=49000, alias="PLAN_PRICE_GOLD_YEARLY_CENTS"
+    )
+
+    # Credit packs (STORY-057) — one-off Stripe Checkout purchases, pack size
+    # == credit count (100 / 500 / 1000).
+    stripe_price_pack_100: str = Field(default="price_dev_pack_100", alias="STRIPE_PRICE_PACK_100")
+    stripe_price_pack_500: str = Field(default="price_dev_pack_500", alias="STRIPE_PRICE_PACK_500")
+    stripe_price_pack_1000: str = Field(
+        default="price_dev_pack_1000", alias="STRIPE_PRICE_PACK_1000"
+    )
+    # mirrors the configured Stripe price (unit_amount)
+    pack_price_100_cents: int = Field(default=1000, alias="PACK_PRICE_100_CENTS")
+    # mirrors the configured Stripe price (unit_amount)
+    pack_price_500_cents: int = Field(default=4500, alias="PACK_PRICE_500_CENTS")
+    # mirrors the configured Stripe price (unit_amount)
+    pack_price_1000_cents: int = Field(default=8000, alias="PACK_PRICE_1000_CENTS")
+
+    # AI credits (STORY-057)
+    credit_monthly_free_total: int = Field(default=600, alias="CREDIT_MONTHLY_FREE_TOTAL")
+    credit_low_threshold_pct: int = Field(default=80, alias="CREDIT_LOW_THRESHOLD_PCT")
 
     # Attachment storage
     storage_backend: str = Field(default="local", alias="STORAGE_BACKEND")

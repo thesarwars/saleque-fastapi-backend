@@ -1,9 +1,16 @@
-"""Stripe webhook — EPIC-15 (STORY-056), T7.
+"""Stripe webhook — EPIC-15 (STORY-056, STORY-057), T7.
 
 Route: ``POST /webhooks/stripe`` (top-level, NOT under ``/api/internal`` —
 Stripe cannot present our internal bearer/session auth; the request body's
 HMAC signature IS the authentication, verified via
 ``app.integrations.stripe.construct_event``).
+
+STORY-057 additionally dispatches ``checkout.session.completed`` here for
+one-off credit-pack purchases (``session.mode == "payment"`` and
+``session.metadata.kind == "credit_pack"``) — see
+``_handle_checkout_session_completed`` below. Subscription checkout
+(``mode == "subscription"``) does not need this event: the subscription
+lifecycle is already driven by ``customer.subscription.*`` events.
 
 Reliability
 -----------
@@ -31,6 +38,7 @@ Reliability
 from __future__ import annotations
 
 import logging
+import uuid
 from typing import Any
 
 import stripe
@@ -42,6 +50,8 @@ from app.db.rls import apply_session_rls, reset_rls_context, set_rls_bypass
 from app.db.session import async_session_factory
 from app.integrations import stripe as stripe_billing
 from app.modules.audit_log.service import AuditLogService
+from app.modules.subscription.credit_service import CreditService
+from app.modules.subscription.schemas import CREDIT_PACK_SIZES
 from app.modules.subscription.service import SubscriptionService
 
 logger = logging.getLogger(__name__)
@@ -67,6 +77,7 @@ _PAYMENT_METHOD_EVENT_TYPES = frozenset(
         "payment_method.detached",
     }
 )
+_CHECKOUT_SESSION_EVENT_TYPES = frozenset({"checkout.session.completed"})
 
 
 @router.post("/webhooks/stripe", status_code=status.HTTP_200_OK)
@@ -136,8 +147,87 @@ async def _dispatch(session: AsyncSession, event: Any) -> None:
         await svc.apply_invoice_event(event)
     elif event_type in _PAYMENT_METHOD_EVENT_TYPES:
         await svc.apply_payment_method_event(event)
+    elif event_type in _CHECKOUT_SESSION_EVENT_TYPES:
+        await _handle_checkout_session_completed(session, event)
     else:
         logger.info("billing.webhook_ignored event_type=%s event_id=%s", event_type, event.id)
+
+
+async def _handle_checkout_session_completed(session: AsyncSession, event: Any) -> None:
+    """Handle ``checkout.session.completed`` for one-off credit-pack purchases.
+
+    Subscription checkouts (``mode == "subscription"``) are ignored here —
+    those are already fully driven by ``customer.subscription.*`` events.
+    Only a payment-mode session carrying ``metadata.kind == "credit_pack"``
+    (set by ``CreditService.create_credit_pack_checkout``) triggers a grant.
+    """
+    obj = event.data.object
+
+    if getattr(obj, "mode", None) != "payment":
+        logger.info(
+            "billing.checkout_session_ignored_mode event_id=%s mode=%s",
+            event.id,
+            getattr(obj, "mode", None),
+        )
+        return
+
+    metadata = getattr(obj, "metadata", None) or {}
+    if metadata.get("kind") != "credit_pack":
+        logger.info("billing.checkout_session_ignored_kind event_id=%s", event.id)
+        return
+
+    org = await _resolve_org_for_checkout_session(session, obj)
+    if org is None:
+        logger.warning("billing.checkout_session_unknown_org event_id=%s", event.id)
+        return
+
+    try:
+        pack = int(metadata.get("pack", ""))
+    except (TypeError, ValueError):
+        pack = None
+    if pack not in CREDIT_PACK_SIZES:
+        logger.warning(
+            "billing.checkout_session_invalid_pack event_id=%s pack=%s",
+            event.id,
+            metadata.get("pack"),
+        )
+        return
+
+    await CreditService(session).grant_pack(
+        org,
+        pack,
+        invoice_id=None,
+        reason=f"stripe_checkout_session:{obj.id}",
+    )
+
+
+async def _resolve_org_for_checkout_session(session: AsyncSession, obj: Any) -> Any | None:
+    """Resolve the org for a checkout session via its metadata or Stripe customer id.
+
+    Prefers ``metadata.organization_id`` (set at checkout-creation time — no
+    Stripe round-trip needed); falls back to the session's ``customer`` id
+    via ``OrganizationService.get_by_stripe_customer_id`` if metadata is
+    missing or stale.
+    """
+    from app.modules.organization.service import OrganizationService
+
+    org_service = OrganizationService(session)
+    metadata = getattr(obj, "metadata", None) or {}
+
+    org_id_str = metadata.get("organization_id")
+    if org_id_str:
+        try:
+            org = await org_service.get_organization(uuid.UUID(org_id_str))
+        except ValueError:
+            org = None
+        if org is not None:
+            return org
+
+    customer = getattr(obj, "customer", None)
+    if customer is None:
+        return None
+    customer_id = customer if isinstance(customer, str) else getattr(customer, "id", customer)
+    return await org_service.get_by_stripe_customer_id(customer_id)
 
 
 async def _resolve_org_for_subscription_event(session: AsyncSession, event: Any) -> Any | None:

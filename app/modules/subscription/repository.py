@@ -1,24 +1,25 @@
-"""Subscription module repositories — EPIC-15 (STORY-056).
+"""Subscription module repositories — EPIC-15 (STORY-056, STORY-057).
 
 One repository class per table (mirrors the module's one-repo-per-table
 convention — see ``app.modules.attachment.repository`` /
 ``app.modules.notification.repository`` / ``app.modules.calendar.repository``).
 
-All three tables are org-scoped only; the session-level RLS GUC
+All five tables are org-scoped only; the session-level RLS GUC
 (``app.organization_id``) enforces isolation for normal (non-bypass)
 sessions — every method here ALSO takes ``organization_id`` explicitly where
 relevant, matching the project's defence-in-depth convention.
 
 Idempotency: writes driven by Stripe webhooks use PostgreSQL
-``INSERT ... ON CONFLICT ... DO UPDATE`` keyed on the table's
-``stripe_*_id`` unique constraint, so a replayed webhook event is a no-op
-write to the SAME row rather than a duplicate insert (mirrors
-``app.modules.calendar.repository``'s upsert style).
+``INSERT ... ON CONFLICT ... DO UPDATE`` (or ``DO NOTHING`` for the
+credit-balance lazy-create) keyed on the table's unique constraint, so a
+replayed webhook event is a no-op write to the SAME row rather than a
+duplicate insert (mirrors ``app.modules.calendar.repository``'s upsert
+style). ``credit_ledger`` is append-only — see ``CreditLedgerRepository``.
 
 Modular-monolith boundary: this module never imports
 ``app.modules.organization.models`` / ``OrganizationRepository`` — see
-``service.py`` for the only sanctioned cross-module path
-(``OrganizationService``).
+``service.py`` / ``credit_service.py`` for the only sanctioned cross-module
+path (``OrganizationService``).
 """
 
 from __future__ import annotations
@@ -27,12 +28,18 @@ import datetime
 import uuid
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.uuid import generate_uuid7
-from app.modules.subscription.models import BillingMethod, Invoice, Subscription
+from app.modules.subscription.models import (
+    BillingMethod,
+    CreditBalance,
+    CreditLedger,
+    Invoice,
+    Subscription,
+)
 
 
 class SubscriptionRepository:
@@ -182,6 +189,155 @@ class InvoiceRepository:
         row = result.scalar_one()
         await self._session.flush()
         return row
+
+
+class CreditBalanceRepository:
+    """Repository for the ``credit_balances`` singleton-per-org cache row."""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self._session = session
+
+    async def get(self, organization_id: uuid.UUID) -> CreditBalance | None:
+        result = await self._session.execute(
+            select(CreditBalance).where(CreditBalance.organization_id == organization_id)
+        )
+        return result.scalar_one_or_none()
+
+    async def create_if_missing(
+        self,
+        *,
+        organization_id: uuid.UUID,
+        monthly_free_total: int,
+        cycle_reset_at: datetime.datetime,
+    ) -> CreditBalance:
+        """Lazily insert the org's balance row; a no-op if one already exists.
+
+        ON CONFLICT target: the PK (``organization_id``) itself — so a race
+        between two concurrent lazy-creates for the same org resolves to a
+        single row, and the loser simply re-reads it.
+        """
+        now = datetime.datetime.now(datetime.UTC)
+        stmt = (
+            pg_insert(CreditBalance)
+            .values(
+                organization_id=organization_id,
+                monthly_free_total=monthly_free_total,
+                monthly_free_used=0,
+                additional_credits_total=0,
+                additional_credits_used=0,
+                auto_recharge_enabled=False,
+                auto_recharge_pack_size=None,
+                cycle_reset_at=cycle_reset_at,
+                updated_at=now,
+            )
+            .on_conflict_do_nothing(index_elements=[CreditBalance.organization_id])
+            .returning(CreditBalance)
+        )
+        result = await self._session.execute(stmt, execution_options={"populate_existing": True})
+        row = result.scalar_one_or_none()
+        if row is None:
+            row = await self.get(organization_id)
+        await self._session.flush()
+        assert row is not None, "credit_balances row must exist after create_if_missing"
+        return row
+
+    async def increment_additional_total(
+        self, organization_id: uuid.UUID, delta: int
+    ) -> CreditBalance:
+        """Add *delta* credits to ``additional_credits_total`` (STORY-057 grant_pack)."""
+        stmt = (
+            update(CreditBalance)
+            .where(CreditBalance.organization_id == organization_id)
+            .values(
+                additional_credits_total=CreditBalance.additional_credits_total + delta,
+                updated_at=datetime.datetime.now(datetime.UTC),
+            )
+            .returning(CreditBalance)
+        )
+        result = await self._session.execute(stmt, execution_options={"populate_existing": True})
+        row = result.scalar_one()
+        await self._session.flush()
+        return row
+
+    async def set_auto_recharge(
+        self, organization_id: uuid.UUID, *, enabled: bool, pack_size: int | None
+    ) -> CreditBalance:
+        stmt = (
+            update(CreditBalance)
+            .where(CreditBalance.organization_id == organization_id)
+            .values(
+                auto_recharge_enabled=enabled,
+                auto_recharge_pack_size=pack_size,
+                updated_at=datetime.datetime.now(datetime.UTC),
+            )
+            .returning(CreditBalance)
+        )
+        result = await self._session.execute(stmt, execution_options={"populate_existing": True})
+        row = result.scalar_one()
+        await self._session.flush()
+        return row
+
+
+class CreditLedgerRepository:
+    """Repository for the append-only ``credit_ledger`` table.
+
+    Rows are never updated after insert — corrections are new rows
+    (``kind='refund'`` / ``kind='admin_adjust'``); this repository therefore
+    exposes no update method.
+    """
+
+    def __init__(self, session: AsyncSession) -> None:
+        self._session = session
+
+    async def append(
+        self,
+        *,
+        organization_id: uuid.UUID,
+        kind: str,
+        delta: int,
+        bucket: str,
+        reason: str | None = None,
+        invoice_id: uuid.UUID | None = None,
+        created_by: uuid.UUID | None = None,
+    ) -> CreditLedger:
+        row = CreditLedger(
+            id=generate_uuid7(),
+            organization_id=organization_id,
+            kind=kind,
+            delta=delta,
+            bucket=bucket,
+            reason=reason,
+            invoice_id=invoice_id,
+            created_by=created_by,
+        )
+        self._session.add(row)
+        await self._session.flush()
+        return row
+
+    async def get_by_reason(
+        self, organization_id: uuid.UUID, *, kind: str, reason: str
+    ) -> CreditLedger | None:
+        """Look up an existing ledger row by its idempotency key (``reason``).
+
+        Used by ``CreditService.grant_pack`` to guard against granting the
+        same Stripe checkout session's credits twice.
+        """
+        result = await self._session.execute(
+            select(CreditLedger).where(
+                CreditLedger.organization_id == organization_id,
+                CreditLedger.kind == kind,
+                CreditLedger.reason == reason,
+            )
+        )
+        return result.scalars().first()
+
+    async def list_for_org(self, organization_id: uuid.UUID) -> list[CreditLedger]:
+        result = await self._session.execute(
+            select(CreditLedger)
+            .where(CreditLedger.organization_id == organization_id)
+            .order_by(CreditLedger.created_at.desc())
+        )
+        return list(result.scalars().all())
 
 
 class BillingMethodRepository:

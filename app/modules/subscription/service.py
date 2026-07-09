@@ -2,7 +2,10 @@
 
 Owns Stripe customer / subscription / invoice / payment-method lifecycle for
 the THREE tables this module owns (``subscriptions``, ``billing_methods``,
-``invoices``).
+``invoices``). Credit balance/ledger (``credit_balances``, ``credit_ledger``)
+are owned by the sibling ``CreditService`` (STORY-057, same module) — see
+``_credit_service()`` below, used only by ``get_billing_summary`` to
+populate its ``credits`` slice.
 
 Modular-monolith boundary
 --------------------------
@@ -40,10 +43,19 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings, get_settings
 from app.integrations import stripe as stripe_billing
+from app.modules.subscription.credit_service import CreditService
 from app.modules.subscription.repository import (
     BillingMethodRepository,
     InvoiceRepository,
     SubscriptionRepository,
+)
+from app.modules.subscription.schemas import (
+    BillingMethodOut,
+    BillingSummaryOut,
+    InvoiceOut,
+    PlanCatalogItemOut,
+    PlanCatalogOut,
+    PlanSummaryOut,
 )
 
 logger = logging.getLogger(__name__)
@@ -61,6 +73,7 @@ class _OrgLike(Protocol):
     id: uuid.UUID
     name: str
     stripe_customer_id: str | None
+    default_currency: str
 
 
 # Stripe subscription.status -> local app-level status. 'resumed' is NOT a
@@ -111,6 +124,14 @@ def _epoch_to_dt_or_none(ts: int | None) -> datetime.datetime | None:
     return _epoch_to_dt(ts) if ts is not None else None
 
 
+#: plan_id -> display name for the Billing page's Plan Summary card.
+_PLAN_DISPLAY_NAMES: dict[str, str] = {"silver": "Silver", "gold": "Gold"}
+
+
+def _plan_display_name(plan_id: str) -> str:
+    return _PLAN_DISPLAY_NAMES.get(plan_id, plan_id.title())
+
+
 class SubscriptionService:
     def __init__(self, session: AsyncSession, settings: Settings | None = None) -> None:
         self._session = session
@@ -119,6 +140,7 @@ class SubscriptionService:
         self._invoices = InvoiceRepository(session)
         self._billing_methods = BillingMethodRepository(session)
         self._price_to_plan, self._plan_to_price = self._build_price_maps(self._settings)
+        self._plan_catalog = self._build_plan_catalog(self._settings)
 
     @staticmethod
     def _build_price_maps(
@@ -132,6 +154,20 @@ class SubscriptionService:
         }
         plan_to_price = {plan_cycle: price for price, plan_cycle in price_to_plan.items()}
         return price_to_plan, plan_to_price
+
+    @staticmethod
+    def _build_plan_catalog(settings: Settings) -> dict[tuple[str, str], int]:
+        """Config-driven, integer-cents plan price catalog keyed by (plan_id, cycle).
+
+        Free is hardcoded at 0 cents elsewhere (not a config field — see the
+        free/no-subscription slice in ``get_billing_summary``).
+        """
+        return {
+            ("silver", "monthly"): settings.plan_price_silver_monthly_cents,
+            ("silver", "yearly"): settings.plan_price_silver_yearly_cents,
+            ("gold", "monthly"): settings.plan_price_gold_monthly_cents,
+            ("gold", "yearly"): settings.plan_price_gold_yearly_cents,
+        }
 
     def _org_service(self) -> Any:
         """Lazy import — the ONLY path this module uses to touch organizations."""
@@ -339,4 +375,87 @@ class SubscriptionService:
             exp_month=int(getattr(card, "exp_month", 0)) if card is not None else 0,
             exp_year=int(getattr(card, "exp_year", 0)) if card is not None else 0,
             is_primary=False,
+        )
+
+    # ------------------------------------------------------------------
+    # Billing summary (read-only, STORY-058)
+    # ------------------------------------------------------------------
+
+    def _credit_service(self) -> CreditService:
+        """Same-module import (not lazy — no cross-module boundary here)."""
+        return CreditService(self._session, self._settings)
+
+    async def get_billing_summary(self, org: _OrgLike) -> BillingSummaryOut:
+        """Aggregate the org's plan, billing methods, recent invoices, and credits.
+
+        Read-only for the plan/methods/invoices slices — no Stripe call is
+        made there. The credits slice calls ``CreditService.get_credit_summary``,
+        which LAZILY CREATES the org's ``credit_balances`` row on first read
+        (STORY-057) — so unlike the other slices, this one write can happen
+        under the hood; the caller must still ``session.commit()`` (or the
+        create is rolled back) since this method itself never commits.
+        """
+        currency = getattr(org, "default_currency", None) or "USD"
+        sub = await self._subscriptions.get_by_org(org.id)
+        if sub is None:
+            plan = PlanSummaryOut(
+                plan_id="free",
+                name="Free",
+                price_cents=0,
+                currency=currency,
+                cycle=None,
+                status="free",
+                current_period_end=None,
+                cancel_at_period_end=False,
+                trial_end=None,
+            )
+        else:
+            plan = PlanSummaryOut(
+                plan_id=sub.plan_id,
+                name=_plan_display_name(sub.plan_id),
+                price_cents=self._plan_catalog.get((sub.plan_id, sub.cycle), 0),
+                currency=currency,
+                cycle=sub.cycle,
+                status=sub.status,
+                current_period_end=sub.current_period_end,
+                cancel_at_period_end=sub.cancel_at_period_end,
+                trial_end=sub.trial_end,
+            )
+
+        methods = await self._billing_methods.list_for_org(org.id)
+        invoices = await self._invoices.get_by_org(org.id)
+        credits = await self._credit_service().get_credit_summary(org)
+
+        return BillingSummaryOut(
+            plan=plan,
+            methods=[BillingMethodOut.model_validate(m) for m in methods],
+            invoices=[InvoiceOut.model_validate(i) for i in invoices[:10]],
+            credits=credits,
+        )
+
+    # ------------------------------------------------------------------
+    # Plan catalog (read-only, STORY-058)
+    # ------------------------------------------------------------------
+
+    async def get_plan_catalog(self, org: _OrgLike) -> PlanCatalogOut:
+        """Return the 4 paid (plan_id, cycle) offerings for the Upgrade dialog.
+
+        Sourced from ``self._plan_catalog`` (built once in ``__init__`` via
+        ``_build_plan_catalog``) — the same single source of truth
+        ``get_billing_summary`` uses for ``price_cents``. ``currency`` is
+        derived the same way as ``get_billing_summary``: the org's
+        ``default_currency``, falling back to ``"USD"``.
+        """
+        currency = getattr(org, "default_currency", None) or "USD"
+        return PlanCatalogOut(
+            plans=[
+                PlanCatalogItemOut(
+                    plan_id=plan_id,
+                    name=_plan_display_name(plan_id),
+                    cycle=cycle,
+                    price_cents=price_cents,
+                    currency=currency,
+                )
+                for (plan_id, cycle), price_cents in self._plan_catalog.items()
+            ]
         )

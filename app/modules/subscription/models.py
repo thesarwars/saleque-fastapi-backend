@@ -1,20 +1,27 @@
-"""ORM models for the subscription module — EPIC-15 (STORY-056).
+"""ORM models for the subscription module — EPIC-15 (STORY-056, STORY-057).
 
-Three org-scoped tables mirroring migration ``033_epic15_billing`` and
-``dev-docs-main/specs/schemas/{subscriptions,billing_methods,invoices}.md``
-1:1. All three are org-scoped only (no ``workspace_id`` — billing is an
-organization-level concern) — they use ``UUIDPrimaryKey`` + ``Timestamped``
-only, never ``Tenanted`` (adds workspace_id) or ``SoftDelete`` (adds
-purged_at / trash-listing semantics that do not apply to billing mirrors).
+Five org-scoped tables mirroring migrations ``033_epic15_billing`` /
+``035_epic15_credits`` and ``dev-docs-main/specs/schemas/
+{subscriptions,billing_methods,invoices,credit_balances,credit_ledger}.md``
+(the latter two adapted to this codebase's organization-scoped tenancy — see
+``credit_balances``/``credit_ledger`` below). All five are org-scoped only
+(no ``workspace_id`` — billing is an organization-level concern) — they use
+``UUIDPrimaryKey`` + ``Timestamped`` only where the schema doc calls for both
+``id`` and ``created_at``/``updated_at``; ``CreditBalance`` is a singleton
+cache row keyed directly on ``organization_id`` (no surrogate ``id``, no
+``created_at`` — matches ``credit_balances.md`` exactly). None of the five
+use ``Tenanted`` (adds workspace_id) or ``SoftDelete`` (adds purged_at /
+trash-listing semantics that do not apply to billing mirrors or an
+append-only ledger).
 
 Modular-monolith boundary
 --------------------------
-This module may only touch its own three tables. It never imports
+This module may only touch its own tables. It never imports
 ``app.modules.organization.models`` — cross-module organization reads/writes
-go exclusively through ``OrganizationService`` (see ``service.py``).
-``organization_id`` here is a plain UUID column with a DB-level foreign key
-(added by the migration); there is no ORM-level ``relationship()`` to
-``Organization``.
+go exclusively through ``OrganizationService`` (see ``service.py`` /
+``credit_service.py``). ``organization_id`` here is a plain UUID column with
+a DB-level foreign key (added by the migration); there is no ORM-level
+``relationship()`` to ``Organization``.
 """
 
 from __future__ import annotations
@@ -22,7 +29,17 @@ from __future__ import annotations
 import datetime
 import uuid
 
-from sqlalchemy import BigInteger, Boolean, DateTime, ForeignKey, Index, SmallInteger, Text
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    SmallInteger,
+    Text,
+    func,
+)
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -121,3 +138,73 @@ class Invoice(Base, UUIDPrimaryKey, Timestamped):
         DateTime(timezone=True), nullable=True
     )
     pdf_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class CreditBalance(Base):
+    """Cached AI-credit balance — one row per organization (STORY-057).
+
+    Adapted from ``dev-docs-main/specs/schemas/credit_balances.md``: the
+    schema doc's ``workspace_id`` PK is replaced with ``organization_id`` to
+    match this codebase's organization-scoped billing tables (see the
+    module docstring / migration design notes). No surrogate ``id`` and no
+    ``created_at`` — a singleton cache row, matching the schema doc 1:1
+    otherwise. Always derived from + reconcilable against ``credit_ledger``;
+    never the source of truth on its own.
+    """
+
+    __tablename__ = "credit_balances"
+
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("organizations.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    monthly_free_total: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    monthly_free_used: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    additional_credits_total: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    additional_credits_used: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    auto_recharge_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    auto_recharge_pack_size: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    cycle_reset_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    updated_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
+class CreditLedger(Base, UUIDPrimaryKey):
+    """Append-only ledger of AI credit movements (STORY-057).
+
+    Adapted from ``dev-docs-main/specs/schemas/credit_ledger.md``:
+    ``workspace_id`` -> ``organization_id`` (see module docstring). The
+    schema doc's ``ai_call_id`` column/index is intentionally omitted here —
+    ``ai_calls`` (EPIC-12, AI hub) does not exist yet in this codebase; it
+    can be added by a later migration once that table lands. Never updated
+    after insert; corrections are new rows (``refund``, ``admin_adjust``).
+    """
+
+    __tablename__ = "credit_ledger"
+    __table_args__ = (
+        # Physical index (migration) additionally orders created_at DESC —
+        # DB-only metadata, mirrors invoices' ix_invoices_org_issued_at split.
+        Index("ix_credit_ledger_org_created_at", "organization_id", "created_at"),
+        Index("ix_credit_ledger_kind", "kind"),
+    )
+
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    kind: Mapped[str] = mapped_column(Text, nullable=False)
+    delta: Mapped[int] = mapped_column(Integer, nullable=False)
+    bucket: Mapped[str] = mapped_column(Text, nullable=False)
+    reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    invoice_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("invoices.id", ondelete="SET NULL"), nullable=True
+    )
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
