@@ -68,6 +68,7 @@ class IntegrationService:
         workspace_id: uuid.UUID,
         organization_id: uuid.UUID,
         row: WorkspaceIntegration | None,
+        user_id: uuid.UUID | None = None,
     ) -> AdapterContext:
         """Build an AdapterContext for the given workspace scope and row."""
         return AdapterContext(
@@ -78,23 +79,41 @@ class IntegrationService:
             crypto=self._crypto,
             row=row,
             settings=self._settings,
+            user_id=user_id,
         )
+
+    @staticmethod
+    async def _resolve_status(
+        adapter: Adapter,
+        ctx: AdapterContext,
+        row: WorkspaceIntegration | None,
+    ) -> str:
+        """Resolve the card status for *adapter*, in precedence order:
+
+          1. ``adapter.live_status(ctx)`` — live external state (subscription,
+             calendar connection) when the adapter overrides it (Stripe, Google).
+          2. Stored row status when a live row exists (Slack today).
+          3. ``display["default_status"]`` when the adapter declares a custom
+             default (e.g. 'coming_soon' for integrations not yet live).
+          4. 'disconnected' otherwise.
+        """
+        live = await adapter.live_status(ctx)
+        if live is not None:
+            return live
+        if row is not None:
+            return row.status
+        return adapter.display.get("default_status", "disconnected")
 
     @staticmethod
     def _card_from_adapter_and_row(
         adapter: Adapter,
         row: WorkspaceIntegration | None,
+        status: str,
     ) -> IntegrationCard:
-        """Build an IntegrationCard by merging adapter display data with the stored row.
-
-        Status precedence:
-          - Stored row status when a live row exists.
-          - ``display["default_status"]`` when the adapter declares a custom
-            default (e.g. 'coming_soon' for integrations not yet live).
-          - 'disconnected' otherwise.
+        """Build an IntegrationCard from adapter display data, the stored row,
+        and an already-resolved ``status`` (see ``_resolve_status``).
         """
         disp = adapter.display
-        status = row.status if row is not None else disp.get("default_status", "disconnected")
 
         return IntegrationCard(
             kind=adapter.kind,
@@ -111,12 +130,24 @@ class IntegrationService:
     # List — merges adapter catalog with stored rows
     # ------------------------------------------------------------------
 
-    async def list(self, workspace_id: uuid.UUID) -> IntegrationListResponse:
+    async def list(
+        self,
+        workspace_id: uuid.UUID,
+        organization_id: uuid.UUID,
+        user_id: uuid.UUID | None,
+    ) -> IntegrationListResponse:
         """Return a card for every registered integration kind.
 
         Fetches stored rows once, then merges them with the adapter catalog.
         When ``ADAPTERS`` is empty (before T5/T6 register entries) an empty
         list is returned — this is the expected state during development.
+
+        Each card's status reflects ``adapter.live_status(ctx)`` when the
+        adapter overrides it (e.g. Stripe reads the org's subscription plan,
+        Google reads *user_id*'s Calendar connection) — see
+        ``_resolve_status``. ``organization_id``/``user_id`` are needed to
+        build that context even though the previous (pre-live-status)
+        implementation only needed the stored rows.
 
         Result order follows ADAPTERS insertion order (dict is ordered in
         Python 3.7+; T5/T6 control ordering by the order they register).
@@ -126,10 +157,12 @@ class IntegrationService:
             for row in await self._repo.list_for_workspace(workspace_id)
         }
 
-        cards: list[IntegrationCard] = [
-            self._card_from_adapter_and_row(adapter, stored.get(kind))
-            for kind, adapter in ADAPTERS.items()
-        ]
+        cards: list[IntegrationCard] = []
+        for kind, adapter in ADAPTERS.items():
+            row = stored.get(kind)
+            ctx = self._make_ctx(workspace_id, organization_id, row, user_id)
+            status = await self._resolve_status(adapter, ctx, row)
+            cards.append(self._card_from_adapter_and_row(adapter, row, status))
 
         return IntegrationListResponse(items=cards)
 
@@ -140,17 +173,23 @@ class IntegrationService:
     async def get(
         self,
         workspace_id: uuid.UUID,
+        organization_id: uuid.UUID,
         kind: str,
+        user_id: uuid.UUID | None = None,
     ) -> IntegrationCard:
         """Return the card for a single integration kind.
 
         Raises AppError(404) when *kind* is not a registered adapter.
         Does NOT raise when the integration is not yet installed (row is None)
-        — it returns a card with status='disconnected' or adapter default.
+        — it returns a card with status='disconnected' or adapter default
+        (subject to ``adapter.live_status()`` override — see
+        ``_resolve_status``).
         """
         adapter = get_adapter(kind)
         row = await self._repo.get_by_kind(workspace_id, kind)
-        return self._card_from_adapter_and_row(adapter, row)
+        ctx = self._make_ctx(workspace_id, organization_id, row, user_id)
+        status = await self._resolve_status(adapter, ctx, row)
+        return self._card_from_adapter_and_row(adapter, row, status)
 
     # ------------------------------------------------------------------
     # Connect

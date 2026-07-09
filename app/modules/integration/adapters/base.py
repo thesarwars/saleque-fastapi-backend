@@ -47,6 +47,10 @@ class AdapterContext:
                       (e.g. the first call to connect())
     settings        : app Settings instance; supplies provider client_id / secrets
                       and OAuth redirect URIs without hard-coding them in adapters
+    user_id         : the acting user, when known; required for per-user
+                      integrations (e.g. Google Calendar's live_status()) and
+                      None for workspace-scoped-only call sites (e.g. the Slack
+                      OAuth callback, background notify()).
     """
 
     session: AsyncSession
@@ -56,6 +60,7 @@ class AdapterContext:
     crypto: TokenCrypto
     row: WorkspaceIntegration | None
     settings: Settings
+    user_id: uuid.UUID | None = None
 
 
 class Adapter(ABC):
@@ -204,3 +209,10 @@ class Adapter(ABC):
         ``ctx.row`` is guaranteed to be non-None when this method is called
         (the service skips notify when row is None or status != 'connected').
         """
+
+    async def live_status(self, ctx: AdapterContext) -> str | None:
+        """Optionally compute status from live external state (subscription,
+        calendar connection). Return None to fall back to the stored row
+        status / default_status. Default: no override.
+        """
+        return None
