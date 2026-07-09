@@ -23,21 +23,29 @@ StripeAdapter
 16.  test_stripe_connect_raises_422                 — connect raises E_NOT_AVAILABLE (422).
 17.  test_stripe_disconnect_raises_422              — disconnect raises E_NOT_AVAILABLE (422).
 18.  test_stripe_update_config_raises_422           — update_config raises E_NOT_AVAILABLE.
-19.  test_stripe_config_returns_free_plan           — config returns dict with plan='free'.
+19.  test_stripe_config_returns_free_plan_when_org_has_no_plan — config plan='free' fallback.
+27.  test_stripe_config_returns_real_paid_plan       — config returns the org's real plan_id.
+28.  test_stripe_live_status_connected_for_paid_plan — silver/gold plan → 'connected'.
+29.  test_stripe_live_status_disconnected_for_free_or_none_plan — free/None → 'disconnected'.
 
 GoogleAdapter
 20.  test_google_connect_raises_422                 — connect raises E_NOT_AVAILABLE (422).
 21.  test_google_disconnect_raises_422              — disconnect raises E_NOT_AVAILABLE (422).
 22.  test_google_update_config_raises_422           — update_config raises E_NOT_AVAILABLE.
 23.  test_google_config_raises_422                  — config raises E_NOT_AVAILABLE (422).
-24.  test_google_default_status_coming_soon         — default_status is 'coming_soon'.
+24.  test_google_default_status_disconnected        — default_status is 'disconnected'.
 25.  test_google_notify_is_noop                     — notify returns without raising.
 26.  test_stripe_notify_is_noop                     — notify returns without raising.
+30.  test_google_live_status_none_when_no_user       — user_id=None → None (fallback).
+31.  test_google_live_status_connected_when_active_connection — active conn → 'connected'.
+32.  test_google_live_status_disconnected_when_no_active_connection — none → 'disconnected'.
+33.  test_google_live_status_none_when_calendar_not_configured — 422 gate → None (fallback).
 """
 
 from __future__ import annotations
 
 import uuid
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -45,6 +53,7 @@ import pytest
 from app.core.config import Settings
 from app.core.exceptions import AppError
 from app.integrations.token_crypto import TokenCrypto
+from app.modules.calendar.schemas import CalendarStatusResponse
 from app.modules.integration.adapters.base import AdapterContext
 from app.modules.integration.adapters.google import GoogleAdapter
 from app.modules.integration.adapters.slack import SlackAdapter
@@ -62,6 +71,8 @@ from cryptography.fernet import Fernet
 _TEST_FERNET_KEY = Fernet.generate_key().decode()
 _ORG_ID = uuid.uuid7()
 _WS_ID = uuid.uuid7()
+_ORG_SVC = "app.modules.organization.service.OrganizationService"
+_CAL_SVC = "app.modules.calendar.service.CalendarService"
 
 
 def _make_settings(*, slack_enabled: bool = False) -> Settings:
@@ -101,20 +112,23 @@ def _make_ctx(
     settings: Settings | None = None,
     row: WorkspaceIntegration | None = None,
     crypto: TokenCrypto | None = None,
+    session: AsyncMock | None = None,
+    user_id: uuid.UUID | None = None,
 ) -> AdapterContext:
-    session = AsyncMock()
+    _session = session if session is not None else AsyncMock()
     repo = AsyncMock(spec=IntegrationRepository)
     repo.update = AsyncMock(return_value=row)
     _settings = settings or _make_settings()
     _crypto = crypto or TokenCrypto(_TEST_FERNET_KEY)
     return AdapterContext(
-        session=session,
+        session=_session,
         workspace_id=_WS_ID,
         organization_id=_ORG_ID,
         repository=repo,
         crypto=_crypto,
         row=row,
         settings=_settings,
+        user_id=user_id,
     )
 
 
@@ -398,13 +412,30 @@ class TestStripeAdapter:
         assert exc_info.value.status_code == 422
 
     @pytest.mark.asyncio
-    async def test_stripe_config_returns_free_plan(self) -> None:
+    async def test_stripe_config_returns_free_plan_when_org_has_no_plan(self) -> None:
         adapter = StripeAdapter()
         ctx = _make_ctx(row=_make_row())
-        result = await adapter.config(ctx)
+        fake_org = SimpleNamespace(plan_id=None)
+        with patch(_ORG_SVC) as MockOrgSvc:
+            instance = AsyncMock()
+            instance.get_organization = AsyncMock(return_value=fake_org)
+            MockOrgSvc.return_value = instance
+            result = await adapter.config(ctx)
         assert result["plan"] == "free"
         assert "mrr" in result
         assert result["mrr"] is None
+
+    @pytest.mark.asyncio
+    async def test_stripe_config_returns_real_paid_plan(self) -> None:
+        adapter = StripeAdapter()
+        ctx = _make_ctx(row=_make_row())
+        fake_org = SimpleNamespace(plan_id="gold")
+        with patch(_ORG_SVC) as MockOrgSvc:
+            instance = AsyncMock()
+            instance.get_organization = AsyncMock(return_value=fake_org)
+            MockOrgSvc.return_value = instance
+            result = await adapter.config(ctx)
+        assert result["plan"] == "gold"
 
     @pytest.mark.asyncio
     async def test_stripe_notify_is_noop(self) -> None:
@@ -412,6 +443,33 @@ class TestStripeAdapter:
         ctx = _make_ctx(row=_make_row())
         # Must return without raising
         await adapter.notify(ctx, DEAL_WON, {"deal_name": "Test"})
+
+
+class TestStripeAdapterLiveStatus:
+    @pytest.mark.asyncio
+    async def test_stripe_live_status_connected_for_paid_plan(self) -> None:
+        adapter = StripeAdapter()
+        ctx = _make_ctx(row=None)
+        for plan in ("silver", "gold"):
+            fake_org = SimpleNamespace(plan_id=plan)
+            with patch(_ORG_SVC) as MockOrgSvc:
+                instance = AsyncMock()
+                instance.get_organization = AsyncMock(return_value=fake_org)
+                MockOrgSvc.return_value = instance
+                result = await adapter.live_status(ctx)
+            assert result == "connected", f"plan={plan!r} should be connected"
+
+    @pytest.mark.asyncio
+    async def test_stripe_live_status_disconnected_for_free_or_none_plan(self) -> None:
+        adapter = StripeAdapter()
+        ctx = _make_ctx(row=None)
+        for fake_org in (SimpleNamespace(plan_id="free"), None):
+            with patch(_ORG_SVC) as MockOrgSvc:
+                instance = AsyncMock()
+                instance.get_organization = AsyncMock(return_value=fake_org)
+                MockOrgSvc.return_value = instance
+                result = await adapter.live_status(ctx)
+            assert result == "disconnected", f"org={fake_org!r} should be disconnected"
 
 
 # ===========================================================================
@@ -453,9 +511,9 @@ class TestGoogleAdapter:
             await adapter.config(ctx)
         assert exc_info.value.status_code == 422
 
-    def test_google_default_status_coming_soon(self) -> None:
+    def test_google_default_status_disconnected(self) -> None:
         adapter = GoogleAdapter()
-        assert adapter.display.get("default_status") == "coming_soon"
+        assert adapter.display.get("default_status") == "disconnected"
         assert adapter.display["connectable"] is False
 
     @pytest.mark.asyncio
@@ -464,3 +522,57 @@ class TestGoogleAdapter:
         ctx = _make_ctx(row=_make_row())
         # Must return without raising
         await adapter.notify(ctx, DEAL_WON, {"deal_name": "Test"})
+
+
+class TestGoogleAdapterLiveStatus:
+    @pytest.mark.asyncio
+    async def test_google_live_status_none_when_no_user(self) -> None:
+        adapter = GoogleAdapter()
+        ctx = _make_ctx(row=None, user_id=None)
+        result = await adapter.live_status(ctx)
+        assert result is None
+
+    @pytest.mark.asyncio
+    async def test_google_live_status_connected_when_active_connection(self) -> None:
+        adapter = GoogleAdapter()
+        user_id = uuid.uuid7()
+        ctx = _make_ctx(row=None, user_id=user_id)
+        status_resp = CalendarStatusResponse(connected=True)
+        with patch(_CAL_SVC) as MockCalSvc:
+            instance = AsyncMock()
+            instance.get_status = AsyncMock(return_value=status_resp)
+            MockCalSvc.return_value = instance
+            result = await adapter.live_status(ctx)
+        assert result == "connected"
+        instance.get_status.assert_awaited_once_with(user_id=user_id)
+
+    @pytest.mark.asyncio
+    async def test_google_live_status_disconnected_when_no_active_connection(self) -> None:
+        adapter = GoogleAdapter()
+        user_id = uuid.uuid7()
+        ctx = _make_ctx(row=None, user_id=user_id)
+        status_resp = CalendarStatusResponse(connected=False)
+        with patch(_CAL_SVC) as MockCalSvc:
+            instance = AsyncMock()
+            instance.get_status = AsyncMock(return_value=status_resp)
+            MockCalSvc.return_value = instance
+            result = await adapter.live_status(ctx)
+        assert result == "disconnected"
+
+    @pytest.mark.asyncio
+    async def test_google_live_status_none_when_calendar_not_configured(self) -> None:
+        adapter = GoogleAdapter()
+        user_id = uuid.uuid7()
+        ctx = _make_ctx(row=None, user_id=user_id)
+        with patch(_CAL_SVC) as MockCalSvc:
+            instance = AsyncMock()
+            instance.get_status = AsyncMock(
+                side_effect=AppError(
+                    code="E_NOT_AVAILABLE",
+                    message="Google Calendar sync is not configured.",
+                    status_code=422,
+                )
+            )
+            MockCalSvc.return_value = instance
+            result = await adapter.live_status(ctx)
+        assert result is None

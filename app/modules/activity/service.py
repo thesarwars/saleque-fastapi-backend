@@ -92,6 +92,51 @@ def _strip_tags_to_text(html: str) -> str:
     return bleach.clean(html, tags=[], attributes={}, strip=True)
 
 
+async def _notify_mention_in_note(
+    session: AsyncSession,
+    *,
+    activity: Activity,
+    mentions: list[str],
+    actor_id: uuid.UUID,
+    workspace_id: uuid.UUID,
+) -> list[uuid.UUID]:
+    """Create a mention_in_note notification for each mentioned user.
+
+    Excludes the actor (no self-notification when someone @mentions themselves).
+    Returns the list of newly-inserted notification ids (may be empty).
+    Uses NotificationService (service surface only — no direct ORM/repo imports),
+    mirroring the task.assigned producer in app/modules/task/service.py.
+    """
+    recipients: list[uuid.UUID] = []
+    for raw_id in mentions:
+        uid = uuid.UUID(raw_id)
+        if uid != actor_id:
+            recipients.append(uid)
+    if not recipients:
+        return []
+
+    from app.modules.notification.service import NotificationService  # noqa: PLC0415
+
+    notif_svc = NotificationService(session)
+    table = _PARENT_TABLE.get(activity.parent_kind)
+    deep_link = f"/{table}/{activity.parent_id}" if table and activity.parent_id else None
+
+    return await notif_svc.create(
+        event_kind="mention_in_note",
+        payload={
+            "activity_id": str(activity.id),
+            "parent_kind": activity.parent_kind,
+            "parent_id": str(activity.parent_id) if activity.parent_id else None,
+            "mentioned_by": str(actor_id),
+        },
+        recipients=recipients,
+        channels=["in_app", "email"],
+        dedup_key=f"mention_in_note:{activity.id}",
+        workspace_id=workspace_id,
+        deep_link=deep_link,
+    )
+
+
 class ActivityService:
     def __init__(self, session: AsyncSession) -> None:
         self._repo = ActivityRepository(session)
@@ -282,7 +327,13 @@ class ActivityService:
         parent_id: uuid.UUID,
         body: str,
         occurred_at: datetime.datetime | None = None,
-    ) -> Activity:
+    ) -> tuple[Activity, list[uuid.UUID]]:
+        """Create a note activity and notify any @mentioned users.
+
+        Returns (activity, new_notification_ids). new_notification_ids may be
+        empty. Callers MUST enqueue fanout POST-COMMIT by calling
+        notification.service.enqueue_fanout(new_notification_ids).
+        """
         # T1: validate parent exists (workspace-scoped, non-FK polymorphic)
         await self._check_parent_exists(parent_kind, parent_id, workspace_id)
 
@@ -293,8 +344,6 @@ class ActivityService:
         # Always store mentions list (empty or not) so payload shape is consistent
         # with create_activity note path which always sets merged_payload["mentions"].
         note_payload: dict[str, Any] = {"mentions": mentions}
-
-        # SEAM: mention notification delivery deferred to EPIC-11
 
         activity = await self._repo.create(
             organization_id=organization_id,
@@ -308,7 +357,15 @@ class ActivityService:
             occurred_at=occurred_at or datetime.datetime.now(datetime.UTC),
         )
         await self._update_last_activity(parent_kind, parent_id, workspace_id)
-        return activity
+
+        new_notif_ids = await _notify_mention_in_note(
+            self._session,
+            activity=activity,
+            mentions=mentions,
+            actor_id=actor_user_id,
+            workspace_id=workspace_id,
+        )
+        return activity, new_notif_ids
 
     async def create_activity(
         self,
@@ -317,7 +374,13 @@ class ActivityService:
         workspace_id: uuid.UUID,
         organization_id: uuid.UUID,
         actor_user_id: uuid.UUID,
-    ) -> Activity:
+    ) -> tuple[Activity, list[uuid.UUID]]:
+        """Create an activity and, for note-kind bodies, notify @mentioned users.
+
+        Returns (activity, new_notification_ids). new_notification_ids may be
+        empty. Callers MUST enqueue fanout POST-COMMIT by calling
+        notification.service.enqueue_fanout(new_notification_ids).
+        """
         # T1: validate parent exists (workspace-scoped, non-FK polymorphic)
         await self._check_parent_exists(payload.parent_kind, payload.parent_id, workspace_id)
 
@@ -326,13 +389,12 @@ class ActivityService:
 
         # T3: merge @mention user_ids into payload.mentions for note-kind activities
         merged_payload: dict[str, Any] | None = dict(payload.payload) if payload.payload else {}
+        mentions: list[str] = []
         if payload.kind == "note":
             mentions = await self._resolve_mentions(body, workspace_id, organization_id)
             merged_payload["mentions"] = mentions
         if not merged_payload:
             merged_payload = None
-
-        # SEAM: mention notification delivery deferred to EPIC-11
 
         activity = await self._repo.create(
             organization_id=organization_id,
@@ -349,7 +411,15 @@ class ActivityService:
         )
         if payload.parent_id:
             await self._update_last_activity(payload.parent_kind, payload.parent_id, workspace_id)
-        return activity
+
+        new_notif_ids = await _notify_mention_in_note(
+            self._session,
+            activity=activity,
+            mentions=mentions,
+            actor_id=actor_user_id,
+            workspace_id=workspace_id,
+        )
+        return activity, new_notif_ids
 
     async def edit_note(
         self,

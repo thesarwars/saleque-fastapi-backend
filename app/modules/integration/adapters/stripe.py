@@ -1,14 +1,17 @@
-"""Stripe adapter — EPIC-24, STORY-075 (T6).
+"""Stripe adapter — EPIC-24, STORY-075 (T6); live status wired in EPIC-24 follow-up.
 
-Stripe billing is a Free-plan stub: the integration is present in the
-catalogue so the UI can surface a billing widget, but no real OAuth/API-key
-flow is wired here — that lives in EPIC-15.  Both connect() and disconnect()
-immediately return 422 E_NOT_AVAILABLE to signal that the flow is not yet
-available on the Free plan.
+Stripe billing itself is owned by EPIC-15 (see app/modules/subscription/); this
+adapter only surfaces a read-only marketplace card for it — no real OAuth/
+API-key connect flow is wired here.  Both connect() and disconnect() always
+return 422 E_NOT_AVAILABLE: billing is managed from the Billing page, not the
+integrations marketplace.
 
-``config()`` returns a degraded Free-plan summary dict (MRR, last invoice,
-billing-portal URL — all None) so the UI can render a read-only card without
-crashing.
+``live_status()`` reflects the org's REAL subscription plan (via a lazy
+``OrganizationService`` read — the same cross-module seam
+``app/modules/subscription/service.py`` and
+``app/modules/attachment/service.py`` already use): 'connected' when the org
+is on a paid plan, 'disconnected' on the Free plan. ``config()`` mirrors the
+same real plan_id instead of a hardcoded 'free'.
 """
 
 from __future__ import annotations
@@ -20,13 +23,13 @@ from app.modules.integration.adapters.base import Adapter, AdapterContext
 from app.modules.integration.schemas import ConfigPatchRequest, ConnectResponse
 
 _NOT_AVAILABLE_MSG = (
-    "Stripe connect is not available on the Free plan "
-    "(billing lives in EPIC-15)."
+    "Stripe connect is not available from the integrations marketplace "
+    "(billing is managed on the Billing page)."
 )
 
 
 class StripeAdapter(Adapter):
-    """Non-connectable, degraded billing stub for the Free plan."""
+    """Non-connectable billing card whose status mirrors the org's real plan."""
 
     @property
     def kind(self) -> str:
@@ -37,15 +40,11 @@ class StripeAdapter(Adapter):
         return {
             "name": "Stripe",
             "description": (
-                "Subscription billing and invoicing powered by Stripe. "
-                "Available on paid plans."
+                "Subscription billing and invoices, managed on the Billing page."
             ),
             "category": "payments",
             "connectable": False,
-            "degraded": True,
-            # 'disconnected' is the correct default: connectable=False and
-            # degraded=True already signal to the FE that this is a Free-plan
-            # fallback; the UI renders a locked / upgrade-required badge.
+            "degraded": False,
             "default_status": "disconnected",
         }
 
@@ -63,10 +62,32 @@ class StripeAdapter(Adapter):
             status_code=422,
         )
 
+    async def live_status(self, ctx: AdapterContext) -> str | None:
+        """Return 'connected' when the org is on a paid plan, else 'disconnected'.
+
+        Lazy import — the ONLY path this adapter uses to touch organizations
+        (mirrors ``app/modules/subscription/service.py``'s ``_org_service()``).
+        """
+        from app.modules.organization.service import OrganizationService
+
+        org = await OrganizationService(ctx.session).get_organization(ctx.organization_id)
+        plan_id = org.plan_id if org is not None else None
+        return "disconnected" if plan_id in (None, "free") else "connected"
+
     async def config(self, ctx: AdapterContext) -> dict[str, Any]:
-        """Return a degraded Free-plan summary dict (all values None)."""
+        """Return the org's real billing plan summary.
+
+        ``plan`` reflects the org's actual ``plan_id`` (same lazy
+        ``OrganizationService`` read as ``live_status()``); MRR / last invoice /
+        billing-portal URL remain None until EPIC-15 wires a billing-portal
+        summary into this adapter.
+        """
+        from app.modules.organization.service import OrganizationService
+
+        org = await OrganizationService(ctx.session).get_organization(ctx.organization_id)
+        plan_id = org.plan_id if org is not None else None
         return {
-            "plan": "free",
+            "plan": plan_id or "free",
             "mrr": None,
             "last_invoice": None,
             "billing_portal_url": None,

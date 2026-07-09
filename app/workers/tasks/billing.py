@@ -188,7 +188,7 @@ def _remote_plan_cycle(service: Any, remote: Any) -> tuple[str, str] | None:
     reconcile simply skips plan drift for them rather than thrashing)."""
     try:
         price_id = remote.items.data[0].price.id
-    except AttributeError, IndexError, KeyError:
+    except (AttributeError, IndexError, KeyError):
         return None
     return service._plan_cycle_for(price_id)
 

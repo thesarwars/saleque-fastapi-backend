@@ -53,7 +53,11 @@ async def list_integrations(
     session: Annotated[AsyncSession, Depends(get_db)],
 ) -> IntegrationListResponse:
     svc = IntegrationService(session)
-    return await svc.list(workspace_id=uuid.UUID(claims.workspace_id))
+    return await svc.list(
+        workspace_id=uuid.UUID(claims.workspace_id),
+        organization_id=uuid.UUID(claims.org_id),
+        user_id=user.id,
+    )
 
 
 # ---------------------------------------------------------------------------

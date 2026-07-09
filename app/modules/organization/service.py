@@ -135,6 +135,13 @@ class OrganizationService:
             organization_id=org.id,
             role_id=owner_role.id,
         )
+        from app.modules.pipeline.service import PipelineService
+
+        await PipelineService.seed_defaults(
+            self._session,
+            organization_id=org.id,
+            workspace_id=workspace.id,
+        )
         await self._provision_stripe_customer(org, user_id=user_id)
         return BootstrapResult(
             organization_id=org.id,

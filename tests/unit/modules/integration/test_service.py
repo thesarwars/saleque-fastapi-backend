@@ -122,7 +122,7 @@ def _make_mock_repo(
     return mock_repo
 
 
-def _make_adapter_mock(kind: str = "slack") -> MagicMock:
+def _make_adapter_mock(kind: str = "slack", *, live_status: str | None = None) -> MagicMock:
     adapter = MagicMock()
     adapter.kind = kind
     adapter.display = {
@@ -139,6 +139,9 @@ def _make_adapter_mock(kind: str = "slack") -> MagicMock:
     adapter.config = AsyncMock(return_value={})
     adapter.update_config = AsyncMock(return_value={"channel_map": {}})
     adapter.notify = AsyncMock(return_value=None)
+    # Default: no live-status override (falls back to row/default_status) —
+    # mirrors Adapter.live_status()'s default of None.
+    adapter.live_status = AsyncMock(return_value=live_status)
     return adapter
 
 
@@ -160,7 +163,7 @@ class TestIntegrationServiceList:
             {"slack": mock_slack_adapter},
             clear=True,
         ):
-            result = await svc.list(_WS_ID)
+            result = await svc.list(_WS_ID, _ORG_ID, _USER_ID)
 
         assert isinstance(result, IntegrationListResponse)
         assert len(result.items) == 1
@@ -180,10 +183,60 @@ class TestIntegrationServiceList:
             {"slack": mock_slack_adapter},
             clear=True,
         ):
-            result = await svc.list(_WS_ID)
+            result = await svc.list(_WS_ID, _ORG_ID, _USER_ID)
 
         assert result.items[0].status == "disconnected"
         assert result.items[0].external_account_name is None
+
+    @pytest.mark.asyncio
+    async def test_list_stripe_status_reflects_live_status_connected(self) -> None:
+        """Stripe card status reflects live_status() when the org is paid."""
+        repo = _make_mock_repo(rows=[])
+        svc = _make_service(repo=repo)
+
+        mock_stripe_adapter = _make_adapter_mock("stripe", live_status="connected")
+        with patch.dict(
+            "app.modules.integration.adapters.registry.ADAPTERS",
+            {"stripe": mock_stripe_adapter},
+            clear=True,
+        ):
+            result = await svc.list(_WS_ID, _ORG_ID, _USER_ID)
+
+        assert result.items[0].status == "connected"
+        mock_stripe_adapter.live_status.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_list_google_status_reflects_live_status_connected(self) -> None:
+        """Google card status reflects live_status() when the user is connected."""
+        repo = _make_mock_repo(rows=[])
+        svc = _make_service(repo=repo)
+
+        mock_google_adapter = _make_adapter_mock("google", live_status="connected")
+        with patch.dict(
+            "app.modules.integration.adapters.registry.ADAPTERS",
+            {"google": mock_google_adapter},
+            clear=True,
+        ):
+            result = await svc.list(_WS_ID, _ORG_ID, _USER_ID)
+
+        assert result.items[0].status == "connected"
+
+    @pytest.mark.asyncio
+    async def test_list_slack_uses_row_status_no_live_override(self) -> None:
+        """Slack has no live_status() override; card status still comes from the row."""
+        slack_row = _make_row(kind="slack", status="connected")
+        repo = _make_mock_repo(rows=[slack_row])
+        svc = _make_service(repo=repo)
+
+        mock_slack_adapter = _make_adapter_mock("slack", live_status=None)
+        with patch.dict(
+            "app.modules.integration.adapters.registry.ADAPTERS",
+            {"slack": mock_slack_adapter},
+            clear=True,
+        ):
+            result = await svc.list(_WS_ID, _ORG_ID, _USER_ID)
+
+        assert result.items[0].status == "connected"
 
 
 # ===========================================================================
@@ -207,7 +260,7 @@ class TestIntegrationServiceGet:
             "app.modules.integration.service.get_adapter",
             return_value=mock_slack_adapter,
         ):
-            card = await svc.get(_WS_ID, "slack")
+            card = await svc.get(_WS_ID, _ORG_ID, "slack", user_id=_USER_ID)
 
         assert isinstance(card, IntegrationCard)
         assert card.kind == "slack"
@@ -220,7 +273,7 @@ class TestIntegrationServiceGet:
 
         # get_adapter is not patched so it uses the real registry
         with pytest.raises(AppError) as exc_info:
-            await svc.get(_WS_ID, "nonexistent_provider")
+            await svc.get(_WS_ID, _ORG_ID, "nonexistent_provider")
         assert exc_info.value.status_code == 404
 
 

@@ -4,12 +4,13 @@ Drivers
 -------
 - ``LocalStorage``: writes under a configurable root directory on the local
   filesystem.  Key scheme: ``{workspace_id}/{uuid}-{safe_filename}``.
-- ``S3Storage``: stub — raises ``NotImplementedError`` until boto3 is wired.
+- ``S3Storage``: S3-compatible driver (real AWS S3 or LocalStack); boto3 is
+  imported lazily.
 
 Factory
 -------
 ``get_storage()`` reads ``settings.storage_backend`` (``"local"`` | ``"s3"``)
-and returns the appropriate driver singleton.
+and returns a new instance of the appropriate driver.
 """
 
 from __future__ import annotations

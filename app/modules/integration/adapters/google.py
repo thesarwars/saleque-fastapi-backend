@@ -1,15 +1,17 @@
-"""Google adapter — EPIC-24, STORY-075 (T6).
+"""Google adapter — EPIC-24, STORY-075 (T6); live status wired in EPIC-24 follow-up.
 
-Google Workspace / Calendar / Gmail integration is planned for EPIC-19.  This
-stub registers the provider in the catalogue with status 'coming_soon' so the
-FE can render a teaser card.  Every operational method raises 422
-E_NOT_AVAILABLE; the UI must disable all action buttons when
-``connectable=False`` and ``status='coming_soon'``.
+Google Calendar sync is owned by EPIC-19 (see app/modules/calendar/); this
+adapter only surfaces a read-only marketplace card for it, scoped to Calendar
+only — Gmail/Drive are not built.  connect() / disconnect() / config() /
+update_config() always raise 422 E_NOT_AVAILABLE: the connection is managed
+from Settings → Profile, not the integrations marketplace.
 
-``default_status`` is set to ``'coming_soon'`` so that
-``IntegrationService._card_from_adapter_and_row()`` surfaces 'coming_soon'
-for any workspace where no stored row exists (which is every workspace, since
-connect() is blocked).
+``live_status()`` reflects whether the ACTING USER (``ctx.user_id``) has an
+active Google Calendar connection, via a lazy ``CalendarService`` read (the
+sanctioned cross-module seam — mirrors ``StripeAdapter``'s lazy
+``OrganizationService`` read). Returns None (fall back to the stored row /
+default_status) when there is no acting user in context, or when Google
+Calendar sync is not configured in this environment.
 """
 
 from __future__ import annotations
@@ -21,13 +23,13 @@ from app.modules.integration.adapters.base import Adapter, AdapterContext
 from app.modules.integration.schemas import ConfigPatchRequest, ConnectResponse
 
 _NOT_AVAILABLE_MSG = (
-    "Google integration flows are not yet available. "
-    "Full Google Workspace support is planned for EPIC-19."
+    "Google integration flows are not available from the integrations "
+    "marketplace. Manage Google Calendar sync from Settings → Profile."
 )
 
 
 class GoogleAdapter(Adapter):
-    """Coming-soon stub for Google Workspace integration."""
+    """Non-connectable Calendar card whose status mirrors the user's real connection."""
 
     @property
     def kind(self) -> str:
@@ -38,18 +40,13 @@ class GoogleAdapter(Adapter):
         return {
             "name": "Google Workspace",
             "description": (
-                "Connect Google Calendar, Gmail, and Drive to sync contacts "
-                "and activities. Coming soon."
+                "Sync your tasks and events with Google Calendar. "
+                "Manage it in Settings → Profile."
             ),
             "category": "productivity",
             "connectable": False,
             "degraded": False,
-            # Drives status in list() / get() when no row is stored.
-            # IntegrationService._card_from_adapter_and_row() falls back to
-            # display.get("default_status", "disconnected") when row is None,
-            # so setting this to 'coming_soon' is sufficient — no DB row
-            # needed.
-            "default_status": "coming_soon",
+            "default_status": "disconnected",
         }
 
     async def connect(self, ctx: AdapterContext) -> ConnectResponse:
@@ -65,6 +62,29 @@ class GoogleAdapter(Adapter):
             message=_NOT_AVAILABLE_MSG,
             status_code=422,
         )
+
+    async def live_status(self, ctx: AdapterContext) -> str | None:
+        """Return 'connected' when *ctx.user_id* has an active Google Calendar
+        connection, 'disconnected' otherwise; None (fall back to the stored
+        row / default_status) when there is no acting user, or when Google
+        Calendar sync is not configured in this environment.
+
+        Lazy import — the ONLY path this adapter uses to touch calendar data
+        (mirrors ``StripeAdapter.live_status()``'s lazy ``OrganizationService``
+        read).
+        """
+        if ctx.user_id is None:
+            return None
+
+        from app.modules.calendar.service import CalendarService
+
+        try:
+            result = await CalendarService(ctx.session, settings=ctx.settings).get_status(
+                user_id=ctx.user_id
+            )
+        except AppError:
+            return None
+        return "connected" if result.connected else "disconnected"
 
     async def config(self, ctx: AdapterContext) -> dict[str, Any]:
         raise AppError(

@@ -7,8 +7,6 @@ from typing import Optional
 from pydantic import BaseModel, Field
 
 VALID_PARENT_KINDS: set[str] = {"lead", "account", "deal", "task", "activity"}
-VALID_SOURCES: set[str] = {"user_upload", "email_ingest", "system"}
-VALID_BACKENDS: set[str] = {"local", "s3"}
 
 
 class AttachmentOut(BaseModel):

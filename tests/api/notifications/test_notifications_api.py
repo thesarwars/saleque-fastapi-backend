@@ -373,6 +373,129 @@ class TestTaskAssignmentNotification:
         assert str(assignee_id) in dedup_key
 
 
+class TestMentionInNoteNotification:
+    """Unit tests for the mention_in_note producer (mirrors TestTaskAssignmentNotification).
+
+    _notify_mention_in_note lives in app/modules/activity/service.py — it is
+    the @mention-in-a-note counterpart to _notify_task_assigned.
+    """
+
+    @pytest.mark.asyncio
+    async def test_mention_creates_one_notif_per_recipient(self) -> None:
+        """A note @mentioning two other users produces one notification each."""
+        from app.modules.activity.service import _notify_mention_in_note
+
+        ws_id = uuid.uuid7()
+        actor_id = uuid.uuid7()
+        user_a = uuid.uuid7()
+        user_b = uuid.uuid7()
+        activity = SimpleNamespace(id=uuid.uuid7(), parent_kind="lead", parent_id=uuid.uuid7())
+
+        session = AsyncMock()
+        new_ids = [uuid.uuid7(), uuid.uuid7()]
+
+        # NotificationService is imported lazily inside _notify_mention_in_note;
+        # patch at its source module.
+        with patch(
+            "app.modules.notification.service.NotificationService"
+        ) as MockNotifSvc:
+            inst = AsyncMock()
+            inst.create = AsyncMock(return_value=new_ids)
+            MockNotifSvc.return_value = inst
+
+            ids = await _notify_mention_in_note(
+                session,
+                activity=activity,
+                mentions=[str(user_a), str(user_b)],
+                actor_id=actor_id,
+                workspace_id=ws_id,
+            )
+
+        assert ids == new_ids
+        inst.create.assert_awaited_once()
+        call_kwargs = inst.create.await_args.kwargs
+        assert call_kwargs["event_kind"] == "mention_in_note"
+        assert call_kwargs["recipients"] == [user_a, user_b]
+
+    @pytest.mark.asyncio
+    async def test_self_mention_creates_no_notif(self) -> None:
+        """When the actor @mentions themselves, no notification is created."""
+        from app.modules.activity.service import _notify_mention_in_note
+
+        ws_id = uuid.uuid7()
+        actor_id = uuid.uuid7()
+        activity = SimpleNamespace(id=uuid.uuid7(), parent_kind="lead", parent_id=uuid.uuid7())
+
+        session = AsyncMock()
+
+        # Self-mention only → _notify_mention_in_note returns early without
+        # calling NotificationService.
+        with patch("app.modules.notification.service.NotificationService") as MockNotifSvc:
+            ids = await _notify_mention_in_note(
+                session,
+                activity=activity,
+                mentions=[str(actor_id)],
+                actor_id=actor_id,
+                workspace_id=ws_id,
+            )
+            MockNotifSvc.assert_not_called()
+
+        assert ids == []
+
+    @pytest.mark.asyncio
+    async def test_no_mentions_creates_no_notif(self) -> None:
+        """When there are no mentions, no notification is created."""
+        from app.modules.activity.service import _notify_mention_in_note
+
+        ws_id = uuid.uuid7()
+        actor_id = uuid.uuid7()
+        activity = SimpleNamespace(id=uuid.uuid7(), parent_kind="lead", parent_id=uuid.uuid7())
+
+        session = AsyncMock()
+
+        with patch("app.modules.notification.service.NotificationService") as MockNotifSvc:
+            ids = await _notify_mention_in_note(
+                session,
+                activity=activity,
+                mentions=[],
+                actor_id=actor_id,
+                workspace_id=ws_id,
+            )
+            MockNotifSvc.assert_not_called()
+
+        assert ids == []
+
+    @pytest.mark.asyncio
+    async def test_dedup_key_includes_activity_id(self) -> None:
+        """dedup_key carries the activity id (per-recipient grain is appended
+        by NotificationService.create itself, same as task.assigned)."""
+        from app.modules.activity.service import _notify_mention_in_note
+
+        ws_id = uuid.uuid7()
+        actor_id = uuid.uuid7()
+        user_id = uuid.uuid7()
+        activity_id = uuid.uuid7()
+        activity = SimpleNamespace(id=activity_id, parent_kind="lead", parent_id=uuid.uuid7())
+
+        session = AsyncMock()
+
+        with patch("app.modules.notification.service.NotificationService") as MockNotifSvc:
+            inst = AsyncMock()
+            inst.create = AsyncMock(return_value=[])
+            MockNotifSvc.return_value = inst
+
+            await _notify_mention_in_note(
+                session,
+                activity=activity,
+                mentions=[str(user_id)],
+                actor_id=actor_id,
+                workspace_id=ws_id,
+            )
+
+        call_kwargs = inst.create.await_args.kwargs
+        assert str(activity_id) in call_kwargs["dedup_key"]
+
+
 # ---------------------------------------------------------------------------
 # STORY-046: GET /notifications (paginated feed)
 # ---------------------------------------------------------------------------

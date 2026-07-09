@@ -9,10 +9,6 @@ FieldType = Literal[
     "text", "number", "boolean", "date", "single_select", "multi_select"
 ]
 
-VALID_FIELD_TYPES = {
-    "text", "number", "boolean", "date", "single_select", "multi_select"
-}
-
 
 class CustomFieldCreateIn(BaseModel):
     name: str = Field(..., min_length=1, max_length=128)

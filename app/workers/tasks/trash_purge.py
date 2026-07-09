@@ -33,7 +33,7 @@ Worker RLS pattern (CRITICAL — matches analytics.py exactly)
 - Phase 2: For each (org, ws) group, open a fresh ``worker_session_factory()``
   session (NullPool — Celery-safe), call ``apply_session_rls(session, RlsContext(
   org, ws, user_id=None, bypass=False))`` INSIDE ``session.begin()``, then call
-  each service's ``hard_delete()`` within that transaction.  This is the same
+  each service's ``purge()`` within that transaction.  This is the same
   pattern used by other worker tasks that need per-tenant RLS-scoped sessions.
 
   ``set_rls_bypass(True)`` is set as a context-var for the duration of the
@@ -44,7 +44,7 @@ Worker RLS pattern (CRITICAL — matches analytics.py exactly)
 S3 / storage ordering
 ---------------------
 Attachment object cleanup is **fully delegated** to the existing
-``attachments.purge_orphans`` worker.  When a hard-delete removes attachment_link
+``attachments.purge_orphans`` worker.  When a purge removes attachment_link
 rows, those rows become orphans that the existing worker already prunes every hour.
 No S3 deletes are issued here, avoiding duplication and ensuring the post-commit
 ordering guarantee is already satisfied by the orphan-purge worker's design.
@@ -198,7 +198,7 @@ async def _purge_async(*, dry_run: bool = False, task=None) -> dict:
 
     # ------------------------------------------------------------------
     # Phase 2: for each (org, ws) group, open a fresh RLS-scoped session
-    # and hard-delete each stale record via the owning service.
+    # and purge (set purged_at) each stale record via the owning service.
     # Each (org, ws) group is its own transaction — a failure in one group
     # does not roll back other groups.
     # ------------------------------------------------------------------
@@ -283,7 +283,7 @@ async def _purge_async(*, dry_run: bool = False, task=None) -> dict:
                             # entire (org, ws) transaction.  The next scheduled
                             # run will retry records that failed.
                             logger.warning(
-                                "trash.purge: failed to hard-delete kind=%s id=%s "
+                                "trash.purge: failed to purge kind=%s id=%s "
                                 "ws=%s org=%s: %r",
                                 kind,
                                 record_id,
@@ -306,7 +306,7 @@ async def _purge_async(*, dry_run: bool = False, task=None) -> dict:
         # Post-commit hook: S3 / storage cleanup.
         #
         # DECISION: S3 object cleanup is fully delegated to the existing
-        # ``attachments.purge_orphans`` worker (runs hourly).  When hard_delete
+        # ``attachments.purge_orphans`` worker (runs hourly).  When purge()
         # removes attachment_link rows the orphan-purge worker will detect and
         # remove the corresponding S3 objects on its next run.  This avoids
         # duplication and keeps the post-commit ordering guarantee.

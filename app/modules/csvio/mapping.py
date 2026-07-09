@@ -172,11 +172,6 @@ def _infer_field(record_type: str, col_values: list[str]) -> str:
     return ""
 
 
-def builtin_field_names(record_type: str) -> set[str]:
-    """Return the set of valid builtin target field names for a record type."""
-    return set(BUILTIN_FIELDS.get(record_type, {}).keys())
-
-
 def suggest_mappings(
     record_type: str,
     columns: list[str],

@@ -26,7 +26,6 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.core.schemas import (  # noqa: F401 — re-exported for API layer use
-    AggregationSpec,
     AggRow,
     AggTotals,
     Dimension,
@@ -35,18 +34,6 @@ from app.core.schemas import (  # noqa: F401 — re-exported for API layer use
     ReportFilter,
     ReportKind,
 )
-
-# ---------------------------------------------------------------------------
-# Report visibility
-# ---------------------------------------------------------------------------
-
-
-class ReportVisibility(str):
-    """Valid visibility values for a saved report."""
-
-    PRIVATE = "private"
-    WORKSPACE = "workspace"
-
 
 # ---------------------------------------------------------------------------
 # Report definition DSL  (the JSONB payload stored in reports.definition)
