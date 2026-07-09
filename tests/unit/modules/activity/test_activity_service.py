@@ -15,7 +15,7 @@ from __future__ import annotations
 import datetime
 import uuid
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from app.core.exceptions import AppError
@@ -275,7 +275,7 @@ class TestCreateActivityParentCheck:
         created = _make_activity(workspace_id=ws_id, parent_kind="lead", parent_id=parent_id)
         svc._repo.create = AsyncMock(return_value=created)
 
-        result = await svc.create_activity(
+        result, new_notif_ids = await svc.create_activity(
             ActivityCreateIn(
                 parent_kind="lead",
                 parent_id=parent_id,
@@ -287,6 +287,7 @@ class TestCreateActivityParentCheck:
             actor_user_id=user_id,
         )
         assert result is created
+        assert new_notif_ids == []
         svc._repo.create.assert_awaited_once()
 
     @pytest.mark.asyncio
@@ -301,7 +302,7 @@ class TestCreateActivityParentCheck:
         created = _make_activity(workspace_id=ws_id, parent_kind="unmatched", parent_id=None)
         svc._repo.create = AsyncMock(return_value=created)
 
-        result = await svc.create_activity(
+        result, new_notif_ids = await svc.create_activity(
             ActivityCreateIn(
                 parent_kind="unmatched",
                 parent_id=None,
@@ -312,6 +313,7 @@ class TestCreateActivityParentCheck:
             actor_user_id=user_id,
         )
         assert result is created
+        assert new_notif_ids == []
 
 
 # ---------------------------------------------------------------------------
@@ -352,7 +354,7 @@ class TestCreateNoteParentCheck:
         )
         svc._repo.create = AsyncMock(return_value=created)
 
-        result = await svc.create_note(
+        result, new_notif_ids = await svc.create_note(
             workspace_id=ws_id,
             organization_id=org_id,
             actor_user_id=user_id,
@@ -361,6 +363,7 @@ class TestCreateNoteParentCheck:
             body="Hello deal!",
         )
         assert result is created
+        assert new_notif_ids == []
         svc._repo.create.assert_awaited_once()
 
 
@@ -703,6 +706,157 @@ class TestMentionResolution:
         assert payload.get("mentions") == [], (
             "payload['mentions'] must be [] when there are no resolved mentions"
         )
+
+
+# ---------------------------------------------------------------------------
+# EPIC-11: mention_in_note notification wiring
+#
+# NotificationService is imported lazily inside the module-level
+# _notify_mention_in_note helper (mirroring task.assigned's
+# _notify_task_assigned in app/modules/task/service.py), so it is patched at
+# its source module — see
+# tests/api/notifications/test_notifications_api.py::TestTaskAssignmentNotification
+# for the equivalent task.assigned tests this mirrors.
+# ---------------------------------------------------------------------------
+
+
+class TestMentionInNoteNotification:
+    @pytest.mark.asyncio
+    async def test_create_activity_notifies_each_mentioned_user_except_actor(
+        self, mock_session
+    ) -> None:
+        ws_id, org_id, actor_id, parent_id = _ids(4)
+        svc = ActivityService(mock_session)
+        _wire(svc)
+        _wire_parent_found(svc)
+        alice = _member("alice@example.com")
+        # The actor also @mentions themselves — must be excluded from recipients.
+        self_member = MemberOut(
+            membership_id=uuid.uuid7(),
+            user_id=actor_id,
+            email="me@example.com",
+            full_name="Actor",
+            role_id=uuid.uuid7(),
+            role_name="member",
+            status="active",
+            joined_at=datetime.datetime.now(datetime.UTC),
+        )
+        svc._membership_svc = AsyncMock()
+        svc._membership_svc.list_members = AsyncMock(
+            return_value=MemberListOut(members=[alice, self_member], invites=[])
+        )
+
+        created = _make_activity(workspace_id=ws_id, parent_kind="lead", parent_id=parent_id)
+        svc._repo.create = AsyncMock(return_value=created)
+
+        new_id = uuid.uuid7()
+        with patch(
+            "app.modules.notification.service.NotificationService"
+        ) as MockNotifSvc:
+            inst = AsyncMock()
+            inst.create = AsyncMock(return_value=[new_id])
+            MockNotifSvc.return_value = inst
+
+            activity, new_notif_ids = await svc.create_activity(
+                ActivityCreateIn(
+                    parent_kind="lead",
+                    parent_id=parent_id,
+                    kind="note",
+                    body="Hey @alice and @me, please review",
+                ),
+                workspace_id=ws_id,
+                organization_id=org_id,
+                actor_user_id=actor_id,
+            )
+
+        assert activity is created
+        assert new_notif_ids == [new_id]
+        inst.create.assert_awaited_once()
+        call_kwargs = inst.create.await_args.kwargs
+        assert call_kwargs["event_kind"] == "mention_in_note"
+        assert call_kwargs["recipients"] == [alice.user_id]
+        assert call_kwargs["workspace_id"] == ws_id
+        assert str(created.id) in call_kwargs["dedup_key"]
+
+    @pytest.mark.asyncio
+    async def test_create_activity_self_mention_only_creates_no_notif(
+        self, mock_session
+    ) -> None:
+        """When the only @mention resolves to the actor, no notification fires."""
+        ws_id, org_id, actor_id, parent_id = _ids(4)
+        svc = ActivityService(mock_session)
+        _wire(svc)
+        _wire_parent_found(svc)
+        self_member = MemberOut(
+            membership_id=uuid.uuid7(),
+            user_id=actor_id,
+            email="me@example.com",
+            full_name="Actor",
+            role_id=uuid.uuid7(),
+            role_name="member",
+            status="active",
+            joined_at=datetime.datetime.now(datetime.UTC),
+        )
+        svc._membership_svc = AsyncMock()
+        svc._membership_svc.list_members = AsyncMock(
+            return_value=MemberListOut(members=[self_member], invites=[])
+        )
+
+        created = _make_activity(workspace_id=ws_id, parent_kind="lead", parent_id=parent_id)
+        svc._repo.create = AsyncMock(return_value=created)
+
+        with patch(
+            "app.modules.notification.service.NotificationService"
+        ) as MockNotifSvc:
+            _, new_notif_ids = await svc.create_activity(
+                ActivityCreateIn(
+                    parent_kind="lead",
+                    parent_id=parent_id,
+                    kind="note",
+                    body="Note to self @me",
+                ),
+                workspace_id=ws_id,
+                organization_id=org_id,
+                actor_user_id=actor_id,
+            )
+            MockNotifSvc.assert_not_called()
+
+        assert new_notif_ids == []
+
+    @pytest.mark.asyncio
+    async def test_create_note_notifies_mentioned_user(self, mock_session) -> None:
+        """create_note wires the same notification producer as create_activity."""
+        ws_id, org_id, actor_id, parent_id = _ids(4)
+        svc = ActivityService(mock_session)
+        _wire(svc)
+        _wire_parent_found(svc)
+        members = _wire_members(svc, "carol@example.com")
+
+        created = _make_activity(workspace_id=ws_id, parent_kind="deal", parent_id=parent_id)
+        svc._repo.create = AsyncMock(return_value=created)
+
+        new_id = uuid.uuid7()
+        with patch(
+            "app.modules.notification.service.NotificationService"
+        ) as MockNotifSvc:
+            inst = AsyncMock()
+            inst.create = AsyncMock(return_value=[new_id])
+            MockNotifSvc.return_value = inst
+
+            _, new_notif_ids = await svc.create_note(
+                workspace_id=ws_id,
+                organization_id=org_id,
+                actor_user_id=actor_id,
+                parent_kind="deal",
+                parent_id=parent_id,
+                body="Please review @carol",
+            )
+
+        assert new_notif_ids == [new_id]
+        inst.create.assert_awaited_once()
+        call_kwargs = inst.create.await_args.kwargs
+        assert call_kwargs["event_kind"] == "mention_in_note"
+        assert call_kwargs["recipients"] == [members[0].user_id]
 
 
 # ---------------------------------------------------------------------------

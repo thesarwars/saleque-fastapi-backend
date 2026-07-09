@@ -64,6 +64,7 @@ def test_event_kinds_labels_nonempty() -> None:
 
 _PRODUCES_NOTIFICATIONS_KINDS = {
     "task.assigned",
+    "mention_in_note",
     "calendar.disconnected",
     "csv.import_completed",
     "csv.import_failed",
