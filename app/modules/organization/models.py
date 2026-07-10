@@ -3,7 +3,7 @@ from __future__ import annotations
 import datetime
 import uuid
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Index, String, Time, UniqueConstraint
+from sqlalchemy import Boolean, DateTime, ForeignKey, Index, String, Text, Time, UniqueConstraint
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -48,6 +48,7 @@ class Workspace(Base, UUIDPrimaryKey, Timestamped):
     date_format: Mapped[str] = mapped_column(String(32), nullable=False, default="YYYY-MM-DD")
     working_hours_start: Mapped[datetime.time | None] = mapped_column(Time, nullable=True)
     working_hours_end: Mapped[datetime.time | None] = mapped_column(Time, nullable=True)
+    sells_description: Mapped[str | None] = mapped_column(Text, nullable=True)
     deleted_at: Mapped[datetime.datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )

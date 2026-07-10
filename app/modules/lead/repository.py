@@ -249,6 +249,67 @@ class LeadRepository:
             lead.deleted_at = now
         await self._session.flush()
 
+    # ------------------------------------------------------------------
+    # Trash lifecycle (EPIC-16 / STORY-061)
+    # ------------------------------------------------------------------
+
+    async def list_soft_deleted(
+        self,
+        *,
+        workspace_id: uuid.UUID,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> tuple[list[Lead], int]:
+        """Return (rows, total) for soft-deleted leads in this workspace."""
+        count_stmt = (
+            select(func.count())
+            .select_from(Lead)
+            .where(
+                Lead.workspace_id == workspace_id,
+                Lead.deleted_at.is_not(None),
+            )
+        )
+        total_result = await self._session.execute(count_stmt)
+        total = total_result.scalar_one()
+
+        stmt = (
+            select(Lead)
+            .where(
+                Lead.workspace_id == workspace_id,
+                Lead.deleted_at.is_not(None),
+            )
+            .order_by(Lead.deleted_at.desc(), Lead.id.desc())
+            .limit(limit)
+            .offset(offset)
+        )
+        result = await self._session.execute(stmt)
+        rows = list(result.scalars().all())
+        return rows, total
+
+    async def get_soft_deleted(
+        self, lead_id: uuid.UUID, *, workspace_id: uuid.UUID
+    ) -> Lead | None:
+        """Fetch a soft-deleted lead by id (deleted_at IS NOT NULL)."""
+        result = await self._session.execute(
+            select(Lead).where(
+                Lead.id == lead_id,
+                Lead.workspace_id == workspace_id,
+                Lead.deleted_at.is_not(None),
+            )
+        )
+        return result.scalar_one_or_none()
+
+    async def restore_row(self, lead: Lead) -> Lead:
+        """Clear deleted_at to un-delete this lead."""
+        lead.deleted_at = None
+        await self._session.flush()
+        return lead
+
+    async def hard_delete_row(self, lead: Lead) -> None:
+        """Permanently DELETE the lead row from the database."""
+        await self._session.delete(lead)
+        await self._session.flush()
+
     async def bulk_update_owner(
         self,
         leads: list[Lead],
@@ -309,6 +370,25 @@ class LeadRepository:
         )
         result = await self._session.execute(stmt)
         return [(row.source_label, row.n) for row in result.all()]
+
+    async def count_all(self, *, workspace_id: uuid.UUID) -> int:
+        """COUNT of all non-deleted leads in the workspace.
+
+        Used by GetStartedService (EPIC-16, STORY-060) to check whether
+        the first-lead milestone is complete.  Workspace isolation is
+        enforced both by the explicit workspace_id filter and by the
+        session-level RLS policy applied upstream.
+        """
+        stmt = (
+            select(func.count())
+            .select_from(Lead)
+            .where(
+                Lead.workspace_id == workspace_id,
+                Lead.deleted_at.is_(None),
+            )
+        )
+        result = await self._session.execute(stmt)
+        return result.scalar_one()
 
     async def ids_in_period(
         self,

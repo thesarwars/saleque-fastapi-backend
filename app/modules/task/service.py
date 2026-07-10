@@ -538,6 +538,158 @@ class TaskService:
         )
 
     # ------------------------------------------------------------------
+    # Trash lifecycle (EPIC-16 / STORY-061)
+    # ------------------------------------------------------------------
+
+    async def list_trash(
+        self,
+        workspace_id: uuid.UUID,
+        *,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> tuple[list[Task], int]:
+        """Return (items, total) of soft-deleted tasks for this workspace.
+
+        Each row has enough fields to build a TrashItem:
+        kind="task", id, label=name, deleted_at, workspace_id.
+        """
+        return await self._repo.list_soft_deleted(
+            workspace_id=workspace_id, limit=limit, offset=offset
+        )
+
+    async def restore(
+        self,
+        task_id: uuid.UUID,
+        *,
+        workspace_id: uuid.UUID,
+        organization_id: uuid.UUID,
+        actor_user_id: uuid.UUID | None = None,
+    ) -> Task:
+        """Restore (un-delete) a soft-deleted task.
+
+        Restores ONLY the task row (deleted_at cleared). Children that were
+        independently soft-deleted before the task was deleted are intentionally
+        left in the trash — they were deleted by user action and must not be
+        silently resurrected by a parent restore.
+        Records an audit row in the same transaction.
+        """
+        task = await self._repo.get_soft_deleted(task_id, workspace_id=workspace_id)
+        if task is None:
+            raise AppError("E_NOT_FOUND", "Soft-deleted task not found", status_code=404)
+
+        task = await self._repo.restore_row(task)
+
+        from app.modules.audit_log.service import AuditLogService
+        audit = AuditLogService(self._session)
+        await audit.record(
+            action="task.restored",
+            organization_id=organization_id,
+            user_id=actor_user_id,
+            resource_type="task",
+            resource_id=str(task_id),
+        )
+        return task
+
+    async def hard_delete(
+        self,
+        task_id: uuid.UUID,
+        *,
+        workspace_id: uuid.UUID,
+        organization_id: uuid.UUID,
+        actor_user_id: uuid.UUID | None = None,
+    ) -> None:
+        """Permanently delete a soft-deleted task and cascade-delete its activities.
+
+        Order: delete child activities first (FK-safe), then delete the task.
+        TaskTimeEntry rows are cascade-deleted by the DB FK (ondelete=CASCADE).
+        attachment_links rows for these activities become orphans handled by
+        the existing orphan-purge worker — no cross-module SQL is issued here.
+        Records an audit row in the same transaction.
+        """
+        task = await self._repo.get_soft_deleted(task_id, workspace_id=workspace_id)
+        if task is None:
+            raise AppError("E_NOT_FOUND", "Soft-deleted task not found", status_code=404)
+
+        # Cascade: hard-delete child activities first
+        from app.modules.activity.service import ActivityService
+        activity_svc = ActivityService(self._session)
+        await activity_svc.hard_delete_cascade_for_parent(
+            workspace_id=workspace_id,
+            parent_kind="task",
+            parent_id=task_id,
+        )
+
+        await self._repo.hard_delete_row(task)
+
+        from app.modules.audit_log.service import AuditLogService
+        audit = AuditLogService(self._session)
+        await audit.record(
+            action="task.purged",
+            organization_id=organization_id,
+            user_id=actor_user_id,
+            resource_type="task",
+            resource_id=str(task_id),
+        )
+
+    async def restore_cascade_for_parent(
+        self,
+        *,
+        workspace_id: uuid.UUID,
+        parent_kind: str,
+        parent_id: uuid.UUID,
+        organization_id: uuid.UUID,
+    ) -> None:
+        """Restore all soft-deleted tasks whose parent is (parent_kind, parent_id).
+
+        Called by deal service during its cascade-restore. Each task's own
+        child activities are also cascade-restored via ActivityService.
+        No per-task audit rows — the parent deal's audit covers the operation.
+        """
+        from app.modules.activity.service import ActivityService
+        activity_svc = ActivityService(self._session)
+
+        tasks = await self._repo.list_soft_deleted_for_parent(
+            workspace_id=workspace_id,
+            parent_kind=parent_kind,
+            parent_id=parent_id,
+        )
+        for task in tasks:
+            await self._repo.restore_row(task)
+            await activity_svc.restore_cascade_for_parent(
+                workspace_id=workspace_id,
+                parent_kind="task",
+                parent_id=task.id,
+            )
+
+    async def hard_delete_cascade_for_parent(
+        self,
+        *,
+        workspace_id: uuid.UUID,
+        parent_kind: str,
+        parent_id: uuid.UUID,
+    ) -> None:
+        """Hard-delete all soft-deleted tasks whose parent is (parent_kind, parent_id).
+
+        Called by deal service during its cascade hard-delete. Each task's own
+        child activities are also cascade-deleted before the task row is removed.
+        """
+        from app.modules.activity.service import ActivityService
+        activity_svc = ActivityService(self._session)
+
+        tasks = await self._repo.list_soft_deleted_for_parent(
+            workspace_id=workspace_id,
+            parent_kind=parent_kind,
+            parent_id=parent_id,
+        )
+        for task in tasks:
+            await activity_svc.hard_delete_cascade_for_parent(
+                workspace_id=workspace_id,
+                parent_kind="task",
+                parent_id=task.id,
+            )
+            await self._repo.hard_delete_row(task)
+
+    # ------------------------------------------------------------------
     # Board
     # ------------------------------------------------------------------
 

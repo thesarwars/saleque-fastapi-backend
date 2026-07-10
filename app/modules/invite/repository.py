@@ -3,7 +3,7 @@ from __future__ import annotations
 import datetime
 import uuid
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.invite.models import Invite
@@ -61,6 +61,37 @@ class InviteRepository:
             )
         )
         return result.scalar_one_or_none()
+
+    async def count_pending_for_org(self, organization_id: uuid.UUID) -> int:
+        """COUNT of pending invites for the organization.
+
+        Used by GetStartedService (EPIC-16, STORY-060) to check whether the
+        teammate-invited milestone is complete.  A pending invite means at least
+        one teammate has been invited (even if not yet accepted).
+        """
+        result = await self._session.execute(
+            select(func.count()).select_from(Invite).where(
+                Invite.organization_id == organization_id,
+                Invite.status == "pending",
+            )
+        )
+        return result.scalar_one()
+
+    async def count_sent_for_org(self, organization_id: uuid.UUID) -> int:
+        """COUNT of pending OR accepted invites for the organization.
+
+        Used by GetStartedService (EPIC-16, STORY-060) to check whether the
+        teammate-invited milestone is complete.  Counts both pending (teammate
+        invited but not yet joined) and accepted (teammate has joined) so that
+        the milestone remains complete after the invite is accepted.
+        """
+        result = await self._session.execute(
+            select(func.count()).select_from(Invite).where(
+                Invite.organization_id == organization_id,
+                Invite.status.in_(["pending", "accepted"]),
+            )
+        )
+        return result.scalar_one()
 
     async def list_pending_for_org(self, organization_id: uuid.UUID) -> list[Invite]:
         result = await self._session.execute(

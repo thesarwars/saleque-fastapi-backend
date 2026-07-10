@@ -223,19 +223,16 @@ async def delete_account(
 @router.post("/me/onboarding", response_model=OnboardingUpdateOut)
 async def update_onboarding(
     body: OnboardingUpdateIn,
+    claims: Annotated[AccessClaims, Depends(get_access_claims)],
     user: Annotated[User, Depends(get_current_user)],
     session: Annotated[AsyncSession, Depends(get_db)],
     auth: Annotated[AuthService, Depends(get_auth_service)],
 ) -> OnboardingUpdateOut:
-    user.onboarding_status = body.status
-    user.onboarding_skipped_steps = body.skipped_steps or None
-    await session.flush()
-    await auth.audit.record(
-        action=f"onboarding.{body.status}",
-        user_id=user.id,
-        resource_type="user",
-        resource_id=str(user.id),
-        metadata={"skipped_steps": body.skipped_steps} if body.skipped_steps else None,
+    await auth.complete_onboarding(
+        user,
+        status=body.status,
+        skipped_steps=body.skipped_steps or None,
+        organization_id=uuid.UUID(claims.org_id),
     )
     await session.commit()
     return OnboardingUpdateOut(
