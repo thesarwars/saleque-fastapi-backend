@@ -59,6 +59,14 @@ async def resolve_active_context(session: AsyncSession, user: User) -> ActiveCon
     if workspace is None:
         raise AppError("E_NO_MEMBERSHIP", "No workspace available", status_code=500)
 
+    # Workspace-level role takes precedence over the org role for this
+    # workspace (spec: workspace_members.role_id if present, else memberships.role_id).
+    workspace_member = await repo.get_workspace_member(membership.id, workspace.id)
+    if workspace_member is not None and workspace_member.role_id is not None:
+        workspace_role = await repo.get_role(workspace_member.role_id)
+        if workspace_role is not None:
+            role = workspace_role
+
     return ActiveContext(
         organization_id=organization.id,
         organization_name=organization.name,
