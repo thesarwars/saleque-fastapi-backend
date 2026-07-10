@@ -14,6 +14,8 @@ from app.modules.lead.schemas import (
     BulkActionOut,
     BulkResultItem,
     ConvertToDealOut,
+    LeadImportOut,
+    LeadImportRowResult,
     LeadListOut,
     LeadOut,
 )
@@ -434,3 +436,149 @@ async def test_convert_to_deal_returns_prefill() -> None:
     assert response.status_code == 200
     data = response.json()
     assert data["prefill"]["linked_lead_id"] == str(_LEAD_ID)
+
+
+# ---------------------------------------------------------------------------
+# Search index enqueue — post-commit wiring (T4 STORY-053)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_create_lead_enqueues_search_upsert() -> None:
+    """create_lead must call enqueue_search_index('lead', lead.id, ws, 'upsert') after commit."""
+    app = _lead_app()
+    lead_id = uuid.uuid7()
+    lead_out = _make_lead_out(id=lead_id)
+
+    with patch("app.modules.lead.api.internal.LeadService") as MockSvc, patch(
+        "app.modules.lead.api.internal.CustomFieldService"
+    ) as MockCF, patch(
+        "app.modules.lead.api.internal.enqueue_search_index"
+    ) as mock_enqueue:
+        instance = AsyncMock()
+        mock_model = MagicMock(**lead_out.model_dump())
+        mock_model.id = lead_id
+        instance.create.return_value = mock_model
+        MockSvc.return_value = instance
+        MockCF.return_value = AsyncMock()
+
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.post(
+                "/api/internal/leads",
+                json={"full_name": "Bob Jones", "status": "Natural"},
+            )
+
+    assert response.status_code == 201
+    mock_enqueue.assert_called_once_with("lead", lead_id, _WS_ID, "upsert")
+
+
+@pytest.mark.asyncio
+async def test_delete_lead_enqueues_search_delete() -> None:
+    """delete_lead must call enqueue_search_index('lead', lead_id, ws, 'delete') after commit."""
+    app = _lead_app()
+
+    with patch("app.modules.lead.api.internal.LeadService") as MockSvc, patch(
+        "app.modules.lead.api.internal.enqueue_search_index"
+    ) as mock_enqueue:
+        instance = AsyncMock()
+        instance.delete.return_value = None
+        MockSvc.return_value = instance
+
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.delete(f"/api/internal/leads/{_LEAD_ID}")
+
+    assert response.status_code == 204
+    mock_enqueue.assert_called_once_with("lead", _LEAD_ID, _WS_ID, "delete")
+
+
+@pytest.mark.asyncio
+async def test_bulk_delete_lead_enqueues_search_bulk_delete() -> None:
+    """bulk_leads delete must call enqueue_search_index_bulk with op='delete' after commit."""
+    app = _lead_app(roles=["admin"])
+    ids = [uuid.uuid7(), uuid.uuid7()]
+    bulk_out = BulkActionOut(
+        results=[BulkResultItem(id=i, ok=True) for i in ids],
+        succeeded=2,
+        failed=0,
+    )
+
+    with patch("app.modules.lead.api.internal.LeadService") as MockSvc, patch(
+        "app.modules.lead.api.internal.enqueue_search_index_bulk"
+    ) as mock_bulk:
+        instance = AsyncMock()
+        instance.bulk_delete.return_value = bulk_out
+        MockSvc.return_value = instance
+
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.post(
+                "/api/internal/leads/bulk",
+                json={"action": "delete", "ids": [str(i) for i in ids]},
+            )
+
+    assert response.status_code == 200
+    mock_bulk.assert_called_once_with(ids, "lead", _WS_ID, "delete")
+
+
+@pytest.mark.asyncio
+async def test_bulk_assign_owner_lead_enqueues_search_bulk_upsert() -> None:
+    """bulk_leads assign_owner must call enqueue_search_index_bulk with op='upsert'."""
+    app = _lead_app(roles=["admin"])
+    ids = [uuid.uuid7()]
+    new_owner = uuid.uuid7()
+    bulk_out = BulkActionOut(
+        results=[BulkResultItem(id=ids[0], ok=True)],
+        succeeded=1,
+        failed=0,
+    )
+
+    with patch("app.modules.lead.api.internal.LeadService") as MockSvc, patch(
+        "app.modules.lead.api.internal.enqueue_search_index_bulk"
+    ) as mock_bulk:
+        instance = AsyncMock()
+        instance.bulk_assign_owner.return_value = bulk_out
+        MockSvc.return_value = instance
+
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.post(
+                "/api/internal/leads/bulk",
+                json={
+                    "action": "assign_owner",
+                    "ids": [str(ids[0])],
+                    "owner_user_id": str(new_owner),
+                },
+            )
+
+    assert response.status_code == 200
+    mock_bulk.assert_called_once_with(ids, "lead", _WS_ID, "upsert")
+
+
+@pytest.mark.asyncio
+async def test_import_leads_enqueues_search_bulk_upsert() -> None:
+    """import_leads must call enqueue_search_index_bulk with created lead ids after commit."""
+    import io
+
+    app = _lead_app()
+    created_id = uuid.uuid7()
+    import_result = LeadImportOut(
+        imported=1,
+        failed=0,
+        total=1,
+        results=[LeadImportRowResult(row=1, full_name="Alice", ok=True, id=created_id)],
+    )
+
+    with patch("app.modules.lead.api.internal.LeadService") as MockSvc, patch(
+        "app.modules.lead.api.internal.enqueue_search_index_bulk"
+    ) as mock_bulk:
+        instance = AsyncMock()
+        instance.import_csv.return_value = import_result
+        MockSvc.return_value = instance
+
+        csv_bytes = b"full_name\nAlice\n"
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.post(
+                "/api/internal/leads/import",
+                files={"file": ("leads.csv", io.BytesIO(csv_bytes), "text/csv")},
+            )
+
+    assert response.status_code == 200
+    mock_bulk.assert_called_once_with([created_id], "lead", _WS_ID, "upsert")

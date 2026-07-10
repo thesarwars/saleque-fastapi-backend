@@ -97,6 +97,7 @@ class LeadImportRowResult(BaseModel):
     full_name: str
     ok: bool
     error: Optional[str] = None
+    id: Optional[uuid.UUID] = None
 
 
 class LeadImportOut(BaseModel):

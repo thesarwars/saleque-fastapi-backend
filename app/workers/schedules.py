@@ -17,4 +17,10 @@ celery_app.conf.beat_schedule = {
         "task": "tasks.timer_watchdog",
         "schedule": crontab(minute=30),  # :30 of every hour
     },
+    # Re-project drifted search_index rows and prune orphans daily at 03:00.
+    # Low-traffic window; runs under RLS bypass across all workspaces.
+    "search-reconcile-daily": {
+        "task": "search.reconcile",
+        "schedule": crontab(hour=3, minute=0),  # 03:00 every day
+    },
 }

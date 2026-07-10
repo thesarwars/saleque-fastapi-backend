@@ -30,7 +30,7 @@ import logging
 import uuid
 
 from app.db.rls import reset_rls_context, set_rls_bypass
-from app.db.session import async_session_factory
+from app.db.session import worker_session_factory as async_session_factory
 from app.modules.auth.service import AuthService
 from app.modules.notification.repository import (
     NotificationPreferenceRepository,

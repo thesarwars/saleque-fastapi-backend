@@ -32,6 +32,7 @@ from app.modules.deal.schemas import (
     WinIn,
 )
 from app.modules.deal.service import DealService
+from app.modules.search.service import enqueue_search_index
 
 router = APIRouter(prefix="/deals", tags=["deals"])
 
@@ -137,6 +138,7 @@ async def create_deal(
     )
     await _audit(session, claims, user, DEAL_CREATED, deal.id, {"name": deal.name})
     await session.commit()
+    enqueue_search_index("deal", deal.id, uuid.UUID(claims.workspace_id), "upsert")
     return DealOut.model_validate(deal)
 
 
@@ -217,6 +219,7 @@ async def update_deal(
     )
     await session.refresh(deal)
     await session.commit()
+    enqueue_search_index("deal", deal_id, ws, "upsert")
     return DealOut.model_validate(deal)
 
 
@@ -240,6 +243,7 @@ async def delete_deal(
     )
     await _audit(session, claims, user, DEAL_DELETED, deal_id)
     await session.commit()
+    enqueue_search_index("deal", deal_id, uuid.UUID(claims.workspace_id), "delete")
 
 
 @router.post(
@@ -283,6 +287,7 @@ async def win_deal(
         {"fields": ["stage_id", "closed_at"]},
     )
     await session.commit()
+    enqueue_search_index("deal", deal_id, ws, "upsert")
     return DealOut.model_validate(deal)
 
 
@@ -327,4 +332,5 @@ async def lose_deal(
         {"fields": ["stage_id", "closed_at"]},
     )
     await session.commit()
+    enqueue_search_index("deal", deal_id, ws, "upsert")
     return DealOut.model_validate(deal)

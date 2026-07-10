@@ -16,6 +16,7 @@ from app.modules.audit_log.service import AuditLogService
 from app.modules.auth.models import User
 from app.modules.custom_field.service import CustomFieldService
 from app.modules.notification.service import enqueue_fanout
+from app.modules.search.service import enqueue_search_index
 from app.modules.task.events import (
     TASK_ASSIGNED,
     TASK_COMPLETED,
@@ -149,6 +150,7 @@ async def create_task(
     await session.commit()
     # Enqueue fan-out AFTER commit so the worker sees the committed rows.
     enqueue_fanout(new_notif_ids)
+    enqueue_search_index("task", task.id, uuid.UUID(claims.workspace_id), "upsert")
     return TaskOut.model_validate(task)
 
 
@@ -260,6 +262,7 @@ async def update_task(
     await session.commit()
     # Enqueue fan-out AFTER commit so the worker sees the committed rows.
     enqueue_fanout(new_notif_ids)
+    enqueue_search_index("task", task_id, ws, "upsert")
     return TaskOut.model_validate(task)
 
 
@@ -283,6 +286,7 @@ async def delete_task(
     )
     await _audit(session, claims, user, TASK_DELETED, task_id)
     await session.commit()
+    enqueue_search_index("task", task_id, uuid.UUID(claims.workspace_id), "delete")
 
 
 @router.post(
@@ -315,6 +319,7 @@ async def complete_task(
         {"fields": ["stage_id", "completed_at"]},
     )
     await session.commit()
+    enqueue_search_index("task", task_id, ws, "upsert")
     return TaskOut.model_validate(task)
 
 

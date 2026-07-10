@@ -51,6 +51,7 @@ Regenerate with `python -m scripts.generate_permissions_doc`.
 | `read:notification:own` | ✓ | ✓ | ✓ |  | ✓ |
 | `read:org` |  |  |  |  |  |
 | `read:role:org` | ✓ |  |  |  |  |
+| `read:search:workspace` | ✓ | ✓ | ✓ |  | ✓ |
 | `read:tag:workspace` | ✓ | ✓ | ✓ |  | ✓ |
 | `read:task:workspace` | ✓ | ✓ | ✓ |  | ✓ |
 | `read:workspace:org` | ✓ | ✓ | ✓ |  | ✓ |
@@ -64,4 +65,4 @@ Regenerate with `python -m scripts.generate_permissions_doc`.
 | `update:task:own` |  |  | ✓ |  |  |
 | `update:task:workspace` | ✓ | ✓ |  |  |  |
 
-Total: 58 permissions, 5 built-in roles.
+Total: 59 permissions, 5 built-in roles.

@@ -487,3 +487,87 @@ async def test_me_today_returns_200() -> None:
         # the endpoint passes the caller's id as assignee
         kw = inst.me_today.call_args.kwargs
         assert kw["user_id"] == _USER_ID
+
+
+# ---------------------------------------------------------------------------
+# Search index enqueue — post-commit wiring (T4 STORY-053)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_create_task_enqueues_search_upsert() -> None:
+    """create_task calls enqueue_search_index('task', task.id, ws, 'upsert') after commit."""
+    app = _task_app(roles=["member"])
+    task_id = uuid.uuid7()
+    task_out = _make_task_out(id=task_id)
+
+    with patch("app.modules.task.api.internal.TaskService") as MockSvc, patch(
+        "app.modules.task.api.internal.CustomFieldService"
+    ) as MockCF, patch(
+        "app.modules.task.api.internal.enqueue_fanout"
+    ), patch(
+        "app.modules.task.api.internal.enqueue_search_index"
+    ) as mock_enqueue:
+        inst = AsyncMock()
+        # MagicMock treats 'name' as a special constructor arg; set via attribute.
+        task_model = MagicMock(spec=object)
+        task_model.id = task_id
+        task_model.name = "T"
+        task_model.assignee_user_id = None
+        inst.create.return_value = (task_model, [])
+        MockSvc.return_value = inst
+        MockCF.return_value = AsyncMock()
+        # model_validate must succeed — return the pre-built TaskOut
+        with patch("app.modules.task.api.internal.TaskOut") as MockTO:
+            MockTO.model_validate.return_value = task_out
+            transport = ASGITransport(app=app)
+            async with AsyncClient(transport=transport, base_url="http://test") as client:
+                response = await client.post(
+                    "/api/internal/tasks",
+                    json={
+                        "pipeline_id": str(_PIPELINE_ID),
+                        "stage_id": str(_STAGE_ID),
+                        "name": "T",
+                    },
+                )
+
+    assert response.status_code == 201
+    mock_enqueue.assert_called_once_with("task", task_id, _WS_ID, "upsert")
+
+
+@pytest.mark.asyncio
+async def test_delete_task_enqueues_search_delete() -> None:
+    """delete_task calls enqueue_search_index('task', task_id, ws, 'delete') after commit."""
+    app = _task_app()
+
+    with patch("app.modules.task.api.internal.TaskService") as MockSvc, patch(
+        "app.modules.task.api.internal.enqueue_search_index"
+    ) as mock_enqueue:
+        inst = AsyncMock()
+        inst.delete.return_value = None
+        MockSvc.return_value = inst
+
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.delete(f"/api/internal/tasks/{_TASK_ID}")
+
+    assert response.status_code == 204
+    mock_enqueue.assert_called_once_with("task", _TASK_ID, _WS_ID, "delete")
+
+
+@pytest.mark.asyncio
+async def test_complete_task_enqueues_search_upsert() -> None:
+    """complete_task calls enqueue_search_index('task', task_id, ws, 'upsert') after commit."""
+    app = _task_app()
+
+    with patch("app.modules.task.api.internal.TaskService") as MockSvc, patch(
+        "app.modules.task.api.internal.enqueue_search_index"
+    ) as mock_enqueue:
+        inst = AsyncMock()
+        inst.complete.return_value = _make_task_out()
+        MockSvc.return_value = inst
+
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.post(f"/api/internal/tasks/{_TASK_ID}/complete", json={})
+
+    assert response.status_code == 200
+    mock_enqueue.assert_called_once_with("task", _TASK_ID, _WS_ID, "upsert")
