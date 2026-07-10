@@ -81,6 +81,51 @@ class LeadRepository:
         )
         return result.scalar_one_or_none()
 
+    async def find_by_email(self, email: str, *, workspace_id: uuid.UUID) -> Lead | None:
+        """Case-insensitive email lookup for CSV import dedupe (EPIC-18)."""
+        result = await self._session.execute(
+            select(Lead)
+            .where(
+                func.lower(Lead.email) == email.strip().lower(),
+                Lead.workspace_id == workspace_id,
+                Lead.deleted_at.is_(None),
+            )
+            .order_by(Lead.created_at.asc())
+            .limit(1)
+        )
+        return result.scalar_one_or_none()
+
+    async def find_by_name_account(
+        self, full_name: str, account_id: uuid.UUID | None, *, workspace_id: uuid.UUID
+    ) -> Lead | None:
+        """Fallback dedupe by (full_name CI, account_id) when no email (EPIC-18)."""
+        result = await self._session.execute(
+            select(Lead)
+            .where(
+                func.lower(Lead.full_name) == full_name.strip().lower(),
+                Lead.account_id == account_id,
+                Lead.workspace_id == workspace_id,
+                Lead.deleted_at.is_(None),
+            )
+            .order_by(Lead.created_at.asc())
+            .limit(1)
+        )
+        return result.scalar_one_or_none()
+
+    async def list_for_export(
+        self, *, workspace_id: uuid.UUID, after_id: uuid.UUID | None = None, batch: int = 500
+    ) -> list[Lead]:
+        """Keyset page of non-deleted leads ordered by id for streaming export."""
+        stmt = select(Lead).where(
+            Lead.workspace_id == workspace_id,
+            Lead.deleted_at.is_(None),
+        )
+        if after_id is not None:
+            stmt = stmt.where(Lead.id > after_id)
+        stmt = stmt.order_by(Lead.id.asc()).limit(batch)
+        result = await self._session.execute(stmt)
+        return list(result.scalars().all())
+
     async def list(
         self,
         *,
@@ -267,6 +312,7 @@ class LeadRepository:
             .where(
                 Lead.workspace_id == workspace_id,
                 Lead.deleted_at.is_not(None),
+                Lead.purged_at.is_(None),
             )
         )
         total_result = await self._session.execute(count_stmt)
@@ -277,6 +323,7 @@ class LeadRepository:
             .where(
                 Lead.workspace_id == workspace_id,
                 Lead.deleted_at.is_not(None),
+                Lead.purged_at.is_(None),
             )
             .order_by(Lead.deleted_at.desc(), Lead.id.desc())
             .limit(limit)
@@ -289,12 +336,13 @@ class LeadRepository:
     async def get_soft_deleted(
         self, lead_id: uuid.UUID, *, workspace_id: uuid.UUID
     ) -> Lead | None:
-        """Fetch a soft-deleted lead by id (deleted_at IS NOT NULL)."""
+        """Fetch a soft-deleted, not-yet-purged lead by id."""
         result = await self._session.execute(
             select(Lead).where(
                 Lead.id == lead_id,
                 Lead.workspace_id == workspace_id,
                 Lead.deleted_at.is_not(None),
+                Lead.purged_at.is_(None),
             )
         )
         return result.scalar_one_or_none()
@@ -304,6 +352,11 @@ class LeadRepository:
         lead.deleted_at = None
         await self._session.flush()
         return lead
+
+    async def purge_row(self, lead: Lead) -> None:
+        """Set purged_at to mark this lead as purged (not visible in trash). Never hard-deletes."""
+        lead.purged_at = datetime.datetime.now(datetime.UTC)
+        await self._session.flush()
 
     async def hard_delete_row(self, lead: Lead) -> None:
         """Permanently DELETE the lead row from the database."""

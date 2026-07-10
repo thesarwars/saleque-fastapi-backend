@@ -89,6 +89,30 @@ class DealRepository:
         )
         return result.scalar_one_or_none()
 
+    async def get_by_ids(self, ids: list[uuid.UUID], *, workspace_id: uuid.UUID) -> list[Deal]:
+        result = await self._session.execute(
+            select(Deal).where(
+                Deal.id.in_(ids),
+                Deal.workspace_id == workspace_id,
+                Deal.deleted_at.is_(None),
+            )
+        )
+        return list(result.scalars().all())
+
+    async def list_for_export(
+        self, *, workspace_id: uuid.UUID, after_id: uuid.UUID | None = None, batch: int = 500
+    ) -> list[Deal]:
+        """Keyset page of non-deleted deals ordered by id for streaming export (EPIC-18)."""
+        stmt = select(Deal).where(
+            Deal.workspace_id == workspace_id,
+            Deal.deleted_at.is_(None),
+        )
+        if after_id is not None:
+            stmt = stmt.where(Deal.id > after_id)
+        stmt = stmt.order_by(Deal.id.asc()).limit(batch)
+        result = await self._session.execute(stmt)
+        return list(result.scalars().all())
+
     @staticmethod
     def _apply_filters(
         stmt: Select,
@@ -300,6 +324,7 @@ class DealRepository:
             .where(
                 Deal.workspace_id == workspace_id,
                 Deal.deleted_at.is_not(None),
+                Deal.purged_at.is_(None),
             )
         )
         total_result = await self._session.execute(count_stmt)
@@ -310,6 +335,7 @@ class DealRepository:
             .where(
                 Deal.workspace_id == workspace_id,
                 Deal.deleted_at.is_not(None),
+                Deal.purged_at.is_(None),
             )
             .order_by(Deal.deleted_at.desc(), Deal.id.desc())
             .limit(limit)
@@ -322,12 +348,13 @@ class DealRepository:
     async def get_soft_deleted(
         self, deal_id: uuid.UUID, *, workspace_id: uuid.UUID
     ) -> Deal | None:
-        """Fetch a soft-deleted deal by id (deleted_at IS NOT NULL)."""
+        """Fetch a soft-deleted, not-yet-purged deal by id."""
         result = await self._session.execute(
             select(Deal).where(
                 Deal.id == deal_id,
                 Deal.workspace_id == workspace_id,
                 Deal.deleted_at.is_not(None),
+                Deal.purged_at.is_(None),
             )
         )
         return result.scalar_one_or_none()
@@ -337,6 +364,11 @@ class DealRepository:
         deal.deleted_at = None
         await self._session.flush()
         return deal
+
+    async def purge_row(self, deal: Deal) -> None:
+        """Set purged_at to mark this deal as purged (not visible in trash). Never hard-deletes."""
+        deal.purged_at = datetime.datetime.now(datetime.UTC)
+        await self._session.flush()
 
     async def hard_delete_row(self, deal: Deal) -> None:
         """Permanently DELETE the deal row from the database."""

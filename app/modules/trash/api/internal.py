@@ -37,7 +37,7 @@ from app.modules.deal.service import DealService
 from app.modules.lead.service import LeadService
 from app.modules.task.service import TaskService
 from app.modules.trash.repository import TrashRepository
-from app.modules.trash.schemas import HardDeleteOut, RestoreOut, TrashKind, TrashListOut
+from app.modules.trash.schemas import EmptyTrashOut, HardDeleteOut, RestoreOut, TrashKind, TrashListOut
 
 router = APIRouter(prefix="/trash", tags=["trash"])
 
@@ -183,11 +183,60 @@ async def hard_delete_trash_item(
     service_cls = _get_service_cls(kind)
     svc = service_cls(session)
 
-    await svc.hard_delete(
+    await svc.purge(
         item_id,
         workspace_id=workspace_id,
         organization_id=organization_id,
         actor_user_id=actor_user_id,
     )
+    await session.commit()
 
     return HardDeleteOut(deleted=True)
+
+
+# ---------------------------------------------------------------------------
+# DELETE /trash — bulk empty (admin/owner only)
+# ---------------------------------------------------------------------------
+
+
+@router.delete(
+    "",
+    response_model=EmptyTrashOut,
+    dependencies=[require("delete:trash:org")],
+)
+async def empty_trash(
+    claims: Annotated[AccessClaims, Depends(get_access_claims)],
+    session: Annotated[AsyncSession, Depends(get_db)],
+    kind: Optional[TrashKind] = Query(default=None, description="Limit empty to one entity kind"),
+) -> EmptyTrashOut:
+    """Permanently delete every trashed record in the workspace (or one kind).
+
+    Iterates all soft-deleted records in batches and calls each owning
+    service's hard_delete() so that audit rows are written and children
+    are cascade-deleted.  Requires the ``delete:trash:org`` permission
+    (org admin or owner only).
+    """
+    workspace_id = uuid.UUID(claims.workspace_id)
+    organization_id = uuid.UUID(claims.org_id)
+    actor_user_id = uuid.UUID(claims.sub)
+    repo = TrashRepository(session)
+    deleted = 0
+    batch = 100
+
+    while True:
+        result = await repo.list_trash(workspace_id, kind=kind, limit=batch, offset=0)
+        if not result.items:
+            break
+        for item in result.items:
+            service_cls = _get_service_cls(item.kind)
+            svc = service_cls(session)
+            await svc.purge(
+                item.id,
+                workspace_id=workspace_id,
+                organization_id=organization_id,
+                actor_user_id=actor_user_id,
+            )
+            deleted += 1
+        await session.commit()
+
+    return EmptyTrashOut(deleted=deleted)

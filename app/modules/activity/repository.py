@@ -211,10 +211,12 @@ class ActivityRepository:
         base = select(Activity).where(
             Activity.workspace_id == workspace_id,
             Activity.deleted_at.is_not(None),
+            Activity.purged_at.is_(None),
         )
         count_stmt = select(func.count()).select_from(Activity).where(
             Activity.workspace_id == workspace_id,
             Activity.deleted_at.is_not(None),
+            Activity.purged_at.is_(None),
         )
         total_result = await self._session.execute(count_stmt)
         total = total_result.scalar_one()
@@ -261,12 +263,18 @@ class ActivityRepository:
     async def get_soft_deleted(
         self, activity_id: uuid.UUID, *, workspace_id: uuid.UUID
     ) -> Activity | None:
-        """Fetch a soft-deleted activity by id (deleted_at IS NOT NULL)."""
+        """Fetch a soft-deleted, not-yet-purged activity by id."""
         result = await self._session.execute(
             select(Activity).where(
                 Activity.id == activity_id,
                 Activity.workspace_id == workspace_id,
                 Activity.deleted_at.is_not(None),
+                Activity.purged_at.is_(None),
             )
         )
         return result.scalar_one_or_none()
+
+    async def purge_row(self, activity: Activity) -> None:
+        """Set purged_at to mark this activity as purged (not visible in trash). Never hard-deletes."""
+        activity.purged_at = datetime.datetime.now(datetime.UTC)
+        await self._session.flush()

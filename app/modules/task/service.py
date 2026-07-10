@@ -590,6 +590,29 @@ class TaskService:
         )
         return task
 
+    async def purge(
+        self,
+        task_id: uuid.UUID,
+        *,
+        workspace_id: uuid.UUID,
+        organization_id: uuid.UUID,
+        actor_user_id: uuid.UUID | None = None,
+    ) -> None:
+        """Mark a trashed task as purged (sets purged_at). Does NOT delete from DB."""
+        task = await self._repo.get_soft_deleted(task_id, workspace_id=workspace_id)
+        if task is None:
+            raise AppError("E_NOT_FOUND", "Soft-deleted task not found", status_code=404)
+        await self._repo.purge_row(task)
+        from app.modules.audit_log.service import AuditLogService
+        audit = AuditLogService(self._session)
+        await audit.record(
+            action="task.purged",
+            organization_id=organization_id,
+            user_id=actor_user_id,
+            resource_type="task",
+            resource_id=str(task_id),
+        )
+
     async def hard_delete(
         self,
         task_id: uuid.UUID,

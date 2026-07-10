@@ -86,3 +86,12 @@ class HardDeleteOut(BaseModel):
     """
 
     deleted: bool
+
+
+class EmptyTrashOut(BaseModel):
+    """Response for DELETE /trash (bulk empty, admin-only).
+
+    ``deleted`` is the number of records permanently removed.
+    """
+
+    deleted: int

@@ -87,7 +87,7 @@ class ConvertToDealOut(BaseModel):
 
 class BulkActionIn(BaseModel):
     action: Literal["delete", "assign_owner", "export", "tag"]
-    ids: list[uuid.UUID] = Field(..., min_length=1, max_length=500)
+    ids: list[uuid.UUID] = Field(..., min_length=1, max_length=5000)
     owner_user_id: Optional[uuid.UUID] = None
     tag_name: Optional[str] = Field(default=None, min_length=1, max_length=128)
 
