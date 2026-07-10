@@ -8,6 +8,8 @@ from typing import Literal
 
 from pydantic import BaseModel, EmailStr, Field, field_validator
 
+from app.modules.auth.validation import validate_password_policy
+
 
 class SignupIn(BaseModel):
     email: EmailStr
@@ -15,6 +17,11 @@ class SignupIn(BaseModel):
     first_name: str = Field(min_length=1, max_length=255)
     last_name: str = Field(min_length=1, max_length=255)
     phone: str | None = None
+
+    @field_validator("password")
+    @classmethod
+    def _password_policy(cls, v: str) -> str:
+        return validate_password_policy(v)
 
 
 class SignupOut(BaseModel):
@@ -56,6 +63,11 @@ class ResetPasswordIn(BaseModel):
     token: str = Field(min_length=1, max_length=512)
     new_password: str = Field(min_length=8, max_length=128)
 
+    @field_validator("new_password")
+    @classmethod
+    def _password_policy(cls, v: str) -> str:
+        return validate_password_policy(v)
+
 
 class ResetPasswordOut(BaseModel):
     message: str = "Password has been reset successfully."
@@ -64,6 +76,11 @@ class ResetPasswordOut(BaseModel):
 class ChangePasswordIn(BaseModel):
     current_password: str = Field(min_length=1, max_length=128)
     new_password: str = Field(min_length=8, max_length=128)
+
+    @field_validator("new_password")
+    @classmethod
+    def _password_policy(cls, v: str) -> str:
+        return validate_password_policy(v)
 
 
 class ChangePasswordOut(BaseModel):
