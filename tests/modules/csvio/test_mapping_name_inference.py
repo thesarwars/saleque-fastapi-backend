@@ -59,11 +59,12 @@ def test_city_and_country_are_not_a_name_pair() -> None:
     assert got["C2"] == ""
 
 
-def test_full_name_column_wins_over_pair_inference() -> None:
+def test_combined_name_column_is_not_importable_for_leads() -> None:
+    """full_name is derived, not an import target — a combined column stays unmapped."""
     rows = [{"X": "Rick Meadows", "Y": "ACME"}, {"X": "David Klatt", "Y": "GLOBEX"}]
     got = _targets("lead", ["X", "Y"], rows)
-    assert got["X"] == "full_name"
-    assert got["Y"] != "first_name"
+    assert got["X"] == ""
+    assert got["Y"] == ""
 
 
 def test_explicit_first_name_header_blocks_pair_inference() -> None:

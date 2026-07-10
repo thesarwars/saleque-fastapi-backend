@@ -526,10 +526,10 @@ async def test_import_validate_returns_issues() -> None:
 
     upload_token = f"{ws_id}/abc-csv-import-upload-lead.csv"
     csv_bytes = (
-        b"full_name,email\n"
-        b",bad-email\n"        # row 1: missing name (error) + bad email (warning)
-        b"Bob,bob@x.io\n"      # row 2: clean
-        b",junk\n"             # row 3: will be deleted by the request
+        b"first_name,last_name,email\n"
+        b",,bad-email\n"          # row 1: missing name (error) + bad email (warning)
+        b"Bob,Ross,bob@x.io\n"    # row 2: clean
+        b",,junk\n"               # row 3: will be deleted by the request
     )
 
     fake_storage = MagicMock()
@@ -559,10 +559,12 @@ async def test_import_validate_returns_issues() -> None:
                 json={
                     "upload_token": upload_token,
                     "mappings": [
-                        {"column": "full_name", "target": "full_name"},
+                        {"column": "first_name", "target": "first_name"},
+                        {"column": "last_name", "target": "last_name"},
                         {"column": "email", "target": "email"},
                     ],
-                    "row_edits": {"1": {"full_name": "Ada"}},  # fixes row 1's error
+                    # fixes row 1's error
+                    "row_edits": {"1": {"first_name": "Ada", "last_name": "Lovelace"}},
                     "deleted_rows": [3],
                 },
             )
@@ -574,7 +576,7 @@ async def test_import_validate_returns_issues() -> None:
     assert data["valid_rows"] == 1
     issue = data["issues"][0]
     assert issue["row"] == 1
-    assert issue["values"]["full_name"] == "Ada"  # edit applied
+    assert issue["values"]["first_name"] == "Ada"  # edit applied
     assert issue["errors"][0]["field"] == "email"
     assert issue["errors"][0]["severity"] == "warning"
     assert data["missing_required"] == []

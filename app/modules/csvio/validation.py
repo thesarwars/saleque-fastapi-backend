@@ -42,9 +42,9 @@ MAX_ISSUE_ROWS = 500
 
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
-_REQUIRED_FIELD = {"lead": "full_name", "account": "name", "deal": "name"}
-# Leads accept an explicit first_name + last_name mapping instead of a single
-# full_name column — see app.modules.lead.service.import_row.
+_REQUIRED_FIELD = {"account": "name", "deal": "name"}
+# Leads store the two name parts; full_name is derived, never imported.
+# See app.modules.lead.service.import_row.
 _LEAD_NAME_PARTS = ("first_name", "last_name")
 _EMAIL_FIELDS = {
     "lead": {"email"},
@@ -209,15 +209,11 @@ def _resolve_deal_pipeline_stage(
 def _required_target_fields(record_type: str, builtin_map: dict[str, str]) -> list[str]:
     """Target field(s) that must be non-empty for a row of *record_type* to import.
 
-    Leads accept either a single ``full_name`` column, or explicit
-    ``first_name`` + ``last_name`` columns instead — mirrors the priority
-    ``lead.service.import_row`` applies.
+    Leads require both name parts — ``lead.service.import_row`` composes
+    ``full_name`` from them.
     """
     if record_type == "lead":
-        mapped_targets = set(builtin_map.values())
-        if "full_name" not in mapped_targets and set(_LEAD_NAME_PARTS) <= mapped_targets:
-            return list(_LEAD_NAME_PARTS)
-        return ["full_name"]
+        return list(_LEAD_NAME_PARTS)
     return [_REQUIRED_FIELD[record_type]]
 
 

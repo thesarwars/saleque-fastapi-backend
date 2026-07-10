@@ -22,7 +22,6 @@ TAGS_TARGET = "tags"
 # Per-record builtin importable fields + accepted header aliases (lowercased).
 BUILTIN_FIELDS: dict[str, dict[str, list[str]]] = {
     "lead": {
-        "full_name": ["full_name", "name", "fullname", "full name", "lead name", "contact name", "contact"],
         "first_name": ["first_name", "first name", "given name", "first"],
         "last_name": ["last_name", "last name", "surname", "family name", "last"],
         "company_name": ["company_name", "company", "organization", "org", "account", "account name"],
@@ -142,11 +141,11 @@ def _infer_name_pair(
 
     Header aliases cannot help a sheet with no header row, and in isolation a
     first-name column is indistinguishable from a last-name one — only their
-    adjacency and order tell them apart. Skipped once any name field is claimed.
+    adjacency and order tell them apart. Skipped once a name field is claimed.
     """
-    if claimed & {"first_name", "last_name", "full_name"}:
+    if claimed & {"first_name", "last_name"}:
         return
-    for left, right in zip(suggestions, suggestions[1:]):
+    for left, right in zip(suggestions, suggestions[1:], strict=False):
         if left["target"] or right["target"]:
             continue
         left_vals = [row.get(left["column"], "") for row in sample_rows]
@@ -224,11 +223,10 @@ def _infer_field(record_type: str, col_values: list[str]) -> str:
     if len(unique_lower) <= 12 and len(unique_lower & _SOURCE_VOCAB) / max(len(unique_lower), 1) > 0.4:
         return "source"
 
-    # Full name — most values have exactly one space and no digits
+    # Name — most values have exactly one space and no digits. Leads have no
+    # single-name field (first_name/last_name are mapped as a pair instead).
     has_space = sum(1 for v in vals if " " in v and not any(c.isdigit() for c in v))
     if has_space / total > 0.5:
-        if record_type in ("lead",):
-            return "full_name"
         if record_type in ("account", "deal"):
             return "name"
 

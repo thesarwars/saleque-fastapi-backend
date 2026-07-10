@@ -525,17 +525,13 @@ class LeadService:
         to the error message but the row stays created/updated.
         tags: list of tag names to apply — best-effort (auto-create if absent).
         """
-        # Explicit first_name/last_name columns take priority over a mapped
-        # full_name column (see csvio/mapping.py BUILTIN_FIELDS["lead"]).
+        # Leads store first_name/last_name; full_name is derived. The importer
+        # maps the two parts separately (see csvio/mapping.py BUILTIN_FIELDS["lead"]).
         first_name = (values.get("first_name") or "").strip()
         last_name = (values.get("last_name") or "").strip()
-        if first_name and last_name:
-            full_name = compose_full_name(first_name, last_name)
-        else:
-            full_name = (values.get("full_name") or "").strip()
-            if not full_name:
-                return ("error", None, "full_name is required")
-            first_name, last_name = split_full_name(full_name)
+        if not (first_name and last_name):
+            return ("error", None, "first_name and last_name are required")
+        full_name = compose_full_name(first_name, last_name)
 
         email = (values.get("email") or "").strip().lower() or None
         status = values.get("status") or "Natural"
