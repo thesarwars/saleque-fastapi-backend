@@ -69,6 +69,21 @@ def test_a_leading_zero_is_preserved_when_nothing_can_be_done() -> None:
     assert normalize_phone("0171") == "0171"
 
 
+def test_an_excel_float_artifact_is_dropped_before_parsing() -> None:
+    """A spreadsheet exports a phone column as 2603565735.0."""
+    assert normalize_phone("2603565735.0", region="US") == "+12603565735"
+    assert normalize_phone("+8801712345678.0") == "+8801712345678"
+
+
+def test_the_artifact_is_only_dropped_when_a_real_number_results() -> None:
+    """Never invent a phone: an unparseable value keeps its original text."""
+    assert normalize_phone("123.0", region="US") == "123.0"
+
+
+def test_a_genuine_decimal_is_not_treated_as_an_artifact() -> None:
+    assert normalize_phone("1500.50", region="US") == "1500.50"
+
+
 # ---------------------------------------------------------------------------
 # normalize_linkedin_url
 # ---------------------------------------------------------------------------

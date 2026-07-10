@@ -260,7 +260,8 @@ def _fuzzy_score(header: str, alias: str) -> float:
 
 _EMAIL_RE = re.compile(r"^[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}$")
 # Phone: 7-15 actual digits, optional formatting chars. Excludes ZIP+4 (12345-6789).
-_PHONE_RAW_RE = re.compile(r"^[\+\d][\d\s\-\(\)\.]{5,17}[\d]$")
+# A leading "(" is allowed: (555) 123-4567 was rejected outright before.
+_PHONE_RAW_RE = re.compile(r"^[\+\(\d][\d\s\-\(\)\.]{5,17}\d$")
 _ZIP4_RE = re.compile(r"^\d{5}-\d{4}$")
 _LINKEDIN_RE = re.compile(r"linkedin\.com", re.IGNORECASE)
 _HTTP_RE = re.compile(r"^https?://", re.IGNORECASE)
@@ -273,7 +274,23 @@ _DATE_RE = re.compile(r"^\d{1,4}[-/]\d{1,2}[-/]\d{1,4}$")
 _NAME_TOKEN_RE = re.compile(r"^[A-Za-z][A-Za-z\-'\.]*$")
 
 
-_DECIMAL_TAIL_RE = re.compile(r"[.,]\d{1,2}$")
+# A spreadsheet stores every number as a float, so a phone column exports as
+# 2603565735.0. The fraction is an artifact, not a decimal place.
+_FLOAT_ARTIFACT_RE = re.compile(r"^(.*?)\.0+$")
+# A fraction with a non-zero digit is a real decimal — money, not a phone.
+_REAL_DECIMAL_RE = re.compile(r"\.\d*[1-9]")
+
+# A bare run of digits is ambiguous: 2500000 could be an amount. Formatting
+# characters (+, spaces, dashes, parens) mark it as a phone, so fewer digits are
+# needed to be sure.
+_BARE_PHONE_MIN_DIGITS = 9
+_FORMATTED_PHONE_MIN_DIGITS = 7
+
+
+def _strip_float_artifact(v: str) -> str:
+    """``2603565735.0`` -> ``2603565735``; ``1500.50`` unchanged."""
+    match = _FLOAT_ARTIFACT_RE.match(v)
+    return match.group(1) if match else v
 
 
 def _is_phone(v: str) -> bool:
@@ -282,14 +299,22 @@ def _is_phone(v: str) -> bool:
     # 2026-01-14 is digits and dashes, and has eight of them. It is a date.
     if _DATE_RE.match(v):
         return False
-    # 21222.00 has seven digits and only phone-legal characters, but a phone
-    # number does not end in a two-decimal fraction. That is an amount.
-    if _DECIMAL_TAIL_RE.search(v):
+
+    core = _strip_float_artifact(v)
+    # 1500.50 is money. 21222.00 is money too — its seven "digits" only reach
+    # seven by counting the decimal zeros, which is how it once read as a phone.
+    #
+    # Any surviving dot is treated as a decimal point, so 555.123.4567 is not
+    # auto-detected. It is indistinguishable from the EU thousands form
+    # 12.345.678, and reading an amount as a phone is the worse mistake.
+    if _REAL_DECIMAL_RE.search(core) or "." in core:
         return False
-    if not _PHONE_RAW_RE.match(v):
+    if not _PHONE_RAW_RE.match(core):
         return False
-    # Must have at least 7 actual digit characters (separates from ZIP and IDs).
-    return sum(c.isdigit() for c in v) >= 7
+
+    digits = sum(c.isdigit() for c in core)
+    minimum = _BARE_PHONE_MIN_DIGITS if core.isdigit() else _FORMATTED_PHONE_MIN_DIGITS
+    return digits >= minimum
 
 
 def _match_rate(series, predicate) -> float:

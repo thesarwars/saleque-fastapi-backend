@@ -20,6 +20,10 @@ __all__ = ["normalize_linkedin_url", "normalize_phone", "region_from_locale", "s
 
 _TAG_SEPARATORS = re.compile(r"[,;|]")
 
+# A spreadsheet holds every number as a float, so a phone column exports as
+# 2603565735.0. The fraction is an artifact, not a decimal place.
+_FLOAT_ARTIFACT_RE = re.compile(r"^([\+\(\d][\d\s\-\(\)]*)\.0+$")
+
 # Query parameters LinkedIn and marketing tools bolt on. Everything else is kept:
 # stripping an unknown parameter could break a legitimate deep link.
 _TRACKING_KEYS = {
@@ -52,10 +56,15 @@ def normalize_phone(raw: str | None, *, region: str | None = None) -> str:
     if not text:
         return ""
 
+    # Drop a spreadsheet's trailing .0 before parsing, but fall back to the
+    # original if the result is not a real number — never invent a phone.
+    artifact = _FLOAT_ARTIFACT_RE.match(text)
+    candidate = artifact.group(1) if artifact else text
+
     # A leading + already carries the country code; a region hint would be ignored.
-    hint = None if text.startswith("+") else region
+    hint = None if candidate.startswith("+") else region
     try:
-        parsed = phonenumbers.parse(text, hint)
+        parsed = phonenumbers.parse(candidate, hint)
     except phonenumbers.NumberParseException:
         return text
     if not phonenumbers.is_valid_number(parsed):

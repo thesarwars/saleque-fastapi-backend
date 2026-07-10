@@ -87,6 +87,11 @@ def clean_cell(value: object) -> str:
     if isinstance(value, dt.date):
         return value.isoformat()
 
+    # A spreadsheet holds every number as a float, so a phone number arrives as
+    # 2603565735.0 and a headcount as 42.0. Render a whole number as one.
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+
     text = value if isinstance(value, str) else str(value)
     text = text.translate(_ZERO_WIDTH).strip()
     if text.startswith("'"):

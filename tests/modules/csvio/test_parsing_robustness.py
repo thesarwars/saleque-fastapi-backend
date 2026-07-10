@@ -206,6 +206,16 @@ def test_xlsx_round_trip() -> None:
     assert sample[0]["email"] == "ada@x.io"
 
 
+def test_xlsx_whole_numbers_lose_their_float_tail() -> None:
+    """openpyxl hands back a float, so a phone column arrives as 2603565735.0."""
+    content = _xlsx([["phone", "employees", "revenue"], [2603565735, 42, 1500.5]])
+    _c, sample = read_header_and_sample(content, xlsx=True)
+    assert sample[0]["phone"] == "2603565735"
+    assert sample[0]["employees"] == "42"
+    # A real decimal keeps its fraction.
+    assert sample[0]["revenue"] == "1500.5"
+
+
 def test_xlsx_date_cell_becomes_an_iso_date() -> None:
     content = _xlsx([["name", "close"], ["D1", dt.datetime(2026, 12, 31)]])
     _c, sample = read_header_and_sample(content, xlsx=True)

@@ -111,18 +111,30 @@ def test_a_headerless_file_is_mapped_from_its_values_alone() -> None:
     assert len(rows) == 3
     assert targets["B"] == "first_name"
     assert targets["C"] == "last_name"
-    assert targets["H"] == "email"
+    assert targets["J"] == "email"
     assert targets["A"] == "deal_potential_cents"
 
+    # A phone exported as an Excel float. Both this and column A are digits and
+    # a dot; only the digit count tells them apart.
+    assert targets["I"] == "phone"
+
     # The address block has nowhere to go and must not be guessed at.
-    assert targets["D"] == ""
+    assert targets["D"] == ""  # street
     assert targets["E"] == ""  # city
     assert targets["F"] == ""  # state code
     assert targets["G"] == ""  # ZIP+4, not a phone
+    assert targets["H"] == ""  # country
 
     # Values-only evidence is never better than low.
-    for column in ("A", "B", "C", "H"):
+    for column in ("A", "B", "C", "I", "J"):
         assert confidence[column] == Confidence.LOW
+
+
+def test_a_headerless_phone_normalises_once_the_float_artifact_is_gone() -> None:
+    """The mapping is only half the job — the stored value must be a phone too."""
+    _c, rows, _t, _conf = _load("c_headerless.csv", no_header=True)
+    assert rows[0]["I"] == "2603565735.0"
+    assert normalize_phone(rows[0]["I"], region="US") == "+12603565735"
 
 
 # ---------------------------------------------------------------------------

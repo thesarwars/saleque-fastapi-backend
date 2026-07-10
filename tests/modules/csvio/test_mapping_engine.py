@@ -262,6 +262,43 @@ def test_content_phone() -> None:
     assert target == "phone"
 
 
+def test_a_parenthesised_area_code_is_a_phone() -> None:
+    """The pattern demanded a leading + or digit, so (555) 123-4567 never matched."""
+    assert _one("A", _rows("A", "(212) 555-1234", "(415) 555-9876"))[0] == "phone"
+
+
+def test_a_phone_exported_as_an_excel_float_is_still_a_phone() -> None:
+    """A spreadsheet stores numbers as floats: 2603565735.0 is a phone, not money."""
+    rows = _rows("A", "2603565735.0", "4252284610.0", "9144473319.0")
+    assert _headerless("A", rows)[0] == "phone"
+
+
+def test_an_amount_with_cents_is_not_a_phone_beside_one() -> None:
+    """Both columns are digits and a dot; only the digit count tells them apart.
+
+    21222.00 once reached the seven-digit phone threshold by counting its
+    decimal zeros.
+    """
+    rows = [
+        {"A": "21222.00", "L": "2603565735.0"},
+        {"A": "42561.00", "L": "4252284610.0"},
+        {"A": "93449.00", "L": "9144473319.0"},
+    ]
+    assert _targets(["A", "L"], rows, no_header=True) == {
+        "A": "deal_potential_cents",
+        "L": "phone",
+    }
+
+
+def test_a_bare_seven_digit_number_is_too_ambiguous_to_be_a_phone() -> None:
+    """1234567 could as easily be an amount. Formatting is what marks a phone."""
+    assert _headerless("A", _rows("A", "1234567", "7654321"))[0] != "phone"
+
+
+def test_a_large_amount_is_not_a_phone() -> None:
+    assert _headerless("A", _rows("A", "2500000.00", "1750000.00"))[0] != "phone"
+
+
 def test_content_linkedin() -> None:
     rows = _rows("A", "https://linkedin.com/in/ada", "https://www.linkedin.com/in/bob")
     assert _one("A", rows)[0] == "linkedin_url"
