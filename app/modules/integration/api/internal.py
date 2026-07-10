@@ -201,7 +201,7 @@ async def slack_oauth_callback(
         )
     except Exception:
         logger.warning("slack_oauth_callback: failed", exc_info=True)
-        error_url = f"{settings.frontend_url}/integrations?error=slack_oauth_failed"
+        error_url = f"{settings.frontend_url}/settings/integrations?slack=error"
         return RedirectResponse(url=error_url, status_code=302)
 
     await session.commit()

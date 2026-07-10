@@ -433,7 +433,7 @@ class IntegrationService:
             )
 
         # Step 6: Return the frontend redirect URL.
-        return f"{self._settings.frontend_url}/integrations?connected=slack"
+        return f"{self._settings.frontend_url}/settings/integrations?slack=connected"
 
     # ------------------------------------------------------------------
     # Notify (called by deal event handlers — T8 / async workers)
