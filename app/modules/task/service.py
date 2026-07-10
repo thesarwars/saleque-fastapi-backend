@@ -25,6 +25,40 @@ from app.modules.task.schemas import (
 )
 
 
+async def _notify_task_assigned(
+    session: AsyncSession,
+    *,
+    task: Task,
+    actor_id: uuid.UUID,
+    workspace_id: uuid.UUID,
+) -> list[uuid.UUID]:
+    """Create an assignment notification if assignee != actor and assignee is not None.
+
+    Returns the list of newly-inserted notification ids (may be empty).
+    Uses NotificationService (service surface only — no direct ORM/repo imports).
+    """
+    assignee = task.assignee_user_id
+    if assignee is None or assignee == actor_id:
+        return []
+
+    from app.modules.notification.service import NotificationService  # noqa: PLC0415
+
+    notif_svc = NotificationService(session)
+    return await notif_svc.create(
+        event_kind="task.assigned",
+        payload={
+            "task_id": str(task.id),
+            "title": task.name,
+            "assigned_by": str(actor_id),
+        },
+        recipients=[assignee],
+        channels=["in_app", "email"],
+        dedup_key=f"task.assigned:{task.id}:{assignee}",
+        workspace_id=workspace_id,
+        deep_link=f"/tasks/{task.id}",
+    )
+
+
 def _utcnow() -> datetime.datetime:
     return datetime.datetime.now(datetime.timezone.utc)
 
@@ -184,7 +218,13 @@ class TaskService:
         organization_id: uuid.UUID,
         workspace_id: uuid.UUID,
         owner_user_id: uuid.UUID,
-    ) -> Task:
+    ) -> tuple[Task, list[uuid.UUID]]:
+        """Create a task and, if an assignee != creator is set, produce assignment notification.
+
+        Returns (task, new_notification_ids). new_notification_ids may be empty.
+        Callers MUST enqueue fanout POST-COMMIT by calling
+        NotificationService.enqueue_fanout(new_notification_ids).
+        """
         self._validate_priority(payload.priority)
         self._validate_parent_kind(payload.parent_kind)
         await self._validate_parent_exists(payload.parent_kind, payload.parent_id, workspace_id)
@@ -203,7 +243,14 @@ class TaskService:
             **data,
         )
         await self._enrich_task(task, workspace_id)
-        return task
+
+        new_notif_ids = await _notify_task_assigned(
+            self._session,
+            task=task,
+            actor_id=owner_user_id,
+            workspace_id=workspace_id,
+        )
+        return task, new_notif_ids
 
     async def get(
         self,
@@ -298,7 +345,12 @@ class TaskService:
         if_match: datetime.datetime | None = None,
         is_manager: bool = False,
         caller_user_id: uuid.UUID | None = None,
-    ) -> Task:
+    ) -> tuple[Task, list[uuid.UUID]]:
+        """Update a task and detect assignee changes for notifications.
+
+        Returns (task, new_notification_ids). new_notification_ids may be empty.
+        Callers MUST enqueue fanout POST-COMMIT.
+        """
         task = await self._get_or_404(task_id, workspace_id)
         self._check_owner_or_assignee(task, is_manager, caller_user_id)
         await self._check_not_terminal_for_non_manager(task, is_manager)
@@ -320,11 +372,31 @@ class TaskService:
 
         if not updates:
             await self._enrich_task(task, workspace_id)
-            return task
+            return task, []
+
+        # Capture old assignee before applying the update
+        old_assignee_id: uuid.UUID | None = task.assignee_user_id
 
         task = await self._apply_update(task, updates, if_match)
         await self._enrich_task(task, workspace_id)
-        return task
+
+        # Produce assignment notification if assignee changed to a new non-None non-self value
+        new_notif_ids: list[uuid.UUID] = []
+        if "assignee_user_id" in updates:
+            new_assignee = updates["assignee_user_id"]
+            if (
+                new_assignee is not None
+                and new_assignee != old_assignee_id
+                and caller_user_id is not None
+            ):
+                new_notif_ids = await _notify_task_assigned(
+                    self._session,
+                    task=task,
+                    actor_id=caller_user_id,
+                    workspace_id=workspace_id,
+                )
+
+        return task, new_notif_ids
 
     async def _apply_update(
         self, task: Task, updates: dict, if_match: datetime.datetime | None

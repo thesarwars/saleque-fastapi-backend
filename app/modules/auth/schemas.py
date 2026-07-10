@@ -164,3 +164,7 @@ class OnboardingUpdateIn(BaseModel):
 class OnboardingUpdateOut(BaseModel):
     onboarding_status: str
     skipped_steps: list[str] = []
+
+
+class SmsOptInOut(BaseModel):
+    sms_opt_in: bool

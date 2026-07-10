@@ -167,13 +167,15 @@ class TestCreate:
         created = _make_task(ws_id=ws_id, owner_id=owner_id, pipeline_id=pipeline_id, stage_id=stage_id)
         svc._repo.create = AsyncMock(return_value=created)
 
-        out = await svc.create(
+        # create() now returns (task, new_notif_ids) tuple
+        out, notif_ids = await svc.create(
             TaskCreateIn(pipeline_id=pipeline_id, stage_id=stage_id, name="T"),
             organization_id=uuid.uuid7(),
             workspace_id=ws_id,
             owner_user_id=owner_id,
         )
         assert out is created
+        assert isinstance(notif_ids, list)
         svc._repo.create.assert_awaited_once()
 
 
@@ -448,7 +450,7 @@ class TestParentExists:
         svc._repo.create = AsyncMock(return_value=created)
 
         # Should not raise; _validate_parent_exists short-circuits when parent_id is None.
-        out = await svc.create(
+        out, _ = await svc.create(
             TaskCreateIn(
                 pipeline_id=pipeline_id,
                 stage_id=stage_id,
@@ -527,9 +529,10 @@ class TestUpdateGuard:
         svc._pipeline_repo = lambda: prepo
         svc._repo.update = AsyncMock(return_value=task)
 
-        out = await svc.update(
+        out, notif_ids = await svc.update(
             task.id, TaskUpdateIn(name="X"),
             workspace_id=ws_id, is_manager=False, caller_user_id=assignee,
         )
         assert out is task
+        assert isinstance(notif_ids, list)
         svc._repo.update.assert_awaited_once()

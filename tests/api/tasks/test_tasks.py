@@ -151,9 +151,10 @@ async def test_member_can_create() -> None:
     app = _task_app(roles=["member"])
     with patch("app.modules.task.api.internal.TaskService") as MockSvc, patch(
         "app.modules.task.api.internal.CustomFieldService"
-    ) as MockCF:
+    ) as MockCF, patch("app.modules.task.api.internal.enqueue_fanout"):
         inst = AsyncMock()
-        inst.create.return_value = _make_task_out()
+        # create() now returns (task, new_notif_ids)
+        inst.create.return_value = (_make_task_out(), [])
         MockSvc.return_value = inst
         MockCF.return_value = AsyncMock()
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
@@ -275,9 +276,12 @@ async def test_get_not_found_404() -> None:
 @pytest.mark.asyncio
 async def test_update_returns_200() -> None:
     app = _task_app()
-    with patch("app.modules.task.api.internal.TaskService") as MockSvc:
+    with patch("app.modules.task.api.internal.TaskService") as MockSvc, patch(
+        "app.modules.task.api.internal.enqueue_fanout"
+    ):
         inst = AsyncMock()
-        inst.update.return_value = _make_task_out(name="Renamed")
+        # update() now returns (task, new_notif_ids)
+        inst.update.return_value = (_make_task_out(name="Renamed"), [])
         MockSvc.return_value = inst
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             response = await client.patch(

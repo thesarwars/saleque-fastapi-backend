@@ -100,6 +100,13 @@ class Settings(BaseSettings):
     attachment_max_bytes: int = Field(
         default=25 * 1024 * 1024, alias="ATTACHMENT_MAX_BYTES"
     )
+    # Per-workspace total storage quota. Until billing/subscriptions exist every
+    # workspace is treated as the free tier and gets this default allocation.
+    # Stored as a setting (not per-row) so a future billing layer can override it
+    # per workspace without a schema change.
+    workspace_storage_quota_bytes: int = Field(
+        default=100 * 1024 * 1024, alias="WORKSPACE_STORAGE_QUOTA_BYTES"
+    )
     attachment_orphan_ttl_hours: int = Field(
         default=24, alias="ATTACHMENT_ORPHAN_TTL_HOURS"
     )
@@ -129,6 +136,11 @@ class Settings(BaseSettings):
         ],
         alias="ATTACHMENT_ALLOWED_MIME",
     )
+
+    # Twilio SMS
+    twilio_account_sid: str | None = Field(default=None, alias="TWILIO_ACCOUNT_SID")
+    twilio_auth_token: str | None = Field(default=None, alias="TWILIO_AUTH_TOKEN")
+    twilio_from_number: str | None = Field(default=None, alias="TWILIO_FROM_NUMBER")
 
     # Task timer watchdog — auto-stop timers running longer than this threshold.
     timer_watchdog_max_hours: int = Field(
