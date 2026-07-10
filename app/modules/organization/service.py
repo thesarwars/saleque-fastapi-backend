@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import AppError
-from app.modules.organization.models import Organization
+from app.modules.organization.models import Organization, Workspace
 from app.modules.organization.repository import OrganizationRepository
 from app.modules.role.repository import RoleRepository
 
@@ -194,6 +194,17 @@ class OrganizationService:
 
     async def get_by_stripe_customer_id(self, customer_id: str) -> Organization | None:
         return await self._repo.get_organization_by_stripe_customer_id(customer_id)
+
+    async def list_workspaces_for_org(self, organization_id: uuid.UUID) -> list[Workspace]:
+        """Return the org's non-deleted workspaces (used to scope org-level events).
+
+        Billing is an organization-level concern (no ``workspace_id`` on
+        ``subscriptions``/``invoices``), but ``notifications`` rows are
+        workspace-scoped (NOT NULL). Callers needing to notify about an
+        org-wide event (e.g. billing.payment_failed) resolve a workspace via
+        this accessor rather than importing ``Workspace`` directly.
+        """
+        return await self._repo.list_workspaces_for_org(organization_id)
 
     async def set_stripe_customer_id(self, org_id: uuid.UUID, customer_id: str) -> None:
         await self._repo.set_stripe_customer_id(org_id, customer_id)

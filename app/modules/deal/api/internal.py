@@ -33,6 +33,7 @@ from app.modules.deal.schemas import (
     WinIn,
 )
 from app.modules.deal.service import DealService
+from app.modules.notification.service import enqueue_fanout
 from app.modules.search.service import enqueue_search_index
 
 logger = logging.getLogger(__name__)
@@ -278,7 +279,7 @@ async def update_deal(
     old_updates = payload.model_dump(exclude_unset=True)
     stage_changed = "stage_id" in old_updates
 
-    deal = await svc.update(
+    deal, new_notif_ids = await svc.update(
         deal_id,
         payload,
         workspace_id=ws,
@@ -294,6 +295,9 @@ async def update_deal(
     )
     await session.refresh(deal)
     await session.commit()
+    # Enqueue fan-out AFTER commit so the worker sees the committed rows —
+    # same seam as the integration/realtime post-commit calls below.
+    enqueue_fanout(new_notif_ids)
     enqueue_search_index("deal", deal_id, ws, "upsert")
     await _publish_deal_update(ws, deal_id, action, stage_id=deal.stage_id)
     deal_out = DealOut.model_validate(deal)
