@@ -76,6 +76,32 @@ class Settings(BaseSettings):
         alias="GOOGLE_OAUTH_REDIRECT_URI",
     )
 
+    # Google Calendar sync (EPIC-19, STORY-072) — reuses google_oauth_client_id/
+    # secret above; only the redirect URI is distinct (separate callback route).
+    google_calendar_redirect_uri: str = Field(
+        default="http://localhost:8000/api/internal/calendar/google/callback",
+        alias="GOOGLE_CALENDAR_REDIRECT_URI",
+    )
+    # T10 — inbound sync behavior: a Google-side event deletion marks the
+    # mapped task complete by default (STORY-072 AC: "configurable"). Flip to
+    # False to retire the mapping without touching the task.
+    google_calendar_inbound_delete_completes_task: bool = Field(
+        default=True, alias="GOOGLE_CALENDAR_INBOUND_DELETE_COMPLETES_TASK"
+    )
+    # T10 — push watch-channel webhooks (inbound transport alternative to
+    # polling) are env-gated OFF; the webhook endpoint itself is deferred
+    # (needs public HTTPS). Polling (poll_inbound) is the default/only active
+    # inbound transport today regardless of this flag's value.
+    google_calendar_push_enabled: bool = Field(
+        default=False, alias="GOOGLE_CALENDAR_PUSH_ENABLED"
+    )
+
+    # Slack integration (EPIC-24)
+    slack_client_id: str = Field(default="", alias="SLACK_CLIENT_ID")
+    slack_client_secret: str = Field(default="", alias="SLACK_CLIENT_SECRET")
+    slack_signing_secret: str = Field(default="", alias="SLACK_SIGNING_SECRET")
+    slack_oauth_redirect_uri: str = Field(default="", alias="SLACK_OAUTH_REDIRECT_URI")
+
     email_from_address: str = Field(default="noreply@saleque.local", alias="EMAIL_FROM")
     resend_api_key: str | None = Field(default=None, alias="RESEND_API_KEY")
     smtp_host: str = Field(default="localhost", alias="SMTP_HOST")
@@ -187,6 +213,41 @@ class Settings(BaseSettings):
     s3_use_path_style: bool = Field(default=True, alias="S3_USE_PATH_STYLE")
     aws_access_key_id: str = Field(default="test", alias="AWS_ACCESS_KEY_ID")
     aws_secret_access_key: str = Field(default="test", alias="AWS_SECRET_ACCESS_KEY")
+
+    # EPIC-26 realtime
+    realtime_ticket_ttl_seconds: int = Field(default=30, alias="REALTIME_TICKET_TTL_SECONDS")
+    realtime_rate_limit_per_sec: int = Field(default=100, alias="REALTIME_RATE_LIMIT_PER_SEC")
+    presence_ttl_seconds: int = Field(default=60, alias="PRESENCE_TTL_SECONDS")
+
+    # EPIC-26 Web Push (VAPID) — keys are held in a secrets manager in prod.
+    # vapid_private_key: base64url raw EC P-256 scalar (py_vapid `from_raw` form).
+    # vapid_public_key:  base64url uncompressed EC point (browser applicationServerKey).
+    vapid_private_key: str = Field(default="", alias="VAPID_PRIVATE_KEY")
+    vapid_public_key: str = Field(default="", alias="VAPID_PUBLIC_KEY")
+    vapid_subject: str = Field(
+        default="mailto:notifications@saleque.app", alias="VAPID_SUBJECT"
+    )
+
+    @property
+    def push_enabled(self) -> bool:
+        """Web Push is available only when both VAPID keys are configured."""
+        return bool(self.vapid_private_key and self.vapid_public_key)
+
+    @property
+    def slack_enabled(self) -> bool:
+        """Slack integration is available only when client_id and client_secret are configured."""
+        return bool(self.slack_client_id and self.slack_client_secret)
+
+    @property
+    def google_calendar_enabled(self) -> bool:
+        """Google Calendar sync is available only when the OAuth client id/secret
+        (shared with login) and the calendar-specific redirect URI are all
+        configured. Routes/services degrade to 422 when this is False."""
+        return bool(
+            self.google_oauth_client_id
+            and self.google_oauth_client_secret
+            and self.google_calendar_redirect_uri
+        )
 
 
 @lru_cache

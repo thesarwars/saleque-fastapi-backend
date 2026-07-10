@@ -6,8 +6,10 @@ import uuid
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import AppError
+from app.core.schemas import AggregationSpec, AggRow, AggTotals
 from app.modules.tag.repository import TagRepository
 from app.modules.tag.schemas import TagOut
+from app.modules.task import recurrence
 from app.modules.task.models import Task
 from app.modules.task.repository import TaskRepository, TaskTimeEntryRepository
 from app.modules.task.schemas import (
@@ -60,7 +62,7 @@ async def _notify_task_assigned(
 
 
 def _utcnow() -> datetime.datetime:
-    return datetime.datetime.now(datetime.timezone.utc)
+    return datetime.datetime.now(datetime.UTC)
 
 
 class TaskService:
@@ -114,6 +116,24 @@ class TaskService:
                 "Invalid parent_kind; must be lead, account, or deal",
                 status_code=422,
             )
+
+    @staticmethod
+    def _validate_recurring_rule(rrule_str: str | None) -> None:
+        """EPIC-19 / STORY-073 — reject a malformed/unsupported RRULE with a 422.
+
+        A ``None``/empty ``rrule_str`` (no recurrence, or clearing an existing
+        one on update) is a no-op — only a non-empty value is validated.
+        """
+        if not rrule_str:
+            return
+        try:
+            recurrence.validate_rrule(rrule_str)
+        except recurrence.InvalidRRuleError as exc:
+            raise AppError(
+                "E_INVALID_RRULE",
+                f"Invalid recurring_rule: {exc}",
+                status_code=422,
+            ) from exc
 
     async def _validate_parent_exists(
         self,
@@ -227,6 +247,7 @@ class TaskService:
         """
         self._validate_priority(payload.priority)
         self._validate_parent_kind(payload.parent_kind)
+        self._validate_recurring_rule(payload.recurring_rule)
         await self._validate_parent_exists(payload.parent_kind, payload.parent_id, workspace_id)
         await self._validate_stage_in_pipeline(
             payload.pipeline_id, payload.stage_id, workspace_id
@@ -358,6 +379,8 @@ class TaskService:
         updates = payload.model_dump(exclude_unset=True)
         if "priority" in updates and updates["priority"] is not None:
             self._validate_priority(updates["priority"])
+        if "recurring_rule" in updates:
+            self._validate_recurring_rule(updates["recurring_rule"])
         if "parent_kind" in updates:
             self._validate_parent_kind(updates["parent_kind"])
         if "parent_kind" in updates or "parent_id" in updates:
@@ -768,3 +791,20 @@ class TaskService:
                 )
             )
         return BoardOut(stages=board_stages)
+
+    # ------------------------------------------------------------------
+    # EPIC-21 / STORY-074 T4 — Report builder aggregation
+    # ------------------------------------------------------------------
+
+    async def aggregate(
+        self,
+        spec: AggregationSpec,
+        *,
+        ws_tz: str = "UTC",
+    ) -> tuple[list[AggRow], AggTotals]:
+        """Delegate to TaskRepository.aggregate().
+
+        ``ws_tz`` is an IANA timezone string the caller resolves from
+        WorkspaceService.get_workspace_timezone_currency() before calling here.
+        """
+        return await self._repo.aggregate(spec, ws_tz=ws_tz)

@@ -7,6 +7,7 @@ import uuid
 from sqlalchemy import Select, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.schemas import AggregationSpec, AggRow, AggTotals, Dimension, Measure
 from app.modules.lead.models import Lead
 from app.modules.tag.models import RecordTag
 
@@ -111,6 +112,49 @@ class LeadRepository:
             .limit(1)
         )
         return result.scalar_one_or_none()
+
+    async def filter_existing_emails(
+        self, emails: list[str], *, workspace_id: uuid.UUID
+    ) -> set[str]:
+        """Lowercased subset of *emails* already on a live lead.
+
+        Bulk mirror of find_by_email for the import duplicate pre-check —
+        *emails* must already be lowercased.
+        """
+        if not emails:
+            return set()
+        result = await self._session.execute(
+            select(func.lower(Lead.email))
+            .where(
+                func.lower(Lead.email).in_(emails),
+                Lead.workspace_id == workspace_id,
+                Lead.deleted_at.is_(None),
+            )
+            .distinct()
+        )
+        return set(result.scalars().all())
+
+    async def filter_existing_names(
+        self, names: list[str], *, workspace_id: uuid.UUID
+    ) -> set[str]:
+        """Lowercased subset of *names* on a live, account-less lead.
+
+        Bulk mirror of find_by_name_account(account_id=None) — the fallback
+        dedupe key the import uses for rows without an email.
+        """
+        if not names:
+            return set()
+        result = await self._session.execute(
+            select(func.lower(Lead.full_name))
+            .where(
+                func.lower(Lead.full_name).in_(names),
+                Lead.account_id.is_(None),
+                Lead.workspace_id == workspace_id,
+                Lead.deleted_at.is_(None),
+            )
+            .distinct()
+        )
+        return set(result.scalars().all())
 
     async def list_for_export(
         self, *, workspace_id: uuid.UUID, after_id: uuid.UUID | None = None, batch: int = 500
@@ -462,3 +506,150 @@ class LeadRepository:
         )
         result = await self._session.execute(stmt)
         return {row[0] for row in result.all()}
+
+    # ------------------------------------------------------------------
+    # EPIC-21 / STORY-074 T4 — Generic aggregation for report builder
+    # ------------------------------------------------------------------
+
+    async def aggregate(
+        self,
+        spec: AggregationSpec,
+        *,
+        ws_tz: str = "UTC",
+    ) -> tuple[list[AggRow], AggTotals]:
+        """Generic GROUP-BY aggregation on the leads table only (no joins).
+
+        Workspace-scoped (spec.workspace_id) and RLS-enforced via session.
+        deleted_at IS NULL always applied.
+
+        Column mapping:
+          Dimension.owner       → owner_user_id
+          Dimension.status      → status
+          Dimension.source      → source
+          Dimension.date_period → date_trunc(bucket, created_at AT TIME ZONE ws_tz)
+
+        Lead supports only Measure.count (validator enforces this upstream).
+        """
+        _dim_col_map = {
+            Dimension.owner: Lead.owner_user_id,
+            Dimension.status: Lead.status,
+            Dimension.source: Lead.source,
+        }
+
+        # --- Build dimension SELECT + GROUP BY expressions ---
+        dim_labels: list[str] = []
+        select_dim: list = []
+        group_by: list = []
+
+        for dim in spec.dimensions:
+            if dim == Dimension.date_period:
+                raw = func.date_trunc(
+                    spec.period_bucket.value,
+                    func.timezone(ws_tz, Lead.created_at),
+                )
+                select_dim.append(raw.label("date_period"))
+                group_by.append(raw)
+                dim_labels.append("date_period")
+            else:
+                col = _dim_col_map[dim]
+                select_dim.append(col.label(dim.value))
+                group_by.append(col)
+                dim_labels.append(dim.value)
+
+        # --- Build measure SELECT expressions (lead supports count only) ---
+        measure_labels: list[str] = []
+        select_meas: list = []
+
+        for measure in spec.measures:
+            if measure == Measure.count:
+                select_meas.append(func.count().label("count"))
+                measure_labels.append("count")
+            # Other measures are rejected by the validator upstream.
+
+        # --- Build shared WHERE conditions ---
+        where: list = [Lead.deleted_at.is_(None)]
+        if spec.workspace_id:
+            where.append(Lead.workspace_id == uuid.UUID(str(spec.workspace_id)))
+        if spec.date_from:
+            where.append(
+                Lead.created_at
+                >= datetime.datetime.combine(
+                    spec.date_from, datetime.time.min, tzinfo=datetime.UTC
+                )
+            )
+        if spec.date_to:
+            where.append(
+                Lead.created_at
+                < datetime.datetime.combine(
+                    spec.date_to + datetime.timedelta(days=1),
+                    datetime.time.min,
+                    tzinfo=datetime.UTC,
+                )
+            )
+
+        _filter_cols = {
+            "owner_user_id": Lead.owner_user_id,
+            "status": Lead.status,
+            "source": Lead.source,
+        }
+        for f in spec.filters:
+            col = _filter_cols.get(f.field)
+            if col is None:
+                raise ValueError(
+                    f"Filter field {f.field!r} is not allowed for lead aggregation. "
+                    f"Allowed: {sorted(_filter_cols)}"
+                )
+            if f.op == "eq":
+                where.append(col == f.value)
+            elif f.op == "neq":
+                where.append(col != f.value)
+            elif f.op == "in":
+                where.append(col.in_(f.value))
+            elif f.op == "not_in":
+                where.append(col.notin_(f.value))
+
+        # --- Execute main GROUP BY query ---
+        main_stmt = (
+            select(*select_dim, *select_meas)
+            .select_from(Lead)
+            .where(*where)
+            .group_by(*group_by)
+        )
+        result = await self._session.execute(main_stmt)
+        raw_rows = result.all()
+
+        agg_rows: list[AggRow] = []
+        for row in raw_rows:
+            dim_vals: dict[str, object] = {}
+            for lbl in dim_labels:
+                val = getattr(row, lbl)
+                if isinstance(val, uuid.UUID):
+                    val = str(val)
+                elif isinstance(val, datetime.datetime):
+                    val = val.strftime("%Y-%m-%d") if lbl == "date_period" else val.isoformat()
+                elif isinstance(val, datetime.date):
+                    val = val.isoformat()
+                dim_vals[lbl] = val
+
+            meas_vals: dict[str, object] = {}
+            for lbl in measure_labels:
+                val = getattr(row, lbl)
+                if val is not None and not isinstance(val, (int, float)):
+                    val = float(val)
+                meas_vals[lbl] = val
+
+            agg_rows.append(AggRow(dimension_values=dim_vals, measure_values=meas_vals))
+
+        # --- Execute totals query (same WHERE, no GROUP BY) ---
+        totals_stmt = select(*select_meas).select_from(Lead).where(*where)
+        totals_result = await self._session.execute(totals_stmt)
+        totals_row = totals_result.one()
+
+        totals_vals: dict[str, object] = {}
+        for lbl in measure_labels:
+            val = getattr(totals_row, lbl)
+            if val is not None and not isinstance(val, (int, float)):
+                val = float(val)
+            totals_vals[lbl] = val
+
+        return agg_rows, AggTotals(totals=totals_vals)

@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.exceptions import AppError
+from app.core.schemas import AggregationSpec, AggRow, AggTotals
 from app.modules.activity.models import Activity
 from app.modules.activity.repository import ActivityRepository
 from app.modules.activity.schemas import (
@@ -868,3 +869,20 @@ class ActivityService:
                 ),
                 {"id": str(parent_id), "ws": str(workspace_id)},
             )
+
+    # ------------------------------------------------------------------
+    # EPIC-21 / STORY-074 T4 — Report builder aggregation
+    # ------------------------------------------------------------------
+
+    async def aggregate(
+        self,
+        spec: AggregationSpec,
+        *,
+        ws_tz: str = "UTC",
+    ) -> tuple[list[AggRow], AggTotals]:
+        """Delegate to ActivityRepository.aggregate().
+
+        ``ws_tz`` is an IANA timezone string the caller resolves from
+        WorkspaceService.get_workspace_timezone_currency() before calling here.
+        """
+        return await self._repo.aggregate(spec, ws_tz=ws_tz)

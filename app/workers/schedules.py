@@ -30,4 +30,24 @@ celery_app.conf.beat_schedule = {
         "task": "trash.purge",
         "schedule": crontab(hour=4, minute=15),  # 04:15 every day
     },
+    # EPIC-19 / STORY-073 (T4) — sweep recurring tasks whose
+    # recurrence_spawn_on='due_at' and whose due_at has passed, spawning the
+    # next occurrence for any that don't have one yet. Runs every 15 minutes
+    # (near-real-time due-date detection, unlike the hourly/daily entries
+    # above) under RLS bypass for enumeration; each dispatched
+    # spawn_next_occurrence sub-task opens its own tenant-scoped session.
+    "tasks-recurrence-due-sweep": {
+        "task": "tasks.recurrence_due_sweep",
+        "schedule": crontab(minute="*/15"),
+    },
+    # EPIC-19 / STORY-072 (T10) — polling-fallback inbound Google Calendar
+    # sync: sweep every connected user, reconcile deletions/updates
+    # (most-recent-wins + conflict logging), and auto-disconnect on
+    # persistent 401. Every 10 minutes — distinct cadence from the 15-minute
+    # recurrence sweep above; push watch-channel webhooks (env-gated off,
+    # T10) would supersede this for connections that opt in later.
+    "calendar-poll-inbound-every-10-minutes": {
+        "task": "calendar.poll_calendar_inbound",
+        "schedule": crontab(minute="*/10"),
+    },
 }

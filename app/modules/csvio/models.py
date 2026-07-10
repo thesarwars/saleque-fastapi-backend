@@ -23,6 +23,8 @@ class CsvJob(Base, UUIDPrimaryKey, Timestamped):
     created_by      the user who requested the job
     kind            'import' | 'export'
     record_type     'lead' | 'account' | 'deal'
+    name            display name for the job — the uploaded file's name,
+                    user-editable in the import wizard (nullable)
     status          'pending' | 'running' | 'completed' | 'failed'
     total           total rows in the source file / export query
     processed       rows processed so far
@@ -52,6 +54,7 @@ class CsvJob(Base, UUIDPrimaryKey, Timestamped):
     )
     kind: Mapped[str] = mapped_column(Text, nullable=False)
     record_type: Mapped[str] = mapped_column(Text, nullable=False)
+    name: Mapped[str | None] = mapped_column(Text, nullable=True)
     status: Mapped[str] = mapped_column(
         Text, nullable=False, default="pending", server_default="'pending'"
     )

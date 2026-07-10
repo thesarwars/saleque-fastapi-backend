@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import datetime
+import logging
 import uuid
 from typing import Annotated, Optional
 
@@ -34,7 +35,81 @@ from app.modules.deal.schemas import (
 from app.modules.deal.service import DealService
 from app.modules.search.service import enqueue_search_index
 
+logger = logging.getLogger(__name__)
+
+
+def _enqueue_integration_event(
+    workspace_id: uuid.UUID,
+    organization_id: uuid.UUID,
+    event_kind: str,
+    deal: DealOut,
+) -> None:
+    """Fire-and-forget: enqueue an integration dispatch event post-commit.
+
+    Uses `.delay(...)` so the Celery task runs asynchronously and the web
+    request is never blocked on Slack delivery.  Any enqueue failure is
+    swallowed — integration delivery must never fail a deal mutation.
+    """
+    try:
+        from app.workers.tasks.integrations import dispatch_event
+
+        dispatch_event.delay(
+            str(workspace_id),
+            str(organization_id),
+            event_kind,
+            {
+                "deal_id": str(deal.id),
+                "deal_name": deal.name,
+                "amount_cents": deal.amount_cents,
+                "currency": deal.currency,
+                "owner_user_id": str(deal.owner_user_id),
+                "stage_id": str(deal.stage_id),
+            },
+        )
+    except Exception:
+        logger.debug(
+            "integration: failed to enqueue dispatch_event for deal=%s event=%s",
+            getattr(deal, "id", None),
+            event_kind,
+            exc_info=True,
+        )
+
 router = APIRouter(prefix="/deals", tags=["deals"])
+
+
+async def _publish_deal_update(
+    workspace_id: uuid.UUID,
+    deal_id: uuid.UUID | str,
+    action: str,
+    *,
+    stage_id: uuid.UUID | None = None,
+) -> None:
+    """Best-effort realtime fan-out so other tabs/users see the change live.
+
+    Publishes a ``record_update`` event onto the per-workspace channel
+    (EPIC-26 / STORY-069) — e.g. so a deal another user drags on the Kanban
+    updates in your tab.  Never raises: a realtime hiccup must not fail a
+    mutation that already committed.  Runs in the web process, so it uses the
+    web-bound ``get_redis()`` singleton (the default).
+    """
+    from app.modules.realtime import pubsub
+
+    try:
+        await pubsub.publish(
+            pubsub.workspace_channel(workspace_id),
+            {
+                "type": "record_update",
+                "entity": "deal",
+                "id": str(deal_id),
+                "action": action,
+                "stage_id": str(stage_id) if stage_id else None,
+            },
+        )
+    except Exception:
+        logger.debug(
+            "realtime: failed to publish deal record_update for %s", deal_id,
+            exc_info=True,
+        )
 
 
 async def _audit(
@@ -220,7 +295,11 @@ async def update_deal(
     await session.refresh(deal)
     await session.commit()
     enqueue_search_index("deal", deal_id, ws, "upsert")
-    return DealOut.model_validate(deal)
+    await _publish_deal_update(ws, deal_id, action, stage_id=deal.stage_id)
+    deal_out = DealOut.model_validate(deal)
+    if stage_changed:
+        _enqueue_integration_event(ws, uuid.UUID(claims.org_id), DEAL_STAGE_CHANGED, deal_out)
+    return deal_out
 
 
 @router.delete(
@@ -288,7 +367,10 @@ async def win_deal(
     )
     await session.commit()
     enqueue_search_index("deal", deal_id, ws, "upsert")
-    return DealOut.model_validate(deal)
+    await _publish_deal_update(ws, deal_id, DEAL_WON, stage_id=deal.stage_id)
+    deal_out = DealOut.model_validate(deal)
+    _enqueue_integration_event(ws, uuid.UUID(claims.org_id), DEAL_WON, deal_out)
+    return deal_out
 
 
 @router.post(
@@ -333,4 +415,7 @@ async def lose_deal(
     )
     await session.commit()
     enqueue_search_index("deal", deal_id, ws, "upsert")
-    return DealOut.model_validate(deal)
+    await _publish_deal_update(ws, deal_id, DEAL_LOST, stage_id=deal.stage_id)
+    deal_out = DealOut.model_validate(deal)
+    _enqueue_integration_event(ws, uuid.UUID(claims.org_id), DEAL_LOST, deal_out)
+    return deal_out

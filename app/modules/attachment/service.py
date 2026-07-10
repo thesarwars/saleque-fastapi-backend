@@ -145,6 +145,110 @@ class AttachmentService:
         return _to_out(att, self._storage_for(att))
 
     # ------------------------------------------------------------------
+    # Import uploads (csvio service delegation)
+    # ------------------------------------------------------------------
+
+    async def store_import_upload(
+        self,
+        *,
+        content: bytes,
+        filename: str,
+        key_hint: str,
+        mime_type: str,
+        organization_id: uuid.UUID,
+        workspace_id: uuid.UUID,
+        uploaded_by: uuid.UUID | None,
+    ) -> Attachment:
+        """Persist a CSV-import upload and register it as a workspace file.
+
+        Called by the csvio module (service delegation — csvio never touches
+        this module's repo/models).  The row starts temporary so abandoned
+        previews are reclaimed by the orphan purge; finalize_import_upload()
+        flips it permanent when the import actually runs.  ``key_hint`` (not
+        ``filename``) drives the storage key so csvio can embed its
+        upload-token marker.  All checks run BEFORE the bytes are stored so a
+        rejected upload leaves nothing behind.
+        """
+        self._validate_mime(mime_type)
+        self._validate_size(len(content))
+        await self._check_quota(workspace_id, len(content))
+
+        storage_key = self._storage.save(
+            workspace_id=str(workspace_id),
+            key_hint=key_hint,
+            fileobj=content,
+            content_type=mime_type,
+        )
+        return await self._repo.create(
+            organization_id=organization_id,
+            workspace_id=workspace_id,
+            uploaded_by=uploaded_by,
+            name=filename,
+            mime_type=mime_type,
+            size_bytes=len(content),
+            storage_key=storage_key,
+            storage_backend=self._settings.storage_backend,
+            source="csv_import",
+        )
+
+    async def finalize_import_upload(
+        self,
+        *,
+        workspace_id: uuid.UUID,
+        storage_key: str,
+        name: str | None = None,
+    ) -> None:
+        """Make a stored import upload permanent (visible in the workspace
+        file library) and optionally rename it to the user's display name.
+
+        A missing row is tolerated: uploads that predate the file-library
+        registration have no attachment row, and the import job must not
+        fail because of that.
+        """
+        att = await self._repo.get_by_storage_key(
+            storage_key, workspace_id=workspace_id
+        )
+        if att is None:
+            return
+        if name:
+            att.name = name
+        await self._repo.mark_permanent(att, attached_at=_utcnow())
+
+    async def discard_import_upload(
+        self,
+        *,
+        workspace_id: uuid.UUID,
+        storage_key: str,
+        caller_user_id: uuid.UUID | None = None,
+    ) -> bool:
+        """Remove an abandoned import upload (wizard closed before running).
+
+        Only temporary rows are discarded — once finalize_import_upload()
+        made the file a permanent library entry it can only be removed via
+        the normal attachment delete flow.  Storage bytes are deleted
+        eagerly: soft-deleted temporaries are invisible to the orphan purge,
+        so leaving them behind would leak storage.  Missing rows are
+        tolerated (pre-registration uploads / double discard).
+        """
+        att = await self._repo.get_by_storage_key(
+            storage_key, workspace_id=workspace_id
+        )
+        if att is None or not att.is_temporary:
+            return False
+        if caller_user_id is not None and att.uploaded_by != caller_user_id:
+            raise AppError(
+                "E_PERM_DENIED",
+                "You can only discard uploads you created.",
+                status_code=403,
+            )
+        try:
+            self._storage_for(att).delete(att.storage_key)
+        except Exception:  # noqa: BLE001 — object may already be gone
+            pass
+        await self._repo.soft_delete(att)
+        return True
+
+    # ------------------------------------------------------------------
     # Storage usage
     # ------------------------------------------------------------------
 

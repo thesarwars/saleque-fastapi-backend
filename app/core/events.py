@@ -32,5 +32,26 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             await seed_builtin_roles(session)
     except Exception:
         logger.warning("Built-in role seed skipped (database unavailable)", exc_info=True)
+
+    # Start the realtime broadcaster (web process only).  Guarded by try/except
+    # so environments without a reachable Redis (CI, unit-test suites) can still
+    # boot the app without crashing the lifespan.
+    from app.modules.realtime import broadcaster  # noqa: PLC0415
+
+    try:
+        await broadcaster.start()
+    except Exception:
+        logger.warning(
+            "Realtime broadcaster not started (Redis unavailable?)", exc_info=True
+        )
+
     yield
+
+    # Stop the broadcaster before disposing the engine so any in-flight
+    # dispatches complete cleanly.
+    try:
+        await broadcaster.stop()
+    except Exception:
+        logger.debug("Realtime broadcaster stop error", exc_info=True)
+
     await engine.dispose()

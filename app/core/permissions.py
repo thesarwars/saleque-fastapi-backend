@@ -75,6 +75,8 @@ PERMISSIONS: frozenset[str] = frozenset(
         # Reporting / Analytics
         "read:analytics:org",
         "read:audit_log:org",
+        "read:report:workspace",
+        "create:report:own",
         "manage:report:workspace",
         # Trash (restore is member+, hard-delete is org-admin only)
         "restore:trash:workspace",
@@ -93,6 +95,9 @@ PERMISSIONS: frozenset[str] = frozenset(
         # Campaigns / AI
         "manage:campaign:workspace",
         "manage:ai:workspace",
+        # Integrations
+        "manage:integration:workspace",
+        "read:integration:workspace",
         # Wildcard (owner only)
         "*",
     }
@@ -126,6 +131,10 @@ ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
             "delete:tag:workspace",
             "manage:campaign:workspace",
             "manage:ai:workspace",
+            "manage:integration:workspace",
+            "read:integration:workspace",
+            "read:report:workspace",
+            "create:report:own",
             "manage:report:workspace",
             "read:search:workspace",
             "read:lead:workspace",
@@ -164,6 +173,10 @@ ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
             "manage:pipeline:workspace",
             "manage:campaign:workspace",
             "manage:ai:workspace",
+            "manage:integration:workspace",
+            "read:integration:workspace",
+            "read:report:workspace",
+            "create:report:own",
             "manage:report:workspace",
             "manage:custom_field:workspace",
             "manage:tag:workspace",
@@ -205,6 +218,9 @@ ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
             "restore:trash:workspace",
             "read:tag:workspace",
             "create:tag:workspace",
+            "read:integration:workspace",
+            "read:report:workspace",
+            "create:report:own",
             "read:search:workspace",
             "read:lead:workspace",
             "create:lead",
@@ -237,6 +253,8 @@ ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
         {
             "read:workspace:org",
             "read:tag:workspace",
+            "read:integration:workspace",
+            "read:report:workspace",
             "read:search:workspace",
             "read:lead:workspace",
             "read:account:workspace",

@@ -69,6 +69,127 @@ def _record_delivery_failure(
 
 
 # ---------------------------------------------------------------------------
+# Realtime push (EPIC-26 / STORY-069)
+# ---------------------------------------------------------------------------
+
+
+async def _publish_realtime_notification(notification) -> None:  # noqa: ANN001
+    """Publish a freshly-delivered in-app notification to the user's WS channel.
+
+    Best-effort: any failure (Redis down, serialisation issue) is swallowed —
+    the persisted ``notifications`` row remains the source of truth, and the
+    client will still pick the notification up on its next REST poll/reconnect.
+
+    Runs inside the worker event loop, so it MUST use a fresh
+    :func:`~app.core.redis.worker_redis` client, never the web-process singleton.
+    """
+    from app.core.redis import worker_redis
+    from app.modules.realtime import pubsub
+
+    try:
+        created_at = getattr(notification, "created_at", None)
+        envelope = {
+            "type": "notification",
+            "id": str(notification.id),
+            "event_kind": notification.event_kind,
+            "deep_link": notification.deep_link,
+            "payload": notification.payload,
+            "created_at": created_at.isoformat() if created_at else None,
+        }
+        client = worker_redis()
+        try:
+            await pubsub.publish(
+                pubsub.user_channel(notification.user_id), envelope, client=client
+            )
+        finally:
+            await client.aclose()
+    except Exception:
+        logger.debug(
+            "realtime: failed to publish notification %s",
+            getattr(notification, "id", None),
+            exc_info=True,
+        )
+
+
+def _push_payload(notification) -> dict:  # noqa: ANN001
+    """Build the browser-facing payload the Service Worker renders as a notification."""
+    data = notification.payload or {}
+    return {
+        "id": str(notification.id),
+        "title": data.get("title") or "Saleque",
+        "body": data.get("body") or data.get("message") or "",
+        "deep_link": notification.deep_link,
+        "event_kind": notification.event_kind,
+    }
+
+
+async def _deliver_push(
+    session, notification, user_id, notification_id: str
+) -> dict:  # noqa: ANN001
+    """Send a Web Push for *notification* to the user's subscribed browsers.
+
+    Gated by:
+    * VAPID configured (``settings.push_enabled``) — otherwise skipped.
+    * The user being **offline** — an online tab already received the event live
+      over the WebSocket, so a duplicate background push would be noise.
+
+    A ``404``/``410`` from the push service prunes the dead subscription row.
+    Per-subscription send errors are swallowed (best-effort fan-out); the
+    persisted notification row remains the source of truth.
+    """
+    from app.core.config import get_settings
+    from app.core.redis import worker_redis
+    from app.modules.notification.channels import push as push_channel
+    from app.modules.realtime import presence
+    from app.modules.realtime.repository import WebPushSubscriptionRepository
+
+    settings = get_settings()
+    if not settings.push_enabled:
+        logger.debug("push: VAPID not configured; skipping notif=%s", notification_id)
+        return {"skipped": True, "reason": "vapid_unconfigured", "channel": "push"}
+
+    # Only background-push when the user is offline; a live WS tab already got it.
+    redis = worker_redis()
+    try:
+        online = await presence.is_online(redis, user_id)
+    finally:
+        await redis.aclose()
+    if online:
+        logger.debug("push: user=%s online; skipping web push notif=%s", user_id, notification_id)
+        return {"skipped": True, "reason": "user_online", "channel": "push"}
+
+    repo = WebPushSubscriptionRepository(session)
+    subs = await repo.list_for_user(user_id)
+    payload = _push_payload(notification)
+
+    sent = 0
+    pruned = 0
+    for sub in subs:
+        info = push_channel.build_subscription_info(sub)
+        try:
+            await asyncio.to_thread(push_channel.send_one, info, payload)
+            await repo.touch_last_used(sub_id=sub.id)
+            sent += 1
+        except push_channel.PushGone:
+            await repo.delete_by_endpoint(sub.endpoint)
+            pruned += 1
+            logger.info("push: pruned gone subscription endpoint for user=%s", user_id)
+        except Exception:
+            logger.warning(
+                "push: send failed for sub=%s notif=%s", sub.id, notification_id,
+                exc_info=True,
+            )
+
+    return {
+        "delivered": sent > 0,
+        "channel": "push",
+        "notification_id": notification_id,
+        "sent": sent,
+        "pruned": pruned,
+    }
+
+
+# ---------------------------------------------------------------------------
 # Quiet-hours helper
 # ---------------------------------------------------------------------------
 
@@ -209,6 +330,11 @@ async def _deliver_channel_async(
                     from app.modules.notification.channels import in_app
 
                     in_app.deliver(notification, recipient_ctx)
+                    # Push the new notification to any live WS connections so the
+                    # bell updates in real time (EPIC-26 / STORY-069). Best-effort:
+                    # the DB row is the source of truth, so a realtime failure must
+                    # never fail in-app delivery.
+                    await _publish_realtime_notification(notification)
                 elif channel == "email":
                     from app.modules.notification.channels import email as email_ch
 
@@ -217,6 +343,10 @@ async def _deliver_channel_async(
                     from app.modules.notification.channels import sms as sms_ch
 
                     sms_ch.deliver(notification, recipient_ctx)
+                elif channel == "push":
+                    return await _deliver_push(
+                        session, notification, user_id, notification_id
+                    )
                 else:
                     logger.info(
                         "deliver_channel: unknown channel=%s notif=%s",

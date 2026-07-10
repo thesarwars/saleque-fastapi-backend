@@ -47,6 +47,7 @@ class CsvJobService:
         created_by: uuid.UUID,
         kind: str,
         record_type: str,
+        name: str | None = None,
     ) -> CsvJob:
         """Create a new csv_jobs row in 'pending' state.
 
@@ -62,6 +63,9 @@ class CsvJobService:
             'import' or 'export'.
         record_type:
             'lead', 'account', or 'deal'.
+        name:
+            Optional display name for the job (e.g. the uploaded file's
+            name); stored as-is, NULL when omitted.
 
         Returns
         -------
@@ -74,6 +78,7 @@ class CsvJobService:
             created_by=created_by,
             kind=kind,
             record_type=record_type,
+            name=name,
         )
 
     # ------------------------------------------------------------------
@@ -94,6 +99,24 @@ class CsvJobService:
         if job is None:
             raise AppError("E_NOT_FOUND", "CSV job not found", status_code=404)
         return job
+
+    async def list_jobs(
+        self,
+        workspace_id: uuid.UUID,
+        *,
+        kind: str | None = None,
+        record_type: str | None = None,
+        limit: int = 20,
+    ) -> list[CsvJob]:
+        """List the workspace's jobs, newest first, optionally filtered by
+        kind ('import' | 'export') and record_type ('lead' | 'account' |
+        'deal')."""
+        return await self._repo.list_jobs(
+            workspace_id,
+            kind=kind,
+            record_type=record_type,
+            limit=limit,
+        )
 
     # ------------------------------------------------------------------
     # Status transitions

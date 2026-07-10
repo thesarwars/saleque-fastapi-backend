@@ -11,6 +11,8 @@ from app.modules.invite.models import Invite
 from app.modules.lead.models import Lead
 from app.modules.organization.models import Membership, Organization, Workspace, WorkspaceMember
 from app.modules.pipeline.models import Pipeline, PipelineStage
+from app.modules.realtime.models import WebPushSubscription
+from app.modules.report.models import Report
 from app.modules.role.models import Role, RolePermission
 from app.modules.tag.models import RecordTag, Tag
 from app.modules.task.models import Task, TaskTimeEntry
@@ -32,6 +34,7 @@ __all__ = [
     "Pipeline",
     "PipelineStage",
     "RecordTag",
+    "Report",
     "Role",
     "RolePermission",
     "Tag",
@@ -39,6 +42,7 @@ __all__ = [
     "TaskTimeEntry",
     "User",
     "UserSession",
+    "WebPushSubscription",
     "Workspace",
     "WorkspaceMember",
 ]
