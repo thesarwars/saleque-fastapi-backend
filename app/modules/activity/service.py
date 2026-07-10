@@ -22,9 +22,9 @@ from app.modules.activity.schemas import (
     ActivityOut,
     InboundEmailIn,
 )
-from app.modules.auth.models import User
 from app.modules.attachment.schemas import AttachIn
 from app.modules.attachment.service import AttachmentService
+from app.modules.auth.models import User
 from app.modules.organization.membership_service import MembershipService
 
 if TYPE_CHECKING:
@@ -201,6 +201,20 @@ class ActivityService:
                 out.actor = actors.get(r.actor_user_id)
             items.append(out)
         return items
+
+    async def recent(
+        self,
+        *,
+        workspace_id: uuid.UUID,
+        limit: int = 10,
+    ) -> list[ActivityOut]:
+        """Return the latest activities for the workspace, newest-first.
+
+        Delegates to the repository (workspace-scoped, RLS-enforced) and
+        serializes via the standard ActivityOut schema with actor resolution.
+        """
+        rows = await self._repo.recent(workspace_id=workspace_id, limit=limit)
+        return await self._serialize_with_actors(rows)
 
     async def list_for_record(
         self,

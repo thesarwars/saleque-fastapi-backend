@@ -92,3 +92,23 @@ class WorkspaceService:
         if workspace is None or workspace.organization_id != organization_id:
             raise AppError("E_NOT_FOUND", "Workspace not found", status_code=404)
         return workspace
+
+    async def get_workspace_timezone_currency(
+        self,
+        workspace_id: uuid.UUID,
+    ) -> tuple[str, str]:
+        """Return (timezone, currency) for the given workspace.
+
+        Queries only the workspaces table (no cross-module join). When the
+        workspace is not found, or either column is NULL/falsy, falls back to
+        the standard defaults: timezone="UTC", currency="USD".
+
+        The analytics module calls this instead of importing workspace models
+        directly, keeping module boundaries clean (ADR cross-module rule).
+        """
+        workspace = await self._repo.get_workspace(workspace_id)
+        if workspace is None:
+            return ("UTC", "USD")
+        tz = workspace.timezone if workspace.timezone else "UTC"
+        currency = workspace.currency if workspace.currency else "USD"
+        return (tz, currency)
