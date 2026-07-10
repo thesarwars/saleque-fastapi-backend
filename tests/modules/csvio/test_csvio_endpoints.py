@@ -253,6 +253,48 @@ async def test_import_preview_accepts_a_file_at_the_row_limit() -> None:
 
 
 @pytest.mark.asyncio
+async def test_import_preview_returns_a_confidence_per_suggested_mapping() -> None:
+    """The engine scores every column; the response schema must not drop it."""
+    app = _make_app()
+
+    csv_bytes = b"first_name,last_name,emial,junk\nAda,Lovelace,a@x.io,zzz\n"
+
+    fake_att = MagicMock()
+    fake_att.storage_key = f"{_WS_ID}/fake.csv"
+
+    from app.modules.custom_field.schemas import CustomFieldListOut
+
+    fake_cf_list = MagicMock(spec=CustomFieldListOut)
+    fake_cf_list.items = []
+
+    with (
+        patch("app.modules.csvio.api.internal.AttachmentService") as MockAtt,
+        patch("app.modules.csvio.api.internal.CustomFieldService") as MockCF,
+    ):
+        att_svc_inst = AsyncMock()
+        att_svc_inst.store_import_upload.return_value = fake_att
+        MockAtt.return_value = att_svc_inst
+        cf_svc_inst = AsyncMock()
+        cf_svc_inst.list_fields.return_value = fake_cf_list
+        MockCF.return_value = cf_svc_inst
+
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.post(
+                "/api/internal/leads/import/preview",
+                files={"file": ("data.csv", csv_bytes, "text/csv")},
+            )
+
+    assert response.status_code == 200
+    by_column = {m["column"]: m for m in response.json()["suggested_mappings"]}
+
+    assert by_column["first_name"]["confidence"] == "exact"
+    assert by_column["emial"]["target"] == "email"
+    assert by_column["emial"]["confidence"] == "medium"  # typo, wants confirming
+    assert by_column["junk"]["target"] == ""
+    assert by_column["junk"]["confidence"] == "unmapped"
+
+
+@pytest.mark.asyncio
 async def test_import_preview_returns_preview() -> None:
     """POST /api/internal/leads/import/preview returns columns+sample+suggested_mappings+upload_token."""
     app = _make_app()

@@ -454,16 +454,16 @@ def validate_rows(
             if found:
                 row_issues.append(found)
 
-        if lead_needs_contact and contact_columns:
-            if not any(row.get(c, "").strip() for c in contact_columns):
-                row_issues.append(
-                    _issue(
-                        contact_columns[0],
-                        _LEAD_CONTACT_LABEL,
-                        "a lead needs an email or a phone — the row will fail",
-                        "error",
-                    )
+        has_contact = any(row.get(c, "").strip() for c in contact_columns)
+        if lead_needs_contact and contact_columns and not has_contact:
+            row_issues.append(
+                _issue(
+                    contact_columns[0],
+                    _LEAD_CONTACT_LABEL,
+                    "a lead needs an email or a phone — the row will fail",
+                    "error",
                 )
+            )
 
         if record_type == "deal" and pipelines is not None:
             values = {f: row.get(c, "") for c, f in builtin_map.items()}

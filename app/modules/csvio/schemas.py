@@ -118,6 +118,17 @@ class ColumnMapping(BaseModel):
     target: str = ""
 
 
+class SuggestedMapping(ColumnMapping):
+    """A proposed mapping, with how sure the engine is about it.
+
+    ``exact`` / ``high`` came from the header and can be applied silently;
+    ``medium`` (a typo) and ``low`` (inferred from the cell values alone) want
+    the user's eye before import. ``unmapped`` means the column is ignored.
+    """
+
+    confidence: str = "unmapped"
+
+
 class ImportPreviewOut(BaseModel):
     """Response for POST /{record_type}/import/preview.
 
@@ -128,7 +139,7 @@ class ImportPreviewOut(BaseModel):
 
     columns: list[str]
     sample_rows: list[dict[str, str]]
-    suggested_mappings: list[ColumnMapping]
+    suggested_mappings: list[SuggestedMapping]
     upload_token: str
     # Total data rows in the file (what the import worker will see as `total`).
     total_rows: int = 0

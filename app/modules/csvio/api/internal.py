@@ -54,7 +54,7 @@ from app.modules.csvio import mapping as csv_mapping
 from app.modules.csvio import parsing as csv_parsing
 from app.modules.csvio import validation as csv_validation
 from app.modules.csvio.schemas import (
-    ColumnMapping,
+    SuggestedMapping,
     CsvJobOut,
     ExportRunIn,
     ImportDiscardIn,
@@ -443,7 +443,7 @@ async def import_preview(
     }
 
     raw_suggestions = csv_mapping.suggest_mappings(singular, columns, cf_labels, sample_rows=sample)
-    suggested_mappings = [ColumnMapping(**m) for m in raw_suggestions]
+    suggested_mappings = [SuggestedMapping(**m) for m in raw_suggestions]
 
     # Persist uploaded bytes so /import/run can stream from storage.  The
     # upload is registered as a (temporary) workspace file via the attachment
