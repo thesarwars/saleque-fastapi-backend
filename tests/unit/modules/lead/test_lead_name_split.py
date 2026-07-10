@@ -185,6 +185,40 @@ async def test_import_row_requires_both_name_parts(mock_session: AsyncMock) -> N
 
 
 @pytest.mark.asyncio
+async def test_import_row_requires_an_email_or_a_phone(mock_session: AsyncMock) -> None:
+    """The write path enforces the contact rule, not just the preview validator."""
+    svc = LeadService(mock_session)
+
+    status, record_id, error = await svc.import_row(
+        {"first_name": "Peter", "last_name": "Parker"},
+        organization_id=uuid.uuid7(),
+        workspace_id=uuid.uuid7(),
+        owner_user_id=uuid.uuid7(),
+    )
+
+    assert status == "error"
+    assert record_id is None
+    assert error == "a lead needs an email or a phone"
+
+
+@pytest.mark.asyncio
+async def test_import_row_accepts_a_phone_without_an_email(mock_session: AsyncMock) -> None:
+    svc = LeadService(mock_session)
+    svc._repo.find_by_email = AsyncMock(return_value=None)
+    svc._repo.find_by_name_account = AsyncMock(return_value=None)
+
+    status, _record_id, error = await svc.import_row(
+        {"first_name": "Peter", "last_name": "Parker", "phone": "+8801712345678"},
+        organization_id=uuid.uuid7(),
+        workspace_id=uuid.uuid7(),
+        owner_user_id=uuid.uuid7(),
+    )
+
+    assert status == "created"
+    assert error is None
+
+
+@pytest.mark.asyncio
 async def test_import_row_composes_full_name_from_the_pair(mock_session: AsyncMock) -> None:
     """Explicit first_name/last_name columns compose the derived full_name."""
     svc = LeadService(mock_session)
@@ -202,7 +236,7 @@ async def test_import_row_composes_full_name_from_the_pair(mock_session: AsyncMo
     svc._repo.create = _capture_create
 
     status, record_id, error = await svc.import_row(
-        {"first_name": "Peter", "last_name": "Parker"},
+        {"first_name": "Peter", "last_name": "Parker", "email": "peter@dailybugle.com"},
         organization_id=uuid.uuid7(),
         workspace_id=uuid.uuid7(),
         owner_user_id=uuid.uuid7(),

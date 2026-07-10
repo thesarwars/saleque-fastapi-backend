@@ -46,6 +46,10 @@ _REQUIRED_FIELD = {"account": "name", "deal": "name"}
 # Leads store the two name parts; full_name is derived, never imported.
 # See app.modules.lead.service.import_row.
 _LEAD_NAME_PARTS = ("first_name", "last_name")
+# A lead needs at least one way to be contacted. Unlike _LEAD_NAME_PARTS this is
+# an any-of rule, so it cannot go through _required_target_fields.
+_LEAD_CONTACT_FIELDS = ("email", "phone")
+_LEAD_CONTACT_LABEL = "email or phone"
 _EMAIL_FIELDS = {
     "lead": {"email"},
     "account": {"email"},
@@ -418,6 +422,13 @@ def validate_rows(
     mapped_targets = set(builtin_map.values())
     missing_required = [f for f in required_fields if f not in mapped_targets]
 
+    # Leads need a contact channel. If neither column is mapped every row fails,
+    # so report it globally rather than once per row.
+    contact_columns = [c for c, f in builtin_map.items() if f in _LEAD_CONTACT_FIELDS]
+    lead_needs_contact = record_type == "lead"
+    if lead_needs_contact and not contact_columns:
+        missing_required.append(_LEAD_CONTACT_LABEL)
+
     mapped_columns = list(builtin_map.keys()) + list(custom_map.keys())
     # field -> source column, for attributing row-level (pipeline/stage) issues.
     field_columns = {f: c for c, f in builtin_map.items()}
@@ -442,6 +453,17 @@ def validate_rows(
             found = _check_custom(cf_id, cf_types.get(cf_id), column, row.get(column, ""))
             if found:
                 row_issues.append(found)
+
+        if lead_needs_contact and contact_columns:
+            if not any(row.get(c, "").strip() for c in contact_columns):
+                row_issues.append(
+                    _issue(
+                        contact_columns[0],
+                        _LEAD_CONTACT_LABEL,
+                        "a lead needs an email or a phone — the row will fail",
+                        "error",
+                    )
+                )
 
         if record_type == "deal" and pipelines is not None:
             values = {f: row.get(c, "") for c, f in builtin_map.items()}

@@ -534,6 +534,10 @@ class LeadService:
         full_name = compose_full_name(first_name, last_name)
 
         email = (values.get("email") or "").strip().lower() or None
+        phone = (values.get("phone") or "").strip() or None
+        if not (email or phone):
+            return ("error", None, "a lead needs an email or a phone")
+
         status = values.get("status") or "Natural"
         if status not in VALID_STATUSES:
             status = "Natural"
@@ -546,7 +550,7 @@ class LeadService:
             company_name=values.get("company_name") or None,
             title=values.get("title") or None,
             email=email,
-            phone=values.get("phone") or None,
+            phone=phone,
             linkedin_url=values.get("linkedin_url") or None,
             status=status,
             source=values.get("source") or None,

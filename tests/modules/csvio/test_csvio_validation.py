@@ -28,7 +28,7 @@ def test_clean_rows_have_no_issues() -> None:
         "lead",
         _rows(
             {"first": "Ada", "last": "Lovelace", "email": "ada@x.io", "potential": "$1,200", "status": "Hot"},
-            {"first": "Bob", "last": "Ross", "email": "", "potential": "", "status": ""},
+            {"first": "Bob", "last": "Ross", "email": "bob@x.io", "potential": "", "status": ""},
         ),
         _MAPPINGS,
         {},
@@ -75,7 +75,7 @@ def test_bad_email_amount_and_enum_are_warnings() -> None:
 def test_unmapped_columns_are_not_validated() -> None:
     result = validate_rows(
         "lead",
-        _rows({"first": "Ada", "last": "Lovelace", "email": "", "potential": "", "status": "", "ignored": "garbage!!"}),
+        _rows({"first": "Ada", "last": "Lovelace", "email": "ada@x.io", "potential": "", "status": "", "ignored": "garbage!!"}),
         _MAPPINGS,
         {},
     )
@@ -92,6 +92,7 @@ def test_required_field_not_mapped_reported_globally() -> None:
     assert result["missing_required"] == ["first_name", "last_name"]
     # No per-row noise for the unmapped required field.
     assert result["issue_rows"] == 0
+    # email IS mapped here, so the contact rule is satisfied globally.
 
 
 # ---------------------------------------------------------------------------
@@ -131,14 +132,14 @@ def test_first_last_name_columns_blank_last_name_is_error() -> None:
 
 
 def test_first_name_only_reports_last_name_missing() -> None:
-    """Only first_name mapped — last_name is still required and reported."""
+    """Only first_name mapped — last_name and a contact channel are both reported."""
     result = validate_rows(
         "lead",
         _rows({"first": "Ada"}),
         [{"column": "first", "target": "first_name"}],
         {},
     )
-    assert result["missing_required"] == ["last_name"]
+    assert result["missing_required"] == ["last_name", "email or phone"]
 
 
 def test_custom_field_types_checked() -> None:
