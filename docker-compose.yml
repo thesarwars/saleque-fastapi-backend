@@ -1,6 +1,6 @@
 # Default compose: full local dev stack WITH LocalStack S3.
 # Bare `docker compose up -d --build` / `docker compose down` manage everything
-# (api, worker, postgres, redis, mailhog, localstack) on one project + network —
+# (api, worker, beat, postgres, redis, mailhog, localstack) on one project + network —
 # no -f flags needed. LocalStack is part of docker-compose.local.yml.
 include:
   - path: docker-compose.local.yml

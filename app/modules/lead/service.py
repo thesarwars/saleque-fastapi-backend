@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.csv_coerce import parse_amount_to_cents
 from app.core.exceptions import AppError
+from app.core.name_utils import compose_full_name, split_full_name
 from app.core.schemas import AggregationSpec, AggRow, AggTotals
 from app.modules.lead.models import Lead
 from app.modules.lead.repository import LeadRepository, LeadSourceBucket
@@ -116,6 +117,10 @@ class LeadService:
         updates = payload.model_dump(exclude_unset=True)
         if "email" in updates and updates["email"]:
             updates["email"] = updates["email"].lower()
+        if {"first_name", "last_name"} & updates.keys():
+            first_name = updates.get("first_name", lead.first_name)
+            last_name = updates.get("last_name", lead.last_name)
+            updates["full_name"] = compose_full_name(first_name, last_name)
         if updates:
             await self._repo.update(lead, **updates)
         return lead
@@ -518,9 +523,17 @@ class LeadService:
         to the error message but the row stays created/updated.
         tags: list of tag names to apply — best-effort (auto-create if absent).
         """
-        full_name = (values.get("full_name") or "").strip()
-        if not full_name:
-            return ("error", None, "full_name is required")
+        # Explicit first_name/last_name columns take priority over a mapped
+        # full_name column (see csvio/mapping.py BUILTIN_FIELDS["lead"]).
+        first_name = (values.get("first_name") or "").strip()
+        last_name = (values.get("last_name") or "").strip()
+        if first_name and last_name:
+            full_name = compose_full_name(first_name, last_name)
+        else:
+            full_name = (values.get("full_name") or "").strip()
+            if not full_name:
+                return ("error", None, "full_name is required")
+            first_name, last_name = split_full_name(full_name)
 
         email = (values.get("email") or "").strip().lower() or None
         status = values.get("status") or "Natural"
@@ -529,6 +542,8 @@ class LeadService:
         deal_potential_cents = parse_amount_to_cents(values.get("deal_potential_cents"))
 
         fields = dict(
+            first_name=first_name,
+            last_name=last_name,
             full_name=full_name,
             company_name=values.get("company_name") or None,
             title=values.get("title") or None,
@@ -563,7 +578,10 @@ class LeadService:
                 else:
                     return ("skipped", existing.id, None)
             else:
-                payload = LeadCreateIn(**{k: v for k, v in fields.items() if v is not None})
+                create_fields = {
+                    k: v for k, v in fields.items() if k != "full_name" and v is not None
+                }
+                payload = LeadCreateIn(**create_fields)
                 created = await self.create(
                     payload,
                     organization_id=organization_id,
@@ -678,9 +696,12 @@ class LeadService:
             if status not in VALID_STATUSES:
                 status = "Natural"
 
+            first_name, last_name = split_full_name(full_name)
+
             try:
                 payload = LeadCreateIn(
-                    full_name=full_name,
+                    first_name=first_name,
+                    last_name=last_name,
                     email=row.get("email") or None,
                     phone=row.get("phone") or None,
                     company_name=row.get("company_name") or row.get("company") or None,

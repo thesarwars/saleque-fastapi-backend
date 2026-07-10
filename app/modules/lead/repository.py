@@ -7,6 +7,7 @@ import uuid
 from sqlalchemy import Select, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.name_utils import compose_full_name
 from app.core.schemas import AggregationSpec, AggRow, AggTotals, Dimension, Measure
 from app.modules.lead.models import Lead
 from app.modules.tag.models import RecordTag
@@ -36,7 +37,8 @@ class LeadRepository:
         organization_id: uuid.UUID,
         workspace_id: uuid.UUID,
         owner_user_id: uuid.UUID,
-        full_name: str,
+        first_name: str,
+        last_name: str,
         company_name: str | None = None,
         title: str | None = None,
         email: str | None = None,
@@ -54,7 +56,9 @@ class LeadRepository:
             organization_id=organization_id,
             workspace_id=workspace_id,
             owner_user_id=owner_user_id,
-            full_name=full_name,
+            first_name=first_name,
+            last_name=last_name,
+            full_name=compose_full_name(first_name, last_name),
             company_name=company_name,
             title=title,
             email=email.lower() if email else None,
@@ -289,7 +293,9 @@ class LeadRepository:
 
     async def update(self, lead: Lead, **fields) -> Lead:
         for key, value in fields.items():
-            if value is not None or key in {"next_action", "image_url", "company_name", "title"}:
+            if value is not None or key in {
+                "next_action", "image_url", "company_name", "title",
+            }:
                 setattr(lead, key, value)
         await self._session.flush()
         return lead

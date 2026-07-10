@@ -23,6 +23,8 @@ TAGS_TARGET = "tags"
 BUILTIN_FIELDS: dict[str, dict[str, list[str]]] = {
     "lead": {
         "full_name": ["full_name", "name", "fullname", "full name", "lead name", "contact name", "contact"],
+        "first_name": ["first_name", "first name", "given name", "first"],
+        "last_name": ["last_name", "last name", "surname", "family name", "last"],
         "company_name": ["company_name", "company", "organization", "org", "account", "account name"],
         "title": ["title", "position", "job title", "role"],
         "email": ["email", "e-mail", "email address"],
@@ -168,11 +170,6 @@ def _infer_field(record_type: str, col_values: list[str]) -> str:
         return "notes"
 
     return ""
-
-
-def builtin_field_names(record_type: str) -> set[str]:
-    """Return the set of valid builtin target field names for a record type."""
-    return set(BUILTIN_FIELDS.get(record_type, {}).keys())
 
 
 def suggest_mappings(

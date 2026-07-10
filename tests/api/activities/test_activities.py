@@ -273,7 +273,7 @@ async def test_create_activity_valid_parent_returns_201() -> None:
 
     with patch("app.modules.activity.api.internal.ActivityService") as MockSvc:
         instance = AsyncMock()
-        instance.create_activity.return_value = activity_out
+        instance.create_activity.return_value = (activity_out, [])
         instance.serialize_one.return_value = activity_out
         MockSvc.return_value = instance
 
@@ -312,7 +312,7 @@ async def test_create_activity_xss_body_stripped_in_service() -> None:
 
     with patch("app.modules.activity.api.internal.ActivityService") as MockSvc:
         instance = AsyncMock()
-        instance.create_activity.return_value = activity_out
+        instance.create_activity.return_value = (activity_out, [])
         instance.serialize_one.return_value = activity_out
         MockSvc.return_value = instance
 
@@ -352,7 +352,7 @@ async def test_create_activity_with_valid_mention_stored() -> None:
 
     with patch("app.modules.activity.api.internal.ActivityService") as MockSvc:
         instance = AsyncMock()
-        instance.create_activity.return_value = activity_out
+        instance.create_activity.return_value = (activity_out, [])
         instance.serialize_one.return_value = activity_out
         MockSvc.return_value = instance
 
@@ -663,7 +663,7 @@ async def test_create_activity_unmatched_kind_returns_201() -> None:
 
     with patch("app.modules.activity.api.internal.ActivityService") as MockSvc:
         instance = AsyncMock()
-        instance.create_activity.return_value = activity_out
+        instance.create_activity.return_value = (activity_out, [])
         instance.serialize_one.return_value = activity_out
         MockSvc.return_value = instance
 
@@ -699,7 +699,7 @@ async def test_create_activity_enqueues_search_upsert() -> None:
         instance = AsyncMock()
         mock_model = MagicMock()
         mock_model.id = activity_id
-        instance.create_activity.return_value = mock_model
+        instance.create_activity.return_value = (mock_model, [])
         instance.serialize_one.return_value = activity_out
         MockSvc.return_value = instance
 

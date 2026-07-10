@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import Settings, get_settings
 from app.core.cookies import parse_refresh_cookie_value
 from app.core.exceptions import AppError
+from app.core.name_utils import compose_full_name, split_full_name
 from app.core.redis import get_redis
 from app.core.security import (
     DUMMY_PASSWORD_HASH,
@@ -293,10 +294,14 @@ class AuthService:
             except ValueError as exc:
                 raise AppError("E_VALIDATION", str(exc), status_code=422) from exc
 
+        first_name = payload.first_name.strip()
+        last_name = payload.last_name.strip()
         user = User(
             email=email,
             password_hash=hash_password(payload.password),
-            full_name=payload.full_name.strip(),
+            first_name=first_name,
+            last_name=last_name,
+            full_name=compose_full_name(first_name, last_name),
             phone=phone,
             status="pending_verification",
         )
@@ -1145,10 +1150,13 @@ class AuthService:
                 )
             return existing_by_email, False, True
 
+        first_name, last_name = split_full_name(full_name)
         user = User(
             email=email,
             password_hash=None,
-            full_name=full_name,
+            first_name=first_name,
+            last_name=last_name,
+            full_name=compose_full_name(first_name, last_name),
             status="active",
             email_verified_at=datetime.now(UTC),
         )

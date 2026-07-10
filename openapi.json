@@ -7942,6 +7942,664 @@
         }
       }
     },
+    "/api/internal/integrations": {
+      "get": {
+        "tags": [
+          "integrations"
+        ],
+        "summary": "List Integrations",
+        "operationId": "list_integrations_api_internal_integrations_get",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IntegrationListResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/internal/integrations/{kind}/connect": {
+      "post": {
+        "tags": [
+          "integrations"
+        ],
+        "summary": "Connect Integration",
+        "operationId": "connect_integration_api_internal_integrations__kind__connect_post",
+        "parameters": [
+          {
+            "name": "kind",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Kind"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/internal/integrations/{kind}/disconnect": {
+      "post": {
+        "tags": [
+          "integrations"
+        ],
+        "summary": "Disconnect Integration",
+        "operationId": "disconnect_integration_api_internal_integrations__kind__disconnect_post",
+        "parameters": [
+          {
+            "name": "kind",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Kind"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/internal/integrations/{kind}/config": {
+      "get": {
+        "tags": [
+          "integrations"
+        ],
+        "summary": "Get Integration Config",
+        "operationId": "get_integration_config_api_internal_integrations__kind__config_get",
+        "parameters": [
+          {
+            "name": "kind",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Kind"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConfigResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "integrations"
+        ],
+        "summary": "Patch Integration Config",
+        "operationId": "patch_integration_config_api_internal_integrations__kind__config_patch",
+        "parameters": [
+          {
+            "name": "kind",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Kind"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConfigPatchRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConfigResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/internal/reports": {
+      "get": {
+        "tags": [
+          "reports"
+        ],
+        "summary": "List Reports",
+        "operationId": "list_reports_api_internal_reports_get",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "default": 20,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReportListOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "reports"
+        ],
+        "summary": "Create Report",
+        "operationId": "create_report_api_internal_reports_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReportCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReportOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/internal/reports/{report_id}": {
+      "get": {
+        "tags": [
+          "reports"
+        ],
+        "summary": "Get Report",
+        "operationId": "get_report_api_internal_reports__report_id__get",
+        "parameters": [
+          {
+            "name": "report_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Report Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReportOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "reports"
+        ],
+        "summary": "Update Report",
+        "operationId": "update_report_api_internal_reports__report_id__patch",
+        "parameters": [
+          {
+            "name": "report_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Report Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReportUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReportOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "reports"
+        ],
+        "summary": "Delete Report",
+        "operationId": "delete_report_api_internal_reports__report_id__delete",
+        "parameters": [
+          {
+            "name": "report_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Report Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/internal/reports/{report_id}/run": {
+      "post": {
+        "tags": [
+          "reports"
+        ],
+        "summary": "Run Report",
+        "description": "Execute a saved report and return resolved, cached results.\n\nQuery parameter ``format`` (default ``json``):\n- ``json`` \u2014 returns ``ReportRunOut`` as application/json.\n- ``csv``  \u2014 returns UTF-8 CSV bytes as text/csv with Content-Disposition.\n\nThe result is cached in Redis for 300 seconds (per the service layer's\n5-minute TTL).  Repeated identical requests within the TTL window are\nserved from cache without re-running the aggregation query.",
+        "operationId": "run_report_api_internal_reports__report_id__run_post",
+        "parameters": [
+          {
+            "name": "report_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Report Id"
+            }
+          },
+          {
+            "name": "format",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "pattern": "^(json|csv)$",
+              "default": "json",
+              "title": "Format"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReportRunOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/internal/analytics/overview": {
       "get": {
         "tags": [
@@ -8813,13 +9471,109 @@
         }
       }
     },
+    "/api/internal/jobs": {
+      "get": {
+        "tags": [
+          "csv-jobs"
+        ],
+        "summary": "List Csv Jobs",
+        "description": "List the caller's workspace csv_jobs, newest first.\n\nOptional filters: ``kind`` ('import' | 'export') and ``record_type``\n(plural, matching the record endpoints: 'leads' | 'accounts' | 'deals').\n``limit`` is clamped to 1..100 (default 20).",
+        "operationId": "list_csv_jobs_api_internal_jobs_get",
+        "parameters": [
+          {
+            "name": "kind",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Kind"
+            }
+          },
+          {
+            "name": "record_type",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Record Type"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 20,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/CsvJobOut"
+                  },
+                  "title": "Response List Csv Jobs Api Internal Jobs Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/internal/jobs/{job_id}": {
       "get": {
         "tags": [
           "csv-jobs"
         ],
         "summary": "Get Csv Job",
-        "description": "Return the csv_jobs row for the authenticated caller's workspace.\n\nRLS scopes the session to the caller's workspace (via app.workspace_id\nset in get_current_user \u2192 apply_session_rls).  The service also\napplies an explicit workspace_id filter.\n\ndownload_url is populated when status == 'completed' and\nresult_storage_key is set:\n- S3 backend  \u2192 presigned URL (short TTL).\n- Local backend \u2192 authenticated fallback endpoint.\n\nReturns 404 when:\n- The job_id does not exist at all.\n- The job belongs to a different workspace (RLS hides it).",
+        "description": "Return the csv_jobs row for the authenticated caller's workspace.\n\nRLS scopes the session to the caller's workspace (via app.workspace_id\nset in get_current_user \u2192 apply_session_rls).  The service also\napplies an explicit workspace_id filter.\n\nReturns 404 when:\n- The job_id does not exist at all.\n- The job belongs to a different workspace (RLS hides it).",
         "operationId": "get_csv_job_api_internal_jobs__job_id__get",
         "parameters": [
           {
@@ -9138,6 +9892,561 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/internal/{record_type}/import/validate": {
+      "post": {
+        "tags": [
+          "csv-io"
+        ],
+        "summary": "Import Validate",
+        "description": "Dry-run validation of the uploaded file's MAPPED columns.\n\nApplies the user's ``row_edits`` / ``deleted_rows`` first, then checks\nevery remaining row against the same coercion rules the import applies\n(required name field, email shape, numeric/date parses, enum values,\ncustom-field types).  The Options-step settings participate via\n``body.defaults``: for deals, pipeline/stage is resolved with the same\nlayering as the import (mapped column \u2192 wizard default \u2192 workspace\ndefault), so changing the Options and re-validating changes the result.\nNothing is written \u2014 the wizard shows the issues so the user can fix\ncells or drop rows before running the import.",
+        "operationId": "import_validate_api_internal__record_type__import_validate_post",
+        "parameters": [
+          {
+            "name": "record_type",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Record Type"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImportValidateIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportValidateOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/internal/{record_type}/import/discard": {
+      "post": {
+        "tags": [
+          "csv-io"
+        ],
+        "summary": "Import Discard",
+        "description": "Release a previewed upload the user abandoned without importing.\n\nDeletes the stored bytes and soft-deletes the temporary file-library\nentry so it stops counting against the workspace quota immediately\n(the orphan purge would otherwise only reclaim it after the TTL).\nA token whose upload was already imported (finalized) or never\nregistered is a no-op \u2014 the endpoint is idempotent.",
+        "operationId": "import_discard_api_internal__record_type__import_discard_post",
+        "parameters": [
+          {
+            "name": "record_type",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Record Type"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImportDiscardIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/internal/calendar/google/connect": {
+      "post": {
+        "tags": [
+          "calendar"
+        ],
+        "summary": "Connect Google Calendar",
+        "description": "Initiate the Google Calendar OAuth flow for the authenticated user.\n\nSee ``CalendarService.connect_start``. 422 when Google Calendar sync is\nnot configured.",
+        "operationId": "connect_google_calendar_api_internal_calendar_google_connect_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CalendarConnectStartResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/internal/calendar/google/disconnect": {
+      "post": {
+        "tags": [
+          "calendar"
+        ],
+        "summary": "Disconnect Google Calendar",
+        "description": "Disconnect the authenticated user's Google Calendar connection.\n\nSee ``CalendarService.disconnect``. Deliberately never 422s (H3) \u2014 a\nstuck connection must always be clearable, even when creds are unset.\nIdempotent.",
+        "operationId": "disconnect_google_calendar_api_internal_calendar_google_disconnect_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/internal/calendar/status": {
+      "get": {
+        "tags": [
+          "calendar"
+        ],
+        "summary": "Get Calendar Status",
+        "description": "Return the authenticated user's Google Calendar connection status.\n\nSee ``CalendarService.get_status``. 422 when Google Calendar sync is not\nconfigured.",
+        "operationId": "get_calendar_status_api_internal_calendar_status_get",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CalendarStatusResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/internal/calendar/jobs/sync": {
+      "post": {
+        "tags": [
+          "calendar"
+        ],
+        "summary": "Trigger Calendar Sync",
+        "description": "Admin-trigger an inbound poll + outbound reconcile sweep for the caller's workspace.\n\nSee ``CalendarService.admin_trigger`` (T11). Permission-guarded by\n``manage:integration:workspace`` (P1); 202 on successful enqueue, 403 for\nnon-privileged callers (enforced by the ``require(...)`` dependency), 422\nwhen Google Calendar sync is not configured. Enqueue-only \u2014 this route\nnever runs the inbound poll or outbound reconcile synchronously.",
+        "operationId": "trigger_calendar_sync_api_internal_calendar_jobs_sync_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CalendarAdminSyncResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/internal/billing/checkout/subscription": {
+      "post": {
+        "tags": [
+          "billing"
+        ],
+        "summary": "Checkout Subscription",
+        "operationId": "checkout_subscription_api_internal_billing_checkout_subscription_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CheckoutSubscriptionIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CheckoutUrlOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/internal/billing/portal": {
+      "post": {
+        "tags": [
+          "billing"
+        ],
+        "summary": "Billing Portal",
+        "operationId": "billing_portal_api_internal_billing_portal_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PortalUrlOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/internal/billing/summary": {
+      "get": {
+        "tags": [
+          "billing"
+        ],
+        "summary": "Billing Summary",
+        "operationId": "billing_summary_api_internal_billing_summary_get",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BillingSummaryOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/internal/billing/plans": {
+      "get": {
+        "tags": [
+          "billing"
+        ],
+        "summary": "Billing Plans",
+        "operationId": "billing_plans_api_internal_billing_plans_get",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlanCatalogOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/webhooks/stripe": {
+      "post": {
+        "tags": [
+          "billing-webhooks"
+        ],
+        "summary": "Stripe Webhook",
+        "operationId": "stripe_webhook_webhooks_stripe_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {
+                    "type": "boolean"
+                  },
+                  "type": "object",
+                  "title": "Response Stripe Webhook Webhooks Stripe Post"
                 }
               }
             }
@@ -10032,6 +11341,35 @@
         ],
         "title": "ActivityUpdateIn"
       },
+      "AggRow": {
+        "properties": {
+          "dimension_values": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Dimension Values"
+          },
+          "measure_values": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Measure Values"
+          }
+        },
+        "type": "object",
+        "title": "AggRow",
+        "description": "A single aggregated row returned by an owning repo's aggregate() call.\n\n``dimension_values`` \u2014 mapping of dimension name \u2192 group key value.\n  e.g. {\"owner\": \"alice@example.com\", \"stage\": \"Proposal\"}\n\n``measure_values``   \u2014 mapping of measure name \u2192 computed value.\n  e.g. {\"count\": 12, \"sum_amount\": 480000}"
+      },
+      "AggTotals": {
+        "properties": {
+          "totals": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Totals"
+          }
+        },
+        "type": "object",
+        "title": "AggTotals",
+        "description": "Grand totals across all rows for each requested measure.\n\nProduced by the owning repo alongside the per-group rows.\ne.g. {\"count\": 45, \"sum_amount\": 2_400_000}"
+      },
       "AnalyticsActivityActor": {
         "properties": {
           "id": {
@@ -10648,6 +11986,85 @@
         ],
         "title": "AutoStoppedOut"
       },
+      "BillingMethodOut": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "brand": {
+            "type": "string",
+            "title": "Brand"
+          },
+          "last4": {
+            "type": "string",
+            "title": "Last4"
+          },
+          "exp_month": {
+            "type": "integer",
+            "title": "Exp Month"
+          },
+          "exp_year": {
+            "type": "integer",
+            "title": "Exp Year"
+          },
+          "is_primary": {
+            "type": "boolean",
+            "title": "Is Primary"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "brand",
+          "last4",
+          "exp_month",
+          "exp_year",
+          "is_primary"
+        ],
+        "title": "BillingMethodOut",
+        "description": "Public representation of a billing_methods row."
+      },
+      "BillingSummaryOut": {
+        "properties": {
+          "plan": {
+            "$ref": "#/components/schemas/PlanSummaryOut"
+          },
+          "methods": {
+            "items": {
+              "$ref": "#/components/schemas/BillingMethodOut"
+            },
+            "type": "array",
+            "title": "Methods"
+          },
+          "invoices": {
+            "items": {
+              "$ref": "#/components/schemas/InvoiceOut"
+            },
+            "type": "array",
+            "title": "Invoices"
+          },
+          "credits": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CreditSummaryOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "plan",
+          "methods",
+          "invoices"
+        ],
+        "title": "BillingSummaryOut",
+        "description": "Aggregate payload for ``GET /api/internal/billing/summary``."
+      },
       "Body_import_leads_api_internal_leads_import_post": {
         "properties": {
           "file": {
@@ -10695,6 +12112,103 @@
         ],
         "title": "Body_upload_attachment_api_internal_attachments_post"
       },
+      "CalendarAdminSyncResponse": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "title": "Status",
+            "default": "enqueued"
+          },
+          "inbound_poll_enqueued": {
+            "type": "boolean",
+            "title": "Inbound Poll Enqueued"
+          },
+          "outbound_reconcile_enqueued": {
+            "type": "integer",
+            "title": "Outbound Reconcile Enqueued"
+          }
+        },
+        "type": "object",
+        "required": [
+          "inbound_poll_enqueued",
+          "outbound_reconcile_enqueued"
+        ],
+        "title": "CalendarAdminSyncResponse",
+        "description": "Response for ``POST /api/internal/calendar/jobs/sync`` (T11).\n\nEnqueue-only \u2014 these counts describe what was scheduled, never whether\nthe underlying Celery jobs have finished (the endpoint returns 202\nimmediately after enqueuing)."
+      },
+      "CalendarConnectStartResponse": {
+        "properties": {
+          "auth_url": {
+            "type": "string",
+            "title": "Auth Url"
+          }
+        },
+        "type": "object",
+        "required": [
+          "auth_url"
+        ],
+        "title": "CalendarConnectStartResponse",
+        "description": "Response for ``POST /api/internal/calendar/google/connect``.\n\n``auth_url`` is the Google OAuth consent-screen URL the frontend\nredirects the browser to (mirrors ``ConnectResponse`` in the\nintegration module)."
+      },
+      "CalendarStatusResponse": {
+        "properties": {
+          "connected": {
+            "type": "boolean",
+            "title": "Connected"
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status"
+          },
+          "last_synced_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Synced At"
+          },
+          "last_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Error"
+          }
+        },
+        "type": "object",
+        "required": [
+          "connected"
+        ],
+        "title": "CalendarStatusResponse",
+        "description": "Response for ``GET /api/internal/calendar/status``.\n\n``connected`` is a convenience boolean derived from ``status ==\n'connected'`` so the frontend does not need to know the full status\nenum to render the primary connect/disconnect toggle."
+      },
       "ChangePasswordIn": {
         "properties": {
           "current_password": {
@@ -10728,6 +12242,45 @@
         "type": "object",
         "title": "ChangePasswordOut"
       },
+      "CheckoutSubscriptionIn": {
+        "properties": {
+          "plan_id": {
+            "type": "string",
+            "enum": [
+              "silver",
+              "gold"
+            ],
+            "title": "Plan Id"
+          },
+          "cycle": {
+            "type": "string",
+            "enum": [
+              "monthly",
+              "yearly"
+            ],
+            "title": "Cycle"
+          }
+        },
+        "type": "object",
+        "required": [
+          "plan_id",
+          "cycle"
+        ],
+        "title": "CheckoutSubscriptionIn"
+      },
+      "CheckoutUrlOut": {
+        "properties": {
+          "url": {
+            "type": "string",
+            "title": "Url"
+          }
+        },
+        "type": "object",
+        "required": [
+          "url"
+        ],
+        "title": "CheckoutUrlOut"
+      },
       "ColumnMapping": {
         "properties": {
           "column": {
@@ -10747,6 +12300,82 @@
         "title": "ColumnMapping",
         "description": "Maps one CSV column to an import target.\n\n``target`` is a builtin field name, ``cf:<custom_field_id>``, ``tags``, or\nempty string (column ignored)."
       },
+      "ConfigPatchRequest": {
+        "properties": {
+          "config": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Config"
+          },
+          "channel_map": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Channel Map"
+          }
+        },
+        "type": "object",
+        "title": "ConfigPatchRequest",
+        "description": "Partial PATCH body for integration configuration.\n\n``config`` is a generic JSON bag merged into the stored config.\n``channel_map`` maps event-kind strings to Slack channel objects of the\nform ``{\"channel_id\": \"C...\", \"channel_name\": \"#general\"}``; when supplied\nit is merged into the stored config under the ``channel_map`` key by the\nSlack adapter.\n\nUse ``model_dump(exclude_unset=True)`` in callers so that omitted fields\nare distinguishable from explicitly set None values."
+      },
+      "ConfigResponse": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "config": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Config"
+          }
+        },
+        "type": "object",
+        "required": [
+          "kind",
+          "config"
+        ],
+        "title": "ConfigResponse",
+        "description": "Integration configuration as seen by the API layer.\n\n``config`` is the raw JSONB dict stored in the WorkspaceIntegration row.\nFor Slack this includes the ``channel_map`` key."
+      },
+      "ConnectResponse": {
+        "properties": {
+          "auth_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Auth Url"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          }
+        },
+        "type": "object",
+        "required": [
+          "status"
+        ],
+        "title": "ConnectResponse",
+        "description": "Result of an adapter.connect() or service.connect() call.\n\n``auth_url`` is set for OAuth-based integrations (Slack, Google) \u2014 the\ncaller should redirect the user to this URL to begin the OAuth flow.\nFor API-key integrations (Stripe) ``auth_url`` is None and ``status``\nreflects the outcome directly (e.g. 'connected')."
+      },
       "ConvertToDealOut": {
         "properties": {
           "prefill": {
@@ -10760,6 +12389,12 @@
           "prefill"
         ],
         "title": "ConvertToDealOut"
+      },
+      "CreditSummaryOut": {
+        "properties": {},
+        "type": "object",
+        "title": "CreditSummaryOut",
+        "description": "STORY-057 \u2014 not built; always null this story."
       },
       "CsvJobOut": {
         "properties": {
@@ -10775,6 +12410,17 @@
           "record_type": {
             "type": "string",
             "title": "Record Type"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
           },
           "status": {
             "type": "string",
@@ -11746,6 +13392,20 @@
         "type": "object",
         "title": "DeleteAccountOut"
       },
+      "Dimension": {
+        "type": "string",
+        "enum": [
+          "owner",
+          "stage",
+          "status",
+          "source",
+          "date_period",
+          "priority",
+          "kind"
+        ],
+        "title": "Dimension",
+        "description": "Allowed GROUP-BY dimensions for report aggregation.\n\nNot every dimension is valid for every kind; the allowlist matrix in this\nmodule enforces valid combinations.\n\nDimension semantics:\n  - owner         group by the owner/assignee user (owner_user_id)\n  - stage         group by pipeline stage (deals only)\n  - status        group by record status (leads, tasks)\n  - source        group by acquisition source (leads, deals)\n  - date_period   group by a time bucket (day/week/month) anchored at created_at\n  - priority      group by priority field (deals, tasks)\n  - kind          group by activity kind (activities only)"
+      },
       "EmptyTrashOut": {
         "properties": {
           "deleted": {
@@ -11910,6 +13570,20 @@
         "title": "HardDeleteOut",
         "description": "Response for DELETE /trash/{kind}/{id} (admin-only, audit-logged).\n\n``deleted`` is True when the record was permanently removed from the\ndatabase."
       },
+      "ImportDiscardIn": {
+        "properties": {
+          "upload_token": {
+            "type": "string",
+            "title": "Upload Token"
+          }
+        },
+        "type": "object",
+        "required": [
+          "upload_token"
+        ],
+        "title": "ImportDiscardIn",
+        "description": "Body for POST /{record_type}/import/discard.\n\nSent by the wizard when the user closes it after a preview without\nrunning the import, so the uploaded file is released immediately\ninstead of waiting for the orphan purge."
+      },
       "ImportPreviewOut": {
         "properties": {
           "columns": {
@@ -11939,6 +13613,11 @@
           "upload_token": {
             "type": "string",
             "title": "Upload Token"
+          },
+          "total_rows": {
+            "type": "integer",
+            "title": "Total Rows",
+            "default": 0
           }
         },
         "type": "object",
@@ -11964,6 +13643,18 @@
             "type": "array",
             "title": "Mappings"
           },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 255
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
           "dedupe": {
             "$ref": "#/components/schemas/DedupeConfig"
           },
@@ -11978,6 +13669,23 @@
             "type": "boolean",
             "title": "No Header",
             "default": false
+          },
+          "row_edits": {
+            "additionalProperties": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            "type": "object",
+            "title": "Row Edits"
+          },
+          "deleted_rows": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Deleted Rows"
           }
         },
         "type": "object",
@@ -11987,6 +13695,107 @@
         ],
         "title": "ImportRunIn",
         "description": "Body for POST /{record_type}/import/run."
+      },
+      "ImportValidateIn": {
+        "properties": {
+          "upload_token": {
+            "type": "string",
+            "title": "Upload Token"
+          },
+          "mappings": {
+            "items": {
+              "$ref": "#/components/schemas/ColumnMapping"
+            },
+            "type": "array",
+            "title": "Mappings"
+          },
+          "no_header": {
+            "type": "boolean",
+            "title": "No Header",
+            "default": false
+          },
+          "defaults": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Defaults"
+          },
+          "row_edits": {
+            "additionalProperties": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            "type": "object",
+            "title": "Row Edits"
+          },
+          "deleted_rows": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Deleted Rows"
+          }
+        },
+        "type": "object",
+        "required": [
+          "upload_token",
+          "mappings"
+        ],
+        "title": "ImportValidateIn",
+        "description": "Body for POST /{record_type}/import/validate.\n\n``row_edits`` maps a row number (as returned in issues) to\n{csv_column: replacement value}; ``deleted_rows`` lists row numbers the\nuser removed in the wizard.  Both are applied before validating so a\nre-validate reflects the user's fixes.\n\n``defaults`` carries the Options-step per-import defaults (same shape as\nImportRunIn.defaults, e.g. {\"pipeline_id\": ..., \"stage_id\": ...} for\ndeals) so validation resolves pipeline/stage exactly like the import\nwill under the chosen options."
+      },
+      "ImportValidateOut": {
+        "properties": {
+          "total_rows": {
+            "type": "integer",
+            "title": "Total Rows"
+          },
+          "valid_rows": {
+            "type": "integer",
+            "title": "Valid Rows"
+          },
+          "issue_rows": {
+            "type": "integer",
+            "title": "Issue Rows"
+          },
+          "missing_required": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Missing Required"
+          },
+          "issues": {
+            "items": {
+              "$ref": "#/components/schemas/RowIssue"
+            },
+            "type": "array",
+            "title": "Issues"
+          },
+          "truncated": {
+            "type": "boolean",
+            "title": "Truncated",
+            "default": false
+          },
+          "duplicate_rows": {
+            "type": "integer",
+            "title": "Duplicate Rows",
+            "default": 0
+          }
+        },
+        "type": "object",
+        "required": [
+          "total_rows",
+          "valid_rows",
+          "issue_rows",
+          "missing_required",
+          "issues"
+        ],
+        "title": "ImportValidateOut",
+        "description": "Response for POST /{record_type}/import/validate."
       },
       "InboundAttachmentIn": {
         "properties": {
@@ -12181,6 +13990,78 @@
         "title": "InboundHeaders",
         "description": "Envelope headers from the MTA provider.\n\nFields are aliased so both camelCase/capitalized forms (provider-native)\nand snake_case forms work. populate_by_name=True means callers can use\neither the alias OR the Python field name."
       },
+      "IntegrationCard": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "display_name": {
+            "type": "string",
+            "title": "Display Name"
+          },
+          "description": {
+            "type": "string",
+            "title": "Description"
+          },
+          "category": {
+            "type": "string",
+            "title": "Category"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "connectable": {
+            "type": "boolean",
+            "title": "Connectable"
+          },
+          "degraded": {
+            "type": "boolean",
+            "title": "Degraded"
+          },
+          "external_account_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "External Account Name"
+          }
+        },
+        "type": "object",
+        "required": [
+          "kind",
+          "display_name",
+          "description",
+          "category",
+          "status",
+          "connectable",
+          "degraded"
+        ],
+        "title": "IntegrationCard",
+        "description": "Per-integration status card returned in list and detail endpoints.\n\nAttributes\n----------\nkind                 : provider identifier ('slack' | 'stripe' | 'google')\ndisplay_name         : human-readable provider name\ndescription          : short marketing description\ncategory             : UI grouping (e.g. 'communication', 'payments', 'productivity')\nstatus               : current connection state ('connected' | 'disconnected' |\n                       'error' | 'coming_soon')\nconnectable          : True when provider credentials are configured in settings\n                       and the user can initiate a connection\ndegraded             : True when the provider API is known to be degraded/unreachable\nexternal_account_name: provider-side account or team name when connected; None otherwise"
+      },
+      "IntegrationListResponse": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/IntegrationCard"
+            },
+            "type": "array",
+            "title": "Items"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "title": "IntegrationListResponse",
+        "description": "Ordered list of IntegrationCard objects for all known providers."
+      },
       "InviteCreateIn": {
         "properties": {
           "email": {
@@ -12332,6 +14213,84 @@
         ],
         "title": "InvitePreviewOut"
       },
+      "InvoiceOut": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "invoice_number": {
+            "type": "string",
+            "title": "Invoice Number"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "amount_cents": {
+            "type": "integer",
+            "title": "Amount Cents"
+          },
+          "currency": {
+            "type": "string",
+            "title": "Currency"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "issued_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Issued At"
+          },
+          "paid_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Paid At"
+          },
+          "pdf_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pdf Url"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "invoice_number",
+          "description",
+          "amount_cents",
+          "currency",
+          "status",
+          "issued_at",
+          "paid_at",
+          "pdf_url"
+        ],
+        "title": "InvoiceOut",
+        "description": "Public representation of an invoices row."
+      },
       "JobEnqueueOut": {
         "properties": {
           "job_id": {
@@ -12415,11 +14374,17 @@
             ],
             "title": "Custom Fields"
           },
-          "full_name": {
+          "first_name": {
             "type": "string",
             "maxLength": 512,
             "minLength": 1,
-            "title": "Full Name"
+            "title": "First Name"
+          },
+          "last_name": {
+            "type": "string",
+            "maxLength": 512,
+            "minLength": 1,
+            "title": "Last Name"
           },
           "company_name": {
             "anyOf": [
@@ -12545,7 +14510,8 @@
         },
         "type": "object",
         "required": [
-          "full_name"
+          "first_name",
+          "last_name"
         ],
         "title": "LeadCreateIn"
       },
@@ -12679,6 +14645,14 @@
             "type": "string",
             "format": "uuid",
             "title": "Owner User Id"
+          },
+          "first_name": {
+            "type": "string",
+            "title": "First Name"
+          },
+          "last_name": {
+            "type": "string",
+            "title": "Last Name"
           },
           "full_name": {
             "type": "string",
@@ -12849,6 +14823,8 @@
           "organization_id",
           "workspace_id",
           "owner_user_id",
+          "first_name",
+          "last_name",
           "full_name",
           "status",
           "currency",
@@ -12859,7 +14835,7 @@
       },
       "LeadUpdateIn": {
         "properties": {
-          "full_name": {
+          "first_name": {
             "anyOf": [
               {
                 "type": "string",
@@ -12870,7 +14846,20 @@
                 "type": "null"
               }
             ],
-            "title": "Full Name"
+            "title": "First Name"
+          },
+          "last_name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 512,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Name"
           },
           "company_name": {
             "anyOf": [
@@ -13131,6 +15120,17 @@
         ],
         "title": "MarkAllReadOut",
         "description": "Result of POST /notifications/read-all."
+      },
+      "Measure": {
+        "type": "string",
+        "enum": [
+          "count",
+          "sum_amount",
+          "avg_amount",
+          "avg_cycle_time"
+        ],
+        "title": "Measure",
+        "description": "Allowed aggregation measures.\n\nNot every measure is valid for every kind; the allowlist matrix enforces\nvalid combinations.\n\nMeasure semantics:\n  - count           COUNT(*) \u2014 valid for all kinds\n  - sum_amount      SUM(amount_cents) \u2014 deals only (have an amount field)\n  - avg_amount      AVG(amount_cents) \u2014 deals only\n  - avg_cycle_time  AVG(closed_at - created_at)  for deals (where closed_at not null)\n                    AVG(completed_at - created_at) for tasks (where completed_at not null)\n                    INVALID for lead and activity (no terminal timestamp)"
       },
       "MemberListOut": {
         "properties": {
@@ -13596,6 +15596,16 @@
         ],
         "title": "PendingInviteOut"
       },
+      "PeriodBucket": {
+        "type": "string",
+        "enum": [
+          "day",
+          "week",
+          "month"
+        ],
+        "title": "PeriodBucket",
+        "description": "Time-bucket granularity used when the ``date_period`` dimension is selected.\n\nWeeks are ISO-8601 Monday-start; anchor column is ``created_at`` for all kinds."
+      },
       "PipelineCreateIn": {
         "properties": {
           "kind": {
@@ -13750,6 +15760,147 @@
         },
         "type": "object",
         "title": "PipelineUpdateIn"
+      },
+      "PlanCatalogItemOut": {
+        "properties": {
+          "plan_id": {
+            "type": "string",
+            "title": "Plan Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "cycle": {
+            "type": "string",
+            "title": "Cycle"
+          },
+          "price_cents": {
+            "type": "integer",
+            "title": "Price Cents"
+          },
+          "currency": {
+            "type": "string",
+            "title": "Currency",
+            "default": "USD"
+          }
+        },
+        "type": "object",
+        "required": [
+          "plan_id",
+          "name",
+          "cycle",
+          "price_cents"
+        ],
+        "title": "PlanCatalogItemOut",
+        "description": "A single (plan_id, cycle) entry in the Upgrade dialog's plan catalog."
+      },
+      "PlanCatalogOut": {
+        "properties": {
+          "plans": {
+            "items": {
+              "$ref": "#/components/schemas/PlanCatalogItemOut"
+            },
+            "type": "array",
+            "title": "Plans"
+          }
+        },
+        "type": "object",
+        "required": [
+          "plans"
+        ],
+        "title": "PlanCatalogOut",
+        "description": "Aggregate payload for ``GET /api/internal/billing/plans``."
+      },
+      "PlanSummaryOut": {
+        "properties": {
+          "plan_id": {
+            "type": "string",
+            "title": "Plan Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "price_cents": {
+            "type": "integer",
+            "title": "Price Cents"
+          },
+          "currency": {
+            "type": "string",
+            "title": "Currency",
+            "default": "USD"
+          },
+          "cycle": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cycle"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "current_period_end": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Current Period End"
+          },
+          "cancel_at_period_end": {
+            "type": "boolean",
+            "title": "Cancel At Period End"
+          },
+          "trial_end": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trial End"
+          }
+        },
+        "type": "object",
+        "required": [
+          "plan_id",
+          "name",
+          "price_cents",
+          "cycle",
+          "status",
+          "current_period_end",
+          "cancel_at_period_end",
+          "trial_end"
+        ],
+        "title": "PlanSummaryOut",
+        "description": "The org's current plan, as shown on the Billing page's Plan Summary card.\n\n``status`` is normally one of the ``subscriptions.status`` DB enum values\n(``trialing``, ``active``, ``past_due``, ``paused``, ``canceled``,\n``expired``) but for an org with no subscription row it is the\nRESPONSE-ONLY sentinel ``\"free\"`` \u2014 that value is NOT a member of the\n``subscriptions.status`` DB enum."
+      },
+      "PortalUrlOut": {
+        "properties": {
+          "url": {
+            "type": "string",
+            "title": "Url"
+          }
+        },
+        "type": "object",
+        "required": [
+          "url"
+        ],
+        "title": "PortalUrlOut"
       },
       "PreferenceMatrixOut": {
         "properties": {
@@ -14109,6 +16260,283 @@
         ],
         "title": "RefreshOut"
       },
+      "ReportCreate": {
+        "properties": {
+          "name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 256
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "definition": {
+            "$ref": "#/components/schemas/ReportDefinition"
+          },
+          "visibility": {
+            "type": "string",
+            "pattern": "^(private|workspace)$",
+            "title": "Visibility",
+            "default": "private"
+          }
+        },
+        "type": "object",
+        "required": [
+          "definition"
+        ],
+        "title": "ReportCreate",
+        "description": "Request body for POST /api/internal/reports.\n\n``name`` is optional.  When omitted, ``null``, or blank (whitespace\nonly), the service layer auto-generates a human-readable name server\nside via ``app.modules.report.naming.build_report_name`` \u2014 see\n``ReportService.create_report``.  When provided, it is used verbatim\n(stripped) by the service layer."
+      },
+      "ReportDefinition": {
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/ReportKind"
+          },
+          "dimensions": {
+            "items": {
+              "$ref": "#/components/schemas/Dimension"
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Dimensions"
+          },
+          "measures": {
+            "items": {
+              "$ref": "#/components/schemas/Measure"
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Measures"
+          },
+          "filters": {
+            "items": {
+              "$ref": "#/components/schemas/ReportFilter"
+            },
+            "type": "array",
+            "title": "Filters"
+          },
+          "date_from": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Date From"
+          },
+          "date_to": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Date To"
+          },
+          "period_bucket": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PeriodBucket"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "kind",
+          "dimensions",
+          "measures"
+        ],
+        "title": "ReportDefinition",
+        "description": "The DSL that defines what a report aggregates.\n\nThis is the JSON structure stored in the ``reports.definition`` JSONB column\nand accepted by the API's create/update endpoints.  The API layer passes it\nto the compiler which converts it into an ``AggregationSpec``.\n\nAll enum fields are validated by Pydantic against the imported enums from\n``app.core.schemas``; invalid values produce a 422 response automatically."
+      },
+      "ReportFilter": {
+        "properties": {
+          "field": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Field"
+          },
+          "op": {
+            "type": "string",
+            "pattern": "^(eq|neq|in|not_in)$",
+            "title": "Op",
+            "default": "eq"
+          },
+          "value": {
+            "title": "Value"
+          }
+        },
+        "type": "object",
+        "required": [
+          "field"
+        ],
+        "title": "ReportFilter",
+        "description": "A single column-level filter clause applied before aggregation.\n\nThis is deliberately simple: the compiler translates these into WHERE\nconditions; no arbitrary SQL is permitted.\n\n``field``   \u2014 the column/attribute name to filter on (e.g. 'owner_user_id',\n              'stage_id', 'source', 'status').\n``op``      \u2014 comparison operator: 'eq', 'neq', 'in', 'not_in'.\n``value``   \u2014 the filter value.  For 'in'/'not_in', pass a list."
+      },
+      "ReportKind": {
+        "type": "string",
+        "enum": [
+          "deal",
+          "lead",
+          "task",
+          "activity"
+        ],
+        "title": "ReportKind",
+        "description": "The top-level entity type that the report aggregates over.\n\nEach kind maps to a specific owning module and backing table:\n  - deal      \u2192 modules/deal     \u2192 deals\n  - lead      \u2192 modules/lead     \u2192 leads\n  - task      \u2192 modules/task     \u2192 tasks\n  - activity  \u2192 modules/activity \u2192 activities"
+      },
+      "ReportListOut": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ReportOut"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total",
+            "default": 0
+          }
+        },
+        "type": "object",
+        "title": "ReportListOut",
+        "description": "Response for GET /api/internal/reports (paginated list)."
+      },
+      "ReportOut": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "workspace_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Workspace Id"
+          },
+          "owner_user_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Owner User Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "definition": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Definition"
+          },
+          "visibility": {
+            "type": "string",
+            "title": "Visibility"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "workspace_id",
+          "owner_user_id",
+          "name",
+          "definition",
+          "visibility",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "ReportOut",
+        "description": "Response body for report CRUD endpoints."
+      },
+      "ReportRunOut": {
+        "properties": {
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/AggRow"
+            },
+            "type": "array",
+            "title": "Rows"
+          },
+          "totals": {
+            "$ref": "#/components/schemas/AggTotals"
+          },
+          "chart_config": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Chart Config"
+          }
+        },
+        "type": "object",
+        "title": "ReportRunOut",
+        "description": "Response body for POST /api/internal/reports/{id}/run.\n\n``rows``    \u2014 per-group aggregated rows (AggRow list from owning repo).\n``totals``  \u2014 grand totals across all rows (AggTotals from owning repo).\n``chart_config`` \u2014 optional hint dict for the frontend chart renderer;\n                   populated by the compiler / service layer."
+      },
+      "ReportUpdate": {
+        "properties": {
+          "name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 256,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "definition": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReportDefinition"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "visibility": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^(private|workspace)$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Visibility"
+          }
+        },
+        "type": "object",
+        "title": "ReportUpdate",
+        "description": "Request body for PATCH /api/internal/reports/{id}."
+      },
       "ResendVerificationIn": {
         "properties": {
           "email": {
@@ -14298,6 +16726,69 @@
           "display_name"
         ],
         "title": "RoleOut"
+      },
+      "RowIssue": {
+        "properties": {
+          "row": {
+            "type": "integer",
+            "title": "Row"
+          },
+          "values": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Values"
+          },
+          "errors": {
+            "items": {
+              "$ref": "#/components/schemas/RowIssueItem"
+            },
+            "type": "array",
+            "title": "Errors"
+          }
+        },
+        "type": "object",
+        "required": [
+          "row",
+          "values",
+          "errors"
+        ],
+        "title": "RowIssue",
+        "description": "All problems found in one row, with its mapped values for inline fixing."
+      },
+      "RowIssueItem": {
+        "properties": {
+          "column": {
+            "type": "string",
+            "title": "Column"
+          },
+          "field": {
+            "type": "string",
+            "title": "Field"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          },
+          "severity": {
+            "type": "string",
+            "enum": [
+              "error",
+              "warning"
+            ],
+            "title": "Severity"
+          }
+        },
+        "type": "object",
+        "required": [
+          "column",
+          "field",
+          "message",
+          "severity"
+        ],
+        "title": "RowIssueItem",
+        "description": "One problem found in one cell of a row."
       },
       "SearchResultItem": {
         "properties": {
@@ -14525,11 +17016,17 @@
             "minLength": 8,
             "title": "Password"
           },
-          "full_name": {
+          "first_name": {
             "type": "string",
             "maxLength": 255,
             "minLength": 1,
-            "title": "Full Name"
+            "title": "First Name"
+          },
+          "last_name": {
+            "type": "string",
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Last Name"
           },
           "phone": {
             "anyOf": [
@@ -14547,7 +17044,8 @@
         "required": [
           "email",
           "password",
-          "full_name"
+          "first_name",
+          "last_name"
         ],
         "title": "SignupIn"
       },
@@ -15015,6 +17513,31 @@
               }
             ],
             "title": "Owner User Id"
+          },
+          "recurring_rule": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recurring Rule"
+          },
+          "recurrence_enabled": {
+            "type": "boolean",
+            "title": "Recurrence Enabled",
+            "default": true
+          },
+          "recurrence_spawn_on": {
+            "type": "string",
+            "enum": [
+              "completed_at",
+              "due_at"
+            ],
+            "title": "Recurrence Spawn On",
+            "default": "completed_at"
           }
         },
         "type": "object",
@@ -15193,6 +17716,43 @@
             ],
             "title": "Recurring Rule"
           },
+          "recurrence_parent_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recurrence Parent Id"
+          },
+          "occurrence_idx": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Occurrence Idx"
+          },
+          "recurrence_enabled": {
+            "type": "boolean",
+            "title": "Recurrence Enabled",
+            "default": true
+          },
+          "recurrence_spawn_on": {
+            "type": "string",
+            "enum": [
+              "completed_at",
+              "due_at"
+            ],
+            "title": "Recurrence Spawn On",
+            "default": "completed_at"
+          },
           "created_at": {
             "type": "string",
             "format": "date-time",
@@ -15369,6 +17929,43 @@
               }
             ],
             "title": "Owner User Id"
+          },
+          "recurring_rule": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recurring Rule"
+          },
+          "recurrence_enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recurrence Enabled"
+          },
+          "recurrence_spawn_on": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "completed_at",
+                  "due_at"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recurrence Spawn On"
           }
         },
         "type": "object",
@@ -15533,6 +18130,14 @@
             "type": "string",
             "title": "Email"
           },
+          "first_name": {
+            "type": "string",
+            "title": "First Name"
+          },
+          "last_name": {
+            "type": "string",
+            "title": "Last Name"
+          },
           "full_name": {
             "type": "string",
             "title": "Full Name"
@@ -15551,6 +18156,8 @@
         "required": [
           "id",
           "email",
+          "first_name",
+          "last_name",
           "full_name",
           "status"
         ],

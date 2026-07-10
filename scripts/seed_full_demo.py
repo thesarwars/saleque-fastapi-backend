@@ -16,6 +16,7 @@ import sys
 
 from sqlalchemy import select
 
+from app.core.name_utils import split_full_name
 from app.db.rls import apply_session_rls, set_rls_bypass
 from app.db.session import async_session_factory
 from app.modules.activity.models import Activity
@@ -747,12 +748,15 @@ async def seed_workspace(session, ws: Workspace, org_id, owner_id, ws_data: dict
         spec = dict(spec)
         tag_names = spec.pop("tags")
         account_idx = spec.pop("account")
+        first_name, last_name = split_full_name(spec.get("full_name"))
         lead = Lead(
             organization_id=org_id,
             workspace_id=ws.id,
             owner_user_id=owner_id,
             account_id=accounts[account_idx].id if account_idx is not None else None,
             last_activity_at=days_ago(i + 1),
+            first_name=first_name,
+            last_name=last_name,
             **spec,
         )
         session.add(lead)

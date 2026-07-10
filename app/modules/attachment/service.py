@@ -63,9 +63,22 @@ class AttachmentService:
                 status_code=415,
             )
 
-    async def _check_quota(self, workspace_id: uuid.UUID, size_bytes: int) -> None:
+    async def _resolve_quota_bytes(self, organization_id: uuid.UUID) -> int:
+        """Resolve the org's billing-plan storage limit (EPIC-15).
+
+        Lazy import — the ONLY path this module uses to touch organizations.
+        """
+        from app.modules.organization.service import OrganizationService
+
+        org = await OrganizationService(self._session).get_organization(organization_id)
+        plan_id = org.plan_id if org is not None else None
+        return self._settings.storage_quota_bytes_for_plan(plan_id)
+
+    async def _check_quota(
+        self, workspace_id: uuid.UUID, size_bytes: int, organization_id: uuid.UUID
+    ) -> None:
         """Reject the upload if it would push the workspace over its quota."""
-        limit = self._settings.workspace_storage_quota_bytes
+        limit = await self._resolve_quota_bytes(organization_id)
         used = await self._repo.sum_size_bytes(workspace_id=workspace_id)
         if used + size_bytes > limit:
             raise AppError(
@@ -122,7 +135,7 @@ class AttachmentService:
     ) -> AttachmentOut:
         self._validate_mime(mime_type)
         self._validate_size(size_bytes)
-        await self._check_quota(workspace_id, size_bytes)
+        await self._check_quota(workspace_id, size_bytes, organization_id)
 
         storage_key = self._storage.save(
             workspace_id=str(workspace_id),
@@ -171,7 +184,7 @@ class AttachmentService:
         """
         self._validate_mime(mime_type)
         self._validate_size(len(content))
-        await self._check_quota(workspace_id, len(content))
+        await self._check_quota(workspace_id, len(content), organization_id)
 
         storage_key = self._storage.save(
             workspace_id=str(workspace_id),
@@ -252,12 +265,14 @@ class AttachmentService:
     # Storage usage
     # ------------------------------------------------------------------
 
-    async def storage_usage(self, *, workspace_id: uuid.UUID) -> StorageUsageOut:
-        """Return current bytes used vs the workspace quota."""
+    async def storage_usage(
+        self, *, workspace_id: uuid.UUID, organization_id: uuid.UUID
+    ) -> StorageUsageOut:
+        """Return current bytes used vs the org's billing-plan quota."""
         used = await self._repo.sum_size_bytes(workspace_id=workspace_id)
         return StorageUsageOut(
             used_bytes=used,
-            limit_bytes=self._settings.workspace_storage_quota_bytes,
+            limit_bytes=await self._resolve_quota_bytes(organization_id),
         )
 
     # ------------------------------------------------------------------

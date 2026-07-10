@@ -38,6 +38,8 @@ def active_user() -> User:
         id=uuid.uuid7(),
         email="user@example.com",
         password_hash=hash_password("correct-password"),
+        first_name="Test",
+        last_name="User",
         full_name="Test User",
         status="active",
         email_verified_at=datetime.now(UTC),

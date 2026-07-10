@@ -70,6 +70,8 @@ async def test_refresh_rotates_session(
     user = User(
         id=uuid.uuid7(),
         email="u@example.com",
+        first_name="User",
+        last_name="",
         full_name="User",
         password_hash="x",
         status="active",

@@ -63,6 +63,8 @@ async def test_verify_email_success(
     user = User(
         id=user_id,
         email="u@example.com",
+        first_name="User",
+        last_name="",
         full_name="User",
         password_hash="x",
         status="pending_verification",
@@ -114,6 +116,8 @@ async def test_verify_email_idempotent_already_verified(
     user = User(
         id=user_id,
         email="u@example.com",
+        first_name="User",
+        last_name="",
         full_name="User",
         password_hash="x",
         status="active",

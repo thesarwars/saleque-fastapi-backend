@@ -36,6 +36,8 @@ def verify_app():
             user=UserOut(
                 id=user_id,
                 email="u@example.com",
+                first_name="User",
+                last_name="",
                 full_name="User",
                 status="active",
             ),

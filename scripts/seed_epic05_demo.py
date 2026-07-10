@@ -18,6 +18,7 @@ from app.modules.account.models import Account
 from app.modules.activity.models import Activity
 from app.modules.auth.models import User
 from app.modules.custom_field.models import CustomField, CustomFieldValue
+from app.core.name_utils import split_full_name
 from app.modules.lead.models import Lead
 from app.modules.organization.models import Membership, Organization, Workspace
 from app.modules.tag.models import RecordTag, Tag
@@ -171,10 +172,12 @@ async def seed_workspace(session, ws: Workspace, org_id, owner_id) -> str:
         spec = dict(spec)
         tag_names = spec.pop("tags")
         account_idx = spec.pop("account")
+        first_name, last_name = split_full_name(spec.get("full_name"))
         lead = Lead(
             organization_id=org_id, workspace_id=ws.id, owner_user_id=owner_id,
             account_id=accounts[account_idx].id if account_idx is not None else None,
             last_activity_at=days_ago(1 + len(leads)),
+            first_name=first_name, last_name=last_name,
             **spec,
         )
         session.add(lead)

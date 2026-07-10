@@ -40,7 +40,7 @@ EVENT_KINDS: dict[str, dict] = {
     },
     "mention_in_note": {
         "label": "Mention in note",
-        "produces_notifications": False,
+        "produces_notifications": True,
         "category": "mention",
     },
     "billing.payment_failed": {

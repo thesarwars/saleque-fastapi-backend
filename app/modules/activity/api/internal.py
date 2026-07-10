@@ -24,6 +24,7 @@ from app.modules.activity.schemas import (
 )
 from app.modules.activity.service import ActivityService
 from app.modules.auth.models import User
+from app.modules.notification.service import enqueue_fanout
 from app.modules.search.service import enqueue_search_index
 
 logger = logging.getLogger(__name__)
@@ -93,13 +94,15 @@ async def create_activity(
     session: Annotated[AsyncSession, Depends(get_db)],
 ) -> ActivityOut:
     svc = ActivityService(session)
-    activity = await svc.create_activity(
+    activity, new_notif_ids = await svc.create_activity(
         payload,
         workspace_id=uuid.UUID(claims.workspace_id),
         organization_id=uuid.UUID(claims.org_id),
         actor_user_id=user.id,
     )
     await session.commit()
+    # Enqueue fan-out AFTER commit so the worker sees the committed rows.
+    enqueue_fanout(new_notif_ids)
     enqueue_search_index("activity", activity.id, uuid.UUID(claims.workspace_id), "upsert")
     # Resolve the actor (name/email) so the timeline shows a real name.
     return await svc.serialize_one(activity)

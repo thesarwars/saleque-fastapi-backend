@@ -38,6 +38,8 @@ def sms_app():
     user = User(
         id=uuid.uuid7(),
         email="smsuser@example.com",
+        first_name="SMS",
+        last_name="User",
         full_name="SMS User",
         password_hash="x",
         status="active",

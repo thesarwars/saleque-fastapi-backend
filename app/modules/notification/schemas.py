@@ -8,18 +8,6 @@ import uuid
 from pydantic import BaseModel, ConfigDict
 
 
-class NotificationCreate(BaseModel):
-    """Input for creating notifications (internal use)."""
-
-    workspace_id: uuid.UUID
-    user_id: uuid.UUID
-    event_kind: str
-    payload: dict
-    channels: list[str]
-    deep_link: str | None = None
-    dedup_key: str
-
-
 class NotificationOut(BaseModel):
     """Public representation of a notification row."""
 

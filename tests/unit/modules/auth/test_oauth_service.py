@@ -137,6 +137,82 @@ async def test_oauth_callback_new_user(auth_service: AuthService, mock_redis: As
 
 
 @pytest.mark.asyncio
+async def test_oauth_callback_new_user_splits_profile_name(
+    auth_service: AuthService, mock_redis: AsyncMock
+) -> None:
+    """A new OAuth user's profile.name is split into first/middle/last and
+    full_name is recomposed from those parts (app.core.name_utils)."""
+    auth_service.users.get_by_email = AsyncMock(return_value=None)
+    auth_service.oauth_accounts.get_by_provider_user = AsyncMock(return_value=None)
+    auth_service.oauth_accounts.get_for_user_provider = AsyncMock(return_value=None)
+    auth_service.oauth_accounts.create = AsyncMock()
+
+    created_users: list[User] = []
+
+    async def _create_user(u: User) -> User:
+        u.id = uuid.uuid7()
+        created_users.append(u)
+        return u
+
+    auth_service.users.create = AsyncMock(side_effect=_create_user)
+    auth_service.organizations.bootstrap_for_user = AsyncMock(
+        return_value=BootstrapResult(
+            organization_id=uuid.uuid7(), workspace_id=uuid.uuid7(), membership_id=uuid.uuid7()
+        )
+    )
+
+    token_response = GoogleTokenResponse(
+        access_token="access", refresh_token="refresh", expires_in=3600, id_token=None
+    )
+    profile = GoogleUserInfo(
+        sub="google-sub-2",
+        email="mary@example.com",
+        email_verified=True,
+        name="Mary Jane Watson",
+        given_name=None,
+        family_name=None,
+        picture=None,
+    )
+
+    mock_crypto = MagicMock()
+    mock_crypto.encrypt.side_effect = lambda value: f"enc:{value}"
+
+    with (
+        patch.object(auth_service, "_google_client") as mock_client_factory,
+        patch.object(auth_service, "_token_crypto", return_value=mock_crypto),
+        patch(
+            "app.modules.auth.service.resolve_active_context",
+            new_callable=AsyncMock,
+        ) as mock_context,
+    ):
+        mock_client = MagicMock()
+        mock_client.exchange_code = AsyncMock(return_value=token_response)
+        mock_client.fetch_userinfo = AsyncMock(return_value=profile)
+        mock_client_factory.return_value = mock_client
+        mock_context.return_value = ActiveContext(
+            organization_id=uuid.uuid7(),
+            organization_name="Org",
+            organization_slug="org",
+            workspace_id=uuid.uuid7(),
+            workspace_name="Default",
+            workspace_slug="default",
+            membership_id=uuid.uuid7(),
+            roles=["owner"],
+        )
+        state = sign_oauth_state(
+            {"nonce": "n", "provider": "google"},
+            secret=auth_service._settings.jwt_secret,
+        )
+        await auth_service.oauth_callback("google", code="auth-code", state=state)
+
+    assert len(created_users) == 1
+    user = created_users[0]
+    assert user.first_name == "Mary"
+    assert user.last_name == "Jane Watson"
+    assert user.full_name == "Mary Jane Watson"
+
+
+@pytest.mark.asyncio
 async def test_oauth_callback_unverified_email(auth_service: AuthService) -> None:
     with (
         patch.object(auth_service, "_consume_oauth_state", new_callable=AsyncMock),

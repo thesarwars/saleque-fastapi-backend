@@ -512,6 +512,7 @@ async def test_usage_scoped_to_callers_workspace() -> None:
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             await client.get("/api/internal/attachments/usage")
         assert inst.storage_usage.call_args.kwargs["workspace_id"] == _WS_ID
+        assert inst.storage_usage.call_args.kwargs["organization_id"] == _ORG_ID
 
 
 @pytest.mark.asyncio

@@ -34,6 +34,8 @@ def login_app():
             user=UserOut(
                 id=user_id,
                 email="user@example.com",
+                first_name="Test",
+                last_name="User",
                 full_name="Test User",
                 status="active",
             ),

@@ -44,10 +44,7 @@ class Settings(BaseSettings):
         db = data.get("POSTGRES_DB") or data.get("postgres_db") or "saleque"
         driver = data.get("DATABASE_DRIVER") or data.get("database_driver") or "postgresql+asyncpg"
 
-        url = (
-            f"{driver}://{quote_plus(str(user))}:{quote_plus(str(password))}@"
-            f"{host}:{port}/{db}"
-        )
+        url = f"{driver}://{quote_plus(str(user))}:{quote_plus(str(password))}@{host}:{port}/{db}"
         data["database_url"] = url
         data["DATABASE_URL"] = url
         return data
@@ -92,9 +89,7 @@ class Settings(BaseSettings):
     # polling) are env-gated OFF; the webhook endpoint itself is deferred
     # (needs public HTTPS). Polling (poll_inbound) is the default/only active
     # inbound transport today regardless of this flag's value.
-    google_calendar_push_enabled: bool = Field(
-        default=False, alias="GOOGLE_CALENDAR_PUSH_ENABLED"
-    )
+    google_calendar_push_enabled: bool = Field(default=False, alias="GOOGLE_CALENDAR_PUSH_ENABLED")
 
     # Slack integration (EPIC-24)
     slack_client_id: str = Field(default="", alias="SLACK_CLIENT_ID")
@@ -112,30 +107,91 @@ class Settings(BaseSettings):
         if value is None or (isinstance(value, str) and not value.strip()):
             return None
         return value
+
     smtp_port: int = Field(default=1025, alias="SMTP_PORT")
     frontend_url: str = Field(default="http://localhost:3000", alias="FRONTEND_URL")
 
     cookie_secure: bool = Field(default=False, alias="COOKIE_SECURE")
     webhook_secret: str = Field(default="dev-webhook-secret", alias="WEBHOOK_SECRET")
 
+    # Stripe billing (EPIC-15)
+    stripe_secret_key: str = Field(default="sk_test_dev", alias="STRIPE_SECRET_KEY")
+    stripe_publishable_key: str = Field(default="pk_test_dev", alias="STRIPE_PUBLISHABLE_KEY")
+    stripe_webhook_secret: str = Field(default="whsec_dev", alias="STRIPE_WEBHOOK_SECRET")
+    stripe_price_silver_monthly: str = Field(
+        default="price_dev_silver_monthly", alias="STRIPE_PRICE_SILVER_MONTHLY"
+    )
+    stripe_price_silver_yearly: str = Field(
+        default="price_dev_silver_yearly", alias="STRIPE_PRICE_SILVER_YEARLY"
+    )
+    stripe_price_gold_monthly: str = Field(
+        default="price_dev_gold_monthly", alias="STRIPE_PRICE_GOLD_MONTHLY"
+    )
+    stripe_price_gold_yearly: str = Field(
+        default="price_dev_gold_yearly", alias="STRIPE_PRICE_GOLD_YEARLY"
+    )
+    # Plan price catalog (STORY-058) — integer cents, keyed by (plan_id, cycle)
+    # in SubscriptionService._build_plan_catalog. Free is hardcoded at 0 cents
+    # (not a config field).
+    # mirrors the configured Stripe price (unit_amount)
+    plan_price_silver_monthly_cents: int = Field(
+        default=1900, alias="PLAN_PRICE_SILVER_MONTHLY_CENTS"
+    )
+    # mirrors the configured Stripe price (unit_amount)
+    plan_price_silver_yearly_cents: int = Field(
+        default=19000, alias="PLAN_PRICE_SILVER_YEARLY_CENTS"
+    )
+    # mirrors the configured Stripe price (unit_amount)
+    plan_price_gold_monthly_cents: int = Field(
+        default=4900, alias="PLAN_PRICE_GOLD_MONTHLY_CENTS"
+    )
+    # mirrors the configured Stripe price (unit_amount)
+    plan_price_gold_yearly_cents: int = Field(
+        default=49000, alias="PLAN_PRICE_GOLD_YEARLY_CENTS"
+    )
+
+    # Credit packs (STORY-057) — one-off Stripe Checkout purchases, pack size
+    # == credit count (100 / 500 / 1000).
+    stripe_price_pack_100: str = Field(default="price_dev_pack_100", alias="STRIPE_PRICE_PACK_100")
+    stripe_price_pack_500: str = Field(default="price_dev_pack_500", alias="STRIPE_PRICE_PACK_500")
+    stripe_price_pack_1000: str = Field(
+        default="price_dev_pack_1000", alias="STRIPE_PRICE_PACK_1000"
+    )
+    # mirrors the configured Stripe price (unit_amount)
+    pack_price_100_cents: int = Field(default=1000, alias="PACK_PRICE_100_CENTS")
+    # mirrors the configured Stripe price (unit_amount)
+    pack_price_500_cents: int = Field(default=4500, alias="PACK_PRICE_500_CENTS")
+    # mirrors the configured Stripe price (unit_amount)
+    pack_price_1000_cents: int = Field(default=8000, alias="PACK_PRICE_1000_CENTS")
+
+    # AI credits (STORY-057)
+    credit_monthly_free_total: int = Field(default=600, alias="CREDIT_MONTHLY_FREE_TOTAL")
+    credit_low_threshold_pct: int = Field(default=80, alias="CREDIT_LOW_THRESHOLD_PCT")
+
     # Attachment storage
     storage_backend: str = Field(default="local", alias="STORAGE_BACKEND")
     attachment_storage_dir: str = Field(
         default="/tmp/saleque_attachments", alias="ATTACHMENT_STORAGE_DIR"
     )
-    attachment_max_bytes: int = Field(
-        default=25 * 1024 * 1024, alias="ATTACHMENT_MAX_BYTES"
-    )
-    # Per-workspace total storage quota. Until billing/subscriptions exist every
-    # workspace is treated as the free tier and gets this default allocation.
-    # Stored as a setting (not per-row) so a future billing layer can override it
-    # per workspace without a schema change.
+    attachment_max_bytes: int = Field(default=25 * 1024 * 1024, alias="ATTACHMENT_MAX_BYTES")
+    # Per-workspace total storage quota — the FREE-tier default / fallback.
+    # Billing plans (EPIC-15) override this per org via the
+    # plan_storage_quota_*_bytes settings below (see
+    # Settings.storage_quota_bytes_for_plan); this value is what free-tier and
+    # unknown-plan orgs get.
     workspace_storage_quota_bytes: int = Field(
         default=100 * 1024 * 1024, alias="WORKSPACE_STORAGE_QUOTA_BYTES"
     )
-    attachment_orphan_ttl_hours: int = Field(
-        default=24, alias="ATTACHMENT_ORPHAN_TTL_HOURS"
+    # Billing-tier attachment storage quotas (EPIC-15). Keyed by
+    # organizations.plan_id; free/unknown falls back to
+    # workspace_storage_quota_bytes above.
+    plan_storage_quota_silver_bytes: int = Field(
+        default=5 * 1024**3, alias="PLAN_STORAGE_QUOTA_SILVER_BYTES"
     )
+    plan_storage_quota_gold_bytes: int = Field(
+        default=50 * 1024**3, alias="PLAN_STORAGE_QUOTA_GOLD_BYTES"
+    )
+    attachment_orphan_ttl_hours: int = Field(default=24, alias="ATTACHMENT_ORPHAN_TTL_HOURS")
     attachment_allowed_mime: list[str] = Field(
         default=[
             "image/jpeg",
@@ -169,31 +225,21 @@ class Settings(BaseSettings):
     twilio_from_number: str | None = Field(default=None, alias="TWILIO_FROM_NUMBER")
 
     # Task timer watchdog — auto-stop timers running longer than this threshold.
-    timer_watchdog_max_hours: int = Field(
-        default=12, alias="TIMER_WATCHDOG_MAX_HOURS"
-    )
+    timer_watchdog_max_hours: int = Field(default=12, alias="TIMER_WATCHDOG_MAX_HOURS")
 
     # Inbound email rate-limiting and spam protection (T19).
     # Per-from-address burst window: max N messages per W seconds.
-    inbound_rate_limit_max: int = Field(
-        default=20, alias="INBOUND_RATE_LIMIT_MAX"
-    )
+    inbound_rate_limit_max: int = Field(default=20, alias="INBOUND_RATE_LIMIT_MAX")
     inbound_rate_limit_window_seconds: int = Field(
         default=60, alias="INBOUND_RATE_LIMIT_WINDOW_SECONDS"
     )
     # Longer-window spam threshold: if a from-address sends more than this many
     # messages in the spam_window (tracked separately in Redis), auto-disable.
-    inbound_spam_threshold: int = Field(
-        default=100, alias="INBOUND_SPAM_THRESHOLD"
-    )
-    inbound_spam_window_seconds: int = Field(
-        default=3600, alias="INBOUND_SPAM_WINDOW_SECONDS"
-    )
+    inbound_spam_threshold: int = Field(default=100, alias="INBOUND_SPAM_THRESHOLD")
+    inbound_spam_window_seconds: int = Field(default=3600, alias="INBOUND_SPAM_WINDOW_SECONDS")
 
     # Domain used to derive workspace forwarding addresses (T20).
-    inbound_email_domain: str = Field(
-        default="in.saleque.app", alias="INBOUND_EMAIL_DOMAIN"
-    )
+    inbound_email_domain: str = Field(default="in.saleque.app", alias="INBOUND_EMAIL_DOMAIN")
 
     # S3 / object storage (used when storage_backend == "s3"; LocalStack-compatible).
     # Defaults are LocalStack-friendly: dummy creds + path-style addressing.
@@ -204,12 +250,8 @@ class Settings(BaseSettings):
     # Endpoint the BROWSER uses for presigned URLs. For LocalStack this is the
     # host-published address (http://localhost:4566) — NOT the in-container
     # `localstack:4566`. Leave None for real AWS (uses the default public host).
-    s3_public_endpoint_url: str | None = Field(
-        default=None, alias="S3_PUBLIC_ENDPOINT_URL"
-    )
-    s3_presign_expiry_seconds: int = Field(
-        default=3600, alias="S3_PRESIGN_EXPIRY_SECONDS"
-    )
+    s3_public_endpoint_url: str | None = Field(default=None, alias="S3_PUBLIC_ENDPOINT_URL")
+    s3_presign_expiry_seconds: int = Field(default=3600, alias="S3_PRESIGN_EXPIRY_SECONDS")
     s3_use_path_style: bool = Field(default=True, alias="S3_USE_PATH_STYLE")
     aws_access_key_id: str = Field(default="test", alias="AWS_ACCESS_KEY_ID")
     aws_secret_access_key: str = Field(default="test", alias="AWS_SECRET_ACCESS_KEY")
@@ -224,9 +266,7 @@ class Settings(BaseSettings):
     # vapid_public_key:  base64url uncompressed EC point (browser applicationServerKey).
     vapid_private_key: str = Field(default="", alias="VAPID_PRIVATE_KEY")
     vapid_public_key: str = Field(default="", alias="VAPID_PUBLIC_KEY")
-    vapid_subject: str = Field(
-        default="mailto:notifications@saleque.app", alias="VAPID_SUBJECT"
-    )
+    vapid_subject: str = Field(default="mailto:notifications@saleque.app", alias="VAPID_SUBJECT")
 
     @property
     def push_enabled(self) -> bool:
@@ -248,6 +288,17 @@ class Settings(BaseSettings):
             and self.google_oauth_client_secret
             and self.google_calendar_redirect_uri
         )
+
+    def storage_quota_bytes_for_plan(self, plan_id: str | None) -> int:
+        """Total attachment-storage bytes allowed for an org on the given plan.
+
+        free/unknown -> the free-tier default (workspace_storage_quota_bytes).
+        """
+        if plan_id == "silver":
+            return self.plan_storage_quota_silver_bytes
+        if plan_id == "gold":
+            return self.plan_storage_quota_gold_bytes
+        return self.workspace_storage_quota_bytes
 
 
 @lru_cache

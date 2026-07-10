@@ -27,6 +27,8 @@ def session_app():
     user = User(
         id=uuid.uuid7(),
         email="user@example.com",
+        first_name="Test",
+        last_name="",
         full_name="Test",
         password_hash="x",
         status="active",

@@ -9,6 +9,7 @@ from httpx import ASGITransport, AsyncClient
 from app.core.dependencies import get_access_claims, get_current_user, get_db
 from app.core.security import AccessClaims
 from app.main import create_app
+from app.core.name_utils import split_full_name
 from app.modules.auth.models import User
 from app.modules.lead.schemas import (
     BulkActionOut,
@@ -51,12 +52,16 @@ def _make_lead_out(**overrides) -> LeadOut:
     import datetime
 
     now = datetime.datetime.now(datetime.timezone.utc)
+    full_name = overrides.get("full_name", "Alice Smith")
+    first_name, last_name = split_full_name(full_name)
     return LeadOut(
         id=overrides.get("id", _LEAD_ID),
         organization_id=_ORG_ID,
         workspace_id=_WS_ID,
         owner_user_id=_USER_ID,
-        full_name=overrides.get("full_name", "Alice Smith"),
+        first_name=overrides.get("first_name", first_name),
+        last_name=overrides.get("last_name", last_name),
+        full_name=full_name,
         status=overrides.get("status", "Natural"),
         currency="USD",
         created_at=now,
@@ -163,7 +168,7 @@ async def test_create_lead_returns_201() -> None:
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             response = await client.post(
                 "/api/internal/leads",
-                json={"full_name": "Bob Jones", "status": "Natural"},
+                json={"first_name": "Bob", "last_name": "Jones", "status": "Natural"},
             )
 
     assert response.status_code == 201
@@ -176,7 +181,7 @@ async def test_create_lead_forbidden_for_viewer() -> None:
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         response = await client.post(
             "/api/internal/leads",
-            json={"full_name": "Bob Jones"},
+            json={"first_name": "Bob", "last_name": "Jones"},
         )
 
     assert response.status_code == 403
@@ -465,7 +470,7 @@ async def test_create_lead_enqueues_search_upsert() -> None:
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             response = await client.post(
                 "/api/internal/leads",
-                json={"full_name": "Bob Jones", "status": "Natural"},
+                json={"first_name": "Bob", "last_name": "Jones", "status": "Natural"},
             )
 
     assert response.status_code == 201

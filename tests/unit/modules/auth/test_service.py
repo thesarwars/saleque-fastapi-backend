@@ -32,7 +32,9 @@ def auth_service(mock_session: AsyncMock, mock_redis: AsyncMock) -> AuthService:
 @pytest.mark.asyncio
 async def test_signup_rejects_duplicate_email(auth_service: AuthService) -> None:
     auth_service.users.get_by_email_any = AsyncMock(return_value=User(email="taken@example.com"))
-    payload = SignupIn(email="taken@example.com", password="password123", full_name="Test User")
+    payload = SignupIn(
+        email="taken@example.com", password="password123", first_name="Test", last_name="User"
+    )
 
     with pytest.raises(AppError) as exc_info:
         await auth_service.signup(payload)
@@ -47,7 +49,8 @@ async def test_signup_rejects_invalid_phone(auth_service: AuthService) -> None:
     payload = SignupIn(
         email="new@example.com",
         password="password123",
-        full_name="Test User",
+        first_name="Test",
+        last_name="User",
         phone="not-a-phone",
     )
 
@@ -75,7 +78,9 @@ async def test_signup_success(auth_service: AuthService, mock_redis: AsyncMock) 
     )
     auth_service.audit.record = AsyncMock()
 
-    payload = SignupIn(email="new@example.com", password="password123", full_name="Test User")
+    payload = SignupIn(
+        email="new@example.com", password="password123", first_name="Test", last_name="User"
+    )
     result = await auth_service.signup(payload, ip_address="127.0.0.1")
 
     assert result.response.user_id is not None
@@ -85,6 +90,42 @@ async def test_signup_success(auth_service: AuthService, mock_redis: AsyncMock) 
     assert result.verification_token
     mock_redis.set.assert_awaited_once()
     auth_service.audit.record.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_signup_composes_full_name_from_parts(
+    auth_service: AuthService, mock_redis: AsyncMock
+) -> None:
+    auth_service.users.get_by_email_any = AsyncMock(return_value=None)
+
+    created_users: list[User] = []
+
+    async def _create_user(u: User) -> User:
+        u.id = uuid.uuid7()
+        created_users.append(u)
+        return u
+
+    auth_service.users.create = AsyncMock(side_effect=_create_user)
+    auth_service.organizations.bootstrap_for_user = AsyncMock(
+        return_value=BootstrapResult(
+            organization_id=uuid.uuid7(), workspace_id=uuid.uuid7(), membership_id=uuid.uuid7()
+        )
+    )
+    auth_service.audit.record = AsyncMock()
+
+    payload = SignupIn(
+        email="parts@example.com",
+        password="password123",
+        first_name="Jane",
+        last_name="Doe",
+    )
+    await auth_service.signup(payload, ip_address="127.0.0.1")
+
+    assert len(created_users) == 1
+    user = created_users[0]
+    assert user.first_name == "Jane"
+    assert user.last_name == "Doe"
+    assert user.full_name == "Jane Doe"
 
 
 @pytest.mark.asyncio
@@ -107,7 +148,9 @@ async def test_resend_skips_unknown_or_verified(auth_service: AuthService) -> No
         await auth_service.resend_verification("missing@example.com")
         mock_task.delay.assert_not_called()
 
-    verified = User(email="ok@example.com", full_name="Ok", status="active")
+    verified = User(
+        email="ok@example.com", first_name="Ok", last_name="", full_name="Ok", status="active"
+    )
     verified.email_verified_at = MagicMock()
     auth_service.users.get_by_email = AsyncMock(return_value=verified)
 
@@ -120,6 +163,8 @@ async def test_resend_skips_unknown_or_verified(auth_service: AuthService) -> No
 async def test_resend_queues_email_for_pending_user(auth_service: AuthService) -> None:
     user = User(
         email="pending@example.com",
+        first_name="Pending",
+        last_name="",
         full_name="Pending",
         password_hash="x",
         status="pending_verification",

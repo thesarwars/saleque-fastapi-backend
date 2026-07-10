@@ -93,6 +93,55 @@ def test_required_field_not_mapped_reported_globally() -> None:
     assert result["issue_rows"] == 0
 
 
+# ---------------------------------------------------------------------------
+# Leads: explicit first_name/last_name columns satisfy the name requirement
+# in place of a single full_name column.
+# ---------------------------------------------------------------------------
+
+_NAME_PARTS_MAPPINGS = [
+    {"column": "first", "target": "first_name"},
+    {"column": "last", "target": "last_name"},
+    {"column": "email", "target": "email"},
+]
+
+
+def test_first_last_name_columns_satisfy_required_instead_of_full_name() -> None:
+    result = validate_rows(
+        "lead",
+        _rows({"first": "Ada", "last": "Lovelace", "email": "ada@x.io"}),
+        _NAME_PARTS_MAPPINGS,
+        {},
+    )
+    assert result["missing_required"] == []
+    assert result["issue_rows"] == 0
+
+
+def test_first_last_name_columns_blank_last_name_is_error() -> None:
+    result = validate_rows(
+        "lead",
+        _rows({"first": "Ada", "last": "  ", "email": "ada@x.io"}),
+        _NAME_PARTS_MAPPINGS,
+        {},
+    )
+    assert result["issue_rows"] == 1
+    kinds = {(e["field"], e["severity"]) for e in result["issues"][0]["errors"]}
+    assert ("last_name", "error") in kinds
+    # full_name isn't mapped at all, so it must not be flagged.
+    assert not any(e["field"] == "full_name" for e in result["issues"][0]["errors"])
+
+
+def test_first_name_only_without_last_name_falls_back_to_full_name_required() -> None:
+    """Only first_name mapped (no last_name, no full_name) — the fallback
+    requirement is still full_name, which is reported missing."""
+    result = validate_rows(
+        "lead",
+        _rows({"first": "Ada"}),
+        [{"column": "first", "target": "first_name"}],
+        {},
+    )
+    assert result["missing_required"] == ["full_name"]
+
+
 def test_custom_field_types_checked() -> None:
     cf_num = str(uuid.uuid7())
     cf_date = str(uuid.uuid7())
