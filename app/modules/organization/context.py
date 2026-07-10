@@ -27,9 +27,32 @@ class ActiveContext:
 async def resolve_active_context(session: AsyncSession, user: User) -> ActiveContext:
     repo = OrganizationRepository(session)
 
-    membership = await repo.get_first_membership(user.id)
+    # Resolve active org/workspace: prefer last_active_workspace_id, anchoring
+    # the active org to whichever organization owns that workspace — but only
+    # once membership in that org (and, if restricted, the workspace itself)
+    # is verified. A stale/tampered value must fall back safely, never grant
+    # access to an org/workspace the user isn't a member of.
+    membership = None
+    workspace = None
+    if user.last_active_workspace_id is not None:
+        candidate = await repo.get_workspace(user.last_active_workspace_id)
+        if candidate is not None:
+            candidate_membership = await repo.get_membership_by_org(
+                user.id, candidate.organization_id
+            )
+            if candidate_membership is not None and candidate_membership.status == "active":
+                restricted = await repo.has_workspace_restrictions(candidate_membership.id)
+                if not restricted:
+                    membership, workspace = candidate_membership, candidate
+                else:
+                    wm = await repo.get_workspace_member(candidate_membership.id, candidate.id)
+                    if wm is not None:
+                        membership, workspace = candidate_membership, candidate
+
     if membership is None:
-        raise AppError("E_NO_MEMBERSHIP", "User has no workspace membership", status_code=500)
+        membership = await repo.get_first_membership(user.id)
+        if membership is None:
+            raise AppError("E_NO_MEMBERSHIP", "User has no workspace membership", status_code=500)
 
     organization = await repo.get_organization(membership.organization_id)
     if organization is None:
@@ -38,19 +61,6 @@ async def resolve_active_context(session: AsyncSession, user: User) -> ActiveCon
     role = await repo.get_role(membership.role_id)
     if role is None:
         raise AppError("E_NO_MEMBERSHIP", "Role not found", status_code=500)
-
-    # Resolve active workspace: prefer last_active_workspace_id if still accessible
-    workspace = None
-    if user.last_active_workspace_id is not None:
-        candidate = await repo.get_workspace(user.last_active_workspace_id)
-        if candidate is not None and candidate.organization_id == membership.organization_id:
-            restricted = await repo.has_workspace_restrictions(membership.id)
-            if not restricted:
-                workspace = candidate
-            else:
-                wm = await repo.get_workspace_member(membership.id, candidate.id)
-                if wm is not None:
-                    workspace = candidate
 
     if workspace is None:
         workspaces = await repo.list_workspaces_for_org(membership.organization_id)
