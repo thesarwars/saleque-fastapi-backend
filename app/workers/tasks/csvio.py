@@ -72,6 +72,48 @@ def _render_cf_value(value) -> str:  # noqa: ANN001
     return str(value)
 
 
+async def _mark_job_failed(job_id: str, workspace_id: str, message: str) -> None:
+    """Record a failure on the job row, unless it already reached a final state."""
+    job_uuid = uuid.UUID(job_id)
+    ws_uuid = uuid.UUID(workspace_id)
+    async with worker_session_factory() as session, session.begin():
+        await apply_session_rls(session, RlsContext(bypass=True))
+        svc = CsvJobService(session)
+        job = await svc.get_job(job_uuid, ws_uuid)
+        if job.status in ("completed", "failed"):
+            return
+        await svc.mark_failed(job_uuid, ws_uuid, message)
+
+
+class CsvJobTask(celery_app.Task):
+    """A task that always leaves its job row in a terminal state.
+
+    The task body marks the job failed for errors it can see. It cannot see an
+    error raised while Celery binds the arguments — an unexpected keyword from
+    an API newer than this worker, say — because the body never runs. That left
+    the job at 'pending' forever, still claiming to be queued.
+
+    ``on_failure`` fires after the final attempt, so a retried task is recorded
+    once, when it truly gives up.
+    """
+
+    def on_failure(self, exc, task_id, args, kwargs, einfo) -> None:  # noqa: ANN001
+        job_id = kwargs.get("job_id")
+        workspace_id = kwargs.get("workspace_id")
+        if not job_id or not workspace_id:
+            # Called positionally, or too broken to place. Nothing to update.
+            logger.error("%s: failed with no job to mark: %s", self.name, exc)
+            return
+
+        token = set_rls_bypass(True)
+        try:
+            asyncio.run(_mark_job_failed(job_id, workspace_id, f"{type(exc).__name__}: {exc}"))
+        except Exception:  # noqa: BLE001
+            logger.exception("%s: could not mark job %s failed", self.name, job_id)
+        finally:
+            reset_rls_context(token)
+
+
 def _safe_cells(cells) -> list[str]:  # noqa: ANN001
     """Stringify a CSV row and neutralise formula-injection in every cell.
 
@@ -108,6 +150,7 @@ def _get_service(singular: str, session):  # noqa: ANN001, ANN202
 
 @celery_app.task(
     name="csvio.export",
+    base=CsvJobTask,
     bind=True,
     max_retries=3,
     retry_backoff=True,
@@ -310,6 +353,7 @@ async def _export_csv_async(
 
 @celery_app.task(
     name="csvio.import",
+    base=CsvJobTask,
     bind=True,
     max_retries=3,
     retry_backoff=True,
