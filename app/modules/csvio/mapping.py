@@ -91,6 +91,73 @@ _SOURCE_VOCAB = {'website', 'linkedin', 'referral', 'event', 'cold call', 'email
                  'google', 'facebook', 'twitter', 'instagram', 'youtube', 'other'}
 
 
+_NAME_TOKEN_RE = re.compile(r"^[A-Za-z][A-Za-z\-'\.]*$")
+
+# Single-word places that pass the name-token test. Leads have no city/state
+# field, so an address block's columns stay unmapped and would otherwise look
+# exactly like a first/last pair. Multi-word places ("New York") already fail
+# the single-token test, so only one-word names need listing.
+_GEO_VOCAB = {
+    "alabama", "alaska", "arizona", "arkansas", "california", "colorado",
+    "connecticut", "delaware", "florida", "georgia", "hawaii", "idaho",
+    "illinois", "indiana", "iowa", "kansas", "kentucky", "louisiana", "maine",
+    "maryland", "massachusetts", "michigan", "minnesota", "mississippi",
+    "missouri", "montana", "nebraska", "nevada", "ohio", "oklahoma", "oregon",
+    "pennsylvania", "tennessee", "texas", "utah", "vermont", "virginia",
+    "washington", "wisconsin", "wyoming",
+    "usa", "us", "uk", "england", "scotland", "wales", "ireland", "canada",
+    "mexico", "brazil", "france", "germany", "spain", "italy", "portugal",
+    "netherlands", "belgium", "sweden", "norway", "denmark", "finland",
+    "poland", "china", "japan", "korea", "india", "pakistan", "bangladesh",
+    "australia", "singapore", "malaysia", "indonesia", "philippines",
+}
+
+
+def _is_name_token(v: str) -> bool:
+    """A single alphabetic word — no digits, no spaces."""
+    return bool(_NAME_TOKEN_RE.match(v))
+
+
+def _looks_like_name_column(col_values: list[str]) -> bool:
+    """Column of single alphabetic words that are long enough to not be codes.
+
+    The length floor keeps US state / country codes (``IN``, ``WA``, ``US``) out,
+    since those also pass the single-word alphabetic test; ``_GEO_VOCAB`` keeps
+    out the spelled-out ones.
+    """
+    vals = [v.strip() for v in col_values if v and v.strip()]
+    if not vals:
+        return False
+    if _match_rate(vals, _is_name_token) <= 0.8:
+        return False
+    if _match_rate(vals, lambda v: v.lower() in _GEO_VOCAB) > 0.4:
+        return False
+    return sum(len(v) for v in vals) / len(vals) >= 3
+
+
+def _infer_name_pair(
+    suggestions: list[dict[str, str]], sample_rows: list[dict[str, str]], claimed: set[str]
+) -> None:
+    """Map the first adjacent pair of name-like columns to first_name + last_name.
+
+    Header aliases cannot help a sheet with no header row, and in isolation a
+    first-name column is indistinguishable from a last-name one — only their
+    adjacency and order tell them apart. Skipped once any name field is claimed.
+    """
+    if claimed & {"first_name", "last_name", "full_name"}:
+        return
+    for left, right in zip(suggestions, suggestions[1:]):
+        if left["target"] or right["target"]:
+            continue
+        left_vals = [row.get(left["column"], "") for row in sample_rows]
+        right_vals = [row.get(right["column"], "") for row in sample_rows]
+        if _looks_like_name_column(left_vals) and _looks_like_name_column(right_vals):
+            left["target"] = "first_name"
+            right["target"] = "last_name"
+            claimed.update({"first_name", "last_name"})
+            return
+
+
 def _match_rate(series, predicate) -> float:
     """Fraction of non-empty values that satisfy predicate."""
     vals = [v for v in series if v and v.strip()]
@@ -226,6 +293,11 @@ def suggest_mappings(
             if inferred and inferred not in claimed:
                 entry["target"] = inferred
                 claimed.add(inferred)
+
+    # Pass 2b — adjacent first_name + last_name columns. Runs after pass 2 so it
+    # only considers columns nothing else claimed.
+    if sample_rows and record_type == "lead":
+        _infer_name_pair(suggestions, sample_rows, claimed)
 
     # Strip internal helper key
     return [{"column": e["column"], "target": e["target"]} for e in suggestions]
