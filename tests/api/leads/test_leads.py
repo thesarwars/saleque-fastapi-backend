@@ -136,6 +136,54 @@ async def test_list_leads_passes_filters() -> None:
 
 
 @pytest.mark.asyncio
+async def test_list_leads_defaults_sort_to_updated_at() -> None:
+    app = _lead_app()
+    mock_list_out = LeadListOut(items=[], next_cursor=None, total=0)
+
+    with patch("app.modules.lead.api.internal.LeadService") as MockSvc:
+        instance = AsyncMock()
+        instance.list.return_value = mock_list_out
+        MockSvc.return_value = instance
+
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.get("/api/internal/leads")
+
+        assert response.status_code == 200
+        call_kwargs = instance.list.call_args.kwargs
+        assert call_kwargs["sort"] == "updated_at"
+
+
+@pytest.mark.asyncio
+async def test_list_leads_passes_sort() -> None:
+    app = _lead_app()
+    mock_list_out = LeadListOut(items=[], next_cursor=None, total=0)
+
+    with patch("app.modules.lead.api.internal.LeadService") as MockSvc:
+        instance = AsyncMock()
+        instance.list.return_value = mock_list_out
+        MockSvc.return_value = instance
+
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.get(
+                "/api/internal/leads", params={"sort": "deal_potential"}
+            )
+
+        assert response.status_code == 200
+        call_kwargs = instance.list.call_args.kwargs
+        assert call_kwargs["sort"] == "deal_potential"
+
+
+@pytest.mark.asyncio
+async def test_list_leads_rejects_invalid_sort() -> None:
+    app = _lead_app()
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.get("/api/internal/leads", params={"sort": "bogus"})
+
+    assert response.status_code == 422
+
+
+@pytest.mark.asyncio
 async def test_list_leads_forbidden_without_permission() -> None:
     app = _lead_app(roles=["viewer"])
     # viewer has read:lead:workspace, so it's allowed — test with empty role

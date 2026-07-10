@@ -58,6 +58,7 @@ async def list_leads(
     account_id: Optional[uuid.UUID] = Query(default=None),
     tag_id: Optional[uuid.UUID] = Query(default=None),
     q: Optional[str] = Query(default=None),
+    sort: str = Query(default="updated_at", pattern="^(updated_at|name|deal_potential)$"),
     cursor: Optional[str] = Query(default=None),
     limit: int = Query(default=20, ge=1, le=500),
 ) -> LeadListOut:
@@ -70,6 +71,7 @@ async def list_leads(
         account_id=account_id,
         tag_id=tag_id,
         q=q,
+        sort=sort,
         cursor=cursor,
         limit=limit,
     )

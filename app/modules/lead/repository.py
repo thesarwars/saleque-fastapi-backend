@@ -16,15 +16,16 @@ from app.modules.tag.models import RecordTag
 LeadSourceBucket = tuple[str, int]
 
 
-def _encode_cursor(updated_at: datetime.datetime, lead_id: uuid.UUID) -> str:
-    raw = f"{updated_at.isoformat()}|{lead_id}"
+def _encode_cursor(value: str, lead_id: uuid.UUID) -> str:
+    raw = f"{value}|{lead_id}"
     return base64.urlsafe_b64encode(raw.encode()).decode()
 
 
-def _decode_cursor(cursor: str) -> tuple[datetime.datetime, uuid.UUID]:
+def _decode_cursor(cursor: str) -> tuple[str, uuid.UUID]:
     raw = base64.urlsafe_b64decode(cursor.encode()).decode()
-    ts_str, id_str = raw.split("|", 1)
-    return datetime.datetime.fromisoformat(ts_str), uuid.UUID(id_str)
+    # rsplit: the value part (e.g. a lead full_name) may itself contain "|"
+    value, id_str = raw.rsplit("|", 1)
+    return value, uuid.UUID(id_str)
 
 
 class LeadRepository:
@@ -184,6 +185,7 @@ class LeadRepository:
         account_id: uuid.UUID | None = None,
         tag_id: uuid.UUID | None = None,
         q: str | None = None,
+        sort: str = "updated_at",
         cursor: str | None = None,
         limit: int = 20,
     ) -> tuple[list[Lead], str | None]:
@@ -220,16 +222,40 @@ class LeadRepository:
                 )
             )
 
-        if cursor:
-            pivot_ts, pivot_id = _decode_cursor(cursor)
-            stmt = stmt.where(
-                or_(
-                    Lead.updated_at < pivot_ts,
-                    (Lead.updated_at == pivot_ts) & (Lead.id < pivot_id),
+        if sort == "name":
+            if cursor:
+                pivot_val, pivot_id = _decode_cursor(cursor)
+                stmt = stmt.where(
+                    or_(
+                        Lead.full_name > pivot_val,
+                        (Lead.full_name == pivot_val) & (Lead.id > pivot_id),
+                    )
                 )
-            )
+            stmt = stmt.order_by(Lead.full_name.asc(), Lead.id.asc())
+        elif sort == "deal_potential":
+            # NULL deal_potential_cents fall back to 0 so they still sort
+            # deterministically (lowest) instead of clumping as NULLs.
+            expr = func.coalesce(Lead.deal_potential_cents, 0)
+            if cursor:
+                pivot_val, pivot_id = _decode_cursor(cursor)
+                pivot_amount = int(pivot_val)
+                stmt = stmt.where(
+                    or_(expr < pivot_amount, (expr == pivot_amount) & (Lead.id < pivot_id))
+                )
+            stmt = stmt.order_by(expr.desc(), Lead.id.desc())
+        else:  # updated_at (default)
+            if cursor:
+                pivot_val, pivot_id = _decode_cursor(cursor)
+                pivot_ts = datetime.datetime.fromisoformat(pivot_val)
+                stmt = stmt.where(
+                    or_(
+                        Lead.updated_at < pivot_ts,
+                        (Lead.updated_at == pivot_ts) & (Lead.id < pivot_id),
+                    )
+                )
+            stmt = stmt.order_by(Lead.updated_at.desc(), Lead.id.desc())
 
-        stmt = stmt.order_by(Lead.updated_at.desc(), Lead.id.desc()).limit(limit + 1)
+        stmt = stmt.limit(limit + 1)
 
         result = await self._session.execute(stmt)
         rows = list(result.scalars().all())
@@ -238,7 +264,13 @@ class LeadRepository:
         if len(rows) > limit:
             rows = rows[:limit]
             last = rows[-1]
-            next_cursor = _encode_cursor(last.updated_at, last.id)
+            if sort == "name":
+                cursor_val = last.full_name
+            elif sort == "deal_potential":
+                cursor_val = str(last.deal_potential_cents or 0)
+            else:
+                cursor_val = last.updated_at.isoformat()
+            next_cursor = _encode_cursor(cursor_val, last.id)
 
         return rows, next_cursor
 

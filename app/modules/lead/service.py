@@ -72,6 +72,7 @@ class LeadService:
         account_id: uuid.UUID | None = None,
         tag_id: uuid.UUID | None = None,
         q: str | None = None,
+        sort: str = "updated_at",
         cursor: str | None = None,
         limit: int = 20,
     ) -> LeadListOut:
@@ -83,6 +84,7 @@ class LeadService:
             account_id=account_id,
             tag_id=tag_id,
             q=q,
+            sort=sort,
             cursor=cursor,
             limit=limit,
         )
