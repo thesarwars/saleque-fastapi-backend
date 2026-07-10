@@ -22,13 +22,13 @@ def service() -> MembershipService:
 def _invite(workspace_id: uuid.UUID | None) -> Invite:
     now = datetime.now(UTC)
     return Invite(
-        id=uuid.uuid4(),
-        organization_id=uuid.uuid4(),
+        id=uuid.uuid7(),
+        organization_id=uuid.uuid7(),
         workspace_id=workspace_id,
         email="invitee@example.com",
-        role_id=uuid.uuid4(),
+        role_id=uuid.uuid7(),
         token_hash="hash",
-        invited_by=uuid.uuid4(),
+        invited_by=uuid.uuid7(),
         status="pending",
         expires_at=now,
         created_at=now,
@@ -37,8 +37,8 @@ def _invite(workspace_id: uuid.UUID | None) -> Invite:
 
 @pytest.mark.asyncio
 async def test_list_members_uses_workspace_scoped_query(service: MembershipService) -> None:
-    org_id = uuid.uuid4()
-    ws_id = uuid.uuid4()
+    org_id = uuid.uuid7()
+    ws_id = uuid.uuid7()
     service._org_repo.list_memberships_for_workspace.return_value = []
     service._invite_repo.list_pending_for_org.return_value = []
 
@@ -51,9 +51,9 @@ async def test_list_members_uses_workspace_scoped_query(service: MembershipServi
 
 @pytest.mark.asyncio
 async def test_list_members_filters_invites_by_workspace(service: MembershipService) -> None:
-    org_id = uuid.uuid4()
-    ws_id = uuid.uuid4()
-    other_ws_id = uuid.uuid4()
+    org_id = uuid.uuid7()
+    ws_id = uuid.uuid7()
+    other_ws_id = uuid.uuid7()
 
     this_ws = _invite(ws_id)
     org_wide = _invite(None)
@@ -62,7 +62,7 @@ async def test_list_members_filters_invites_by_workspace(service: MembershipServ
     service._org_repo.list_memberships_for_workspace.return_value = []
     service._invite_repo.list_pending_for_org.return_value = [this_ws, org_wide, other_ws]
     service._roles.get_by_id.return_value = Role(
-        id=uuid.uuid4(), name="member", display_name="Member"
+        id=uuid.uuid7(), name="member", display_name="Member"
     )
 
     result = await service.list_members(organization_id=org_id, workspace_id=ws_id)

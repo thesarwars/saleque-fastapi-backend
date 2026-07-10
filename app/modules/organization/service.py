@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+import secrets
 import uuid
 from dataclasses import dataclass
 
@@ -43,7 +44,7 @@ class OrganizationService:
                 "Built-in roles are not seeded",
                 status_code=500,
             )
-        org_slug = f"{_slugify(name)}-{uuid.uuid4().hex[:8]}"
+        org_slug = f"{_slugify(name)}-{secrets.token_hex(4)}"
         org = await self._repo.create_organization(
             name=name,
             slug=org_slug,

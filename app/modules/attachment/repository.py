@@ -264,3 +264,33 @@ class AttachmentLinkRepository:
     async def delete(self, link: AttachmentLink) -> None:
         await self._session.delete(link)
         await self._session.flush()
+
+    async def delete_by_parent(
+        self,
+        *,
+        attachment_id: uuid.UUID,
+        parent_kind: str,
+        parent_id: uuid.UUID,
+        workspace_id: uuid.UUID,
+        usage: str | None = None,
+    ) -> int:
+        """Delete the link(s) joining *attachment_id* to one parent record.
+
+        Removes only the association — the underlying workspace ``Attachment``
+        is left intact. When *usage* is None all usages for the (attachment,
+        parent) pair are removed. Returns the number of links deleted.
+        """
+        stmt = select(AttachmentLink).where(
+            AttachmentLink.attachment_id == attachment_id,
+            AttachmentLink.parent_kind == parent_kind,
+            AttachmentLink.parent_id == parent_id,
+            AttachmentLink.workspace_id == workspace_id,
+        )
+        if usage is not None:
+            stmt = stmt.where(AttachmentLink.usage == usage)
+        result = await self._session.execute(stmt)
+        links = list(result.scalars().all())
+        for link in links:
+            await self._session.delete(link)
+        await self._session.flush()
+        return len(links)

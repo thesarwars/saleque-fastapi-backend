@@ -23,6 +23,7 @@ from app.modules.lead.schemas import (
     LeadUpdateIn,
 )
 from app.modules.audit_log.service import AuditLogService
+from app.modules.custom_field.service import CustomFieldService
 from app.modules.lead.service import LeadService
 
 router = APIRouter(prefix="/leads", tags=["leads"])
@@ -92,6 +93,12 @@ async def create_lead(
         organization_id=uuid.UUID(claims.org_id),
         workspace_id=uuid.UUID(claims.workspace_id),
         owner_user_id=user.id,
+    )
+    await CustomFieldService(session).apply_for_create(
+        workspace_id=uuid.UUID(claims.workspace_id),
+        record_kind="lead",
+        record_id=lead.id,
+        supplied=payload.custom_fields,
     )
     await _audit(session, claims, user, "lead.created", lead.id, {"full_name": lead.full_name})
     await session.commit()

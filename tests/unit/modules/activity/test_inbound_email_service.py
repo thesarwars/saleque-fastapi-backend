@@ -36,18 +36,18 @@ from app.modules.activity.service import ActivityService
 
 
 def _ids(n: int = 1) -> list[uuid.UUID]:
-    return [uuid.uuid4() for _ in range(n)]
+    return [uuid.uuid7() for _ in range(n)]
 
 
 def _make_activity(**over) -> SimpleNamespace:
     now = datetime.datetime.now(datetime.UTC)
     base = dict(
-        id=uuid.uuid4(),
-        organization_id=uuid.uuid4(),
-        workspace_id=uuid.uuid4(),
+        id=uuid.uuid7(),
+        organization_id=uuid.uuid7(),
+        workspace_id=uuid.uuid7(),
         actor_user_id=None,
         parent_kind="lead",
-        parent_id=uuid.uuid4(),
+        parent_id=uuid.uuid7(),
         kind="email",
         direction="inbound",
         subject="hello",
@@ -645,7 +645,7 @@ class TestAttachments:
     async def test_valid_attachment_uploaded_and_attached(self, mock_session) -> None:
         """Valid attachment is uploaded then attached to the created activity."""
         ws_id, org_id = _ids(2)
-        att_id = uuid.uuid4()
+        att_id = uuid.uuid7()
         svc = ActivityService(mock_session)
         _wire(svc)
         _no_lead(svc)

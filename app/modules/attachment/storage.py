@@ -89,7 +89,7 @@ class LocalStorage:
         content_type: str,
     ) -> str:
         safe = _safe_filename(key_hint)
-        key = f"{workspace_id}/{uuid.uuid4()}-{safe}"
+        key = f"{workspace_id}/{uuid.uuid7()}-{safe}"
         dest = self._abs(key)
         self._ensure_dir(dest)
         data = fileobj if isinstance(fileobj, bytes) else fileobj.read()
@@ -204,7 +204,7 @@ class S3Storage:
         content_type: str,
     ) -> str:
         safe = _safe_filename(key_hint)
-        key = f"{workspace_id}/{uuid.uuid4()}-{safe}"
+        key = f"{workspace_id}/{uuid.uuid7()}-{safe}"
         data = fileobj if isinstance(fileobj, bytes) else fileobj.read()
         self._client.put_object(
             Bucket=self._bucket,
@@ -244,10 +244,17 @@ class S3Storage:
         )
 
 
-def get_storage() -> StorageService:
-    """Return the configured storage driver."""
+def get_storage_for(backend: str | None = None) -> StorageService:
+    """Return a storage driver for *backend* (``"local"`` | ``"s3"``).
+
+    When *backend* is ``None`` the process-configured ``settings.storage_backend``
+    is used. Resolving per-backend (rather than always using the configured
+    default) lets the service serve files that were stored under a *different*
+    backend than the one currently configured — e.g. legacy S3 objects after the
+    deployment has switched to local storage.
+    """
     settings = get_settings()
-    backend = settings.storage_backend.lower()
+    backend = (backend or settings.storage_backend).lower()
     if backend == "local":
         return LocalStorage(settings.attachment_storage_dir)
     if backend == "s3":
@@ -262,3 +269,8 @@ def get_storage() -> StorageService:
             presign_expiry=settings.s3_presign_expiry_seconds,
         )
     raise ValueError(f"Unknown storage_backend: {backend!r}. Must be 'local' or 's3'.")
+
+
+def get_storage() -> StorageService:
+    """Return the process-configured storage driver (for new uploads)."""
+    return get_storage_for()

@@ -18,7 +18,7 @@ from app.modules.attachment.schemas import (
     AttachmentOut,
     AttachOut,
 )
-from app.modules.attachment.storage import StorageService, get_storage
+from app.modules.attachment.storage import StorageService, get_storage, get_storage_for
 
 
 def _utcnow() -> datetime.datetime:
@@ -79,6 +79,19 @@ class AttachmentService:
             raise AppError("E_NOT_FOUND", "Attachment not found", status_code=404)
         return att
 
+    def _storage_for(self, att: Attachment) -> StorageService:
+        """Resolve the storage driver that actually holds *att*'s bytes.
+
+        Files are served from the backend they were stored under (``att.
+        storage_backend``), which may differ from the process-configured default
+        after the deployment switches backends. The injected ``self._storage`` is
+        reused when the backends match so test fakes still apply.
+        """
+        backend = (att.storage_backend or "").lower()
+        if backend and backend != self._settings.storage_backend.lower():
+            return get_storage_for(backend)
+        return self._storage
+
     # ------------------------------------------------------------------
     # Upload
     # ------------------------------------------------------------------
@@ -115,7 +128,7 @@ class AttachmentService:
             storage_backend=self._settings.storage_backend,
             source="user_upload",
         )
-        return _to_out(att, self._storage)
+        return _to_out(att, self._storage_for(att))
 
     # ------------------------------------------------------------------
     # Attach
@@ -153,7 +166,7 @@ class AttachmentService:
             if att.is_temporary:
                 att = await self._repo.mark_permanent(att, attached_at=now)
 
-            att_out = _to_out(att, self._storage)
+            att_out = _to_out(att, self._storage_for(att))
             link_out = AttachmentLinkOut.model_validate(link)
             link_out.attachment = att_out
             links.append(link_out)
@@ -188,7 +201,7 @@ class AttachmentService:
         )
         rows, next_cursor = await self._repo.list(cursor=cursor, limit=limit, **filters)
         total = await self._repo.count(**filters)
-        items = [_to_out(r, self._storage) for r in rows]
+        items = [_to_out(r, self._storage_for(r)) for r in rows]
         return AttachListOut(items=items, next_cursor=next_cursor, total=total)
 
     # ------------------------------------------------------------------
@@ -202,7 +215,7 @@ class AttachmentService:
         workspace_id: uuid.UUID,
     ) -> tuple[Attachment, bytes]:
         att = await self._get_or_404(attachment_id, workspace_id)
-        data = self._storage.open(att.storage_key)
+        data = self._storage_for(att).open(att.storage_key)
         return att, data
 
     # ------------------------------------------------------------------
@@ -244,6 +257,37 @@ class AttachmentService:
             raise AppError("E_NOT_FOUND", "Attachment link not found", status_code=404)
         await self._link_repo.delete(link)
 
+    async def detach_from_parent(
+        self,
+        attachment_id: uuid.UUID,
+        *,
+        parent_kind: str,
+        parent_id: uuid.UUID,
+        workspace_id: uuid.UUID,
+        usage: str | None = None,
+    ) -> None:
+        """Remove the link between *attachment_id* and one parent record.
+
+        Unlike :meth:`delete`, this leaves the universal workspace attachment in
+        place — it only detaches the file from this single record. Idempotent: a
+        no-op (still 204) when no matching link exists.
+        """
+        if parent_kind not in VALID_PARENT_KINDS:
+            raise AppError(
+                "E_INVALID_PARENT_KIND",
+                f"parent_kind must be one of: {sorted(VALID_PARENT_KINDS)}",
+                status_code=422,
+            )
+        # 404 if the attachment isn't visible in this workspace at all.
+        await self._get_or_404(attachment_id, workspace_id)
+        await self._link_repo.delete_by_parent(
+            attachment_id=attachment_id,
+            parent_kind=parent_kind,
+            parent_id=parent_id,
+            workspace_id=workspace_id,
+            usage=usage,
+        )
+
     # ------------------------------------------------------------------
     # Orphan purge (called by Celery beat task)
     # ------------------------------------------------------------------
@@ -262,7 +306,7 @@ class AttachmentService:
         deleted = 0
         for att in rows:
             try:
-                self._storage.delete(att.storage_key)
+                self._storage_for(att).delete(att.storage_key)
             except Exception:
                 # Log but don't abort — storage object may already be gone.
                 pass

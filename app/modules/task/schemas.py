@@ -11,6 +11,8 @@ VALID_PARENT_KINDS: set[str] = {"lead", "account", "deal"}
 
 
 class TaskCreateIn(BaseModel):
+    # Optional {custom_field_id: value} map; required fields enforced on create.
+    custom_fields: Optional[dict[str, Any]] = None
     # Required
     pipeline_id: uuid.UUID
     stage_id: uuid.UUID

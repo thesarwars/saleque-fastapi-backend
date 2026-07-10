@@ -34,14 +34,14 @@ from httpx import ASGITransport, AsyncClient
 # Shared test IDs
 # ---------------------------------------------------------------------------
 
-_ORG_ID = uuid.uuid4()
-_WS_ID = uuid.uuid4()
-_USER_ID = uuid.uuid4()
-_ACTIVITY_ID = uuid.uuid4()
-_LEAD_ID = uuid.uuid4()
-_DEAL_ID = uuid.uuid4()
-_ACCOUNT_ID = uuid.uuid4()
-_TASK_ID = uuid.uuid4()
+_ORG_ID = uuid.uuid7()
+_WS_ID = uuid.uuid7()
+_USER_ID = uuid.uuid7()
+_ACTIVITY_ID = uuid.uuid7()
+_LEAD_ID = uuid.uuid7()
+_DEAL_ID = uuid.uuid7()
+_ACCOUNT_ID = uuid.uuid7()
+_TASK_ID = uuid.uuid7()
 
 
 # ---------------------------------------------------------------------------
@@ -62,7 +62,7 @@ def _make_claims(roles: list[str] | None = None) -> AccessClaims:
         org_id=str(_ORG_ID),
         workspace_id=str(_WS_ID),
         roles=["owner"] if roles is None else roles,
-        jti=str(uuid.uuid4()),
+        jti=str(uuid.uuid7()),
     )
 
 
@@ -179,7 +179,7 @@ async def test_create_activity_bogus_lead_id_returns_422() -> None:
                 "/api/internal/activities",
                 json={
                     "parent_kind": "lead",
-                    "parent_id": str(uuid.uuid4()),
+                    "parent_id": str(uuid.uuid7()),
                     "kind": "note",
                     "body": "test",
                 },
@@ -204,7 +204,7 @@ async def test_create_activity_bogus_deal_id_returns_422() -> None:
                 "/api/internal/activities",
                 json={
                     "parent_kind": "deal",
-                    "parent_id": str(uuid.uuid4()),
+                    "parent_id": str(uuid.uuid7()),
                     "kind": "call",
                 },
             )
@@ -228,7 +228,7 @@ async def test_create_activity_bogus_account_id_returns_422() -> None:
                 "/api/internal/activities",
                 json={
                     "parent_kind": "account",
-                    "parent_id": str(uuid.uuid4()),
+                    "parent_id": str(uuid.uuid7()),
                     "kind": "meeting",
                 },
             )
@@ -252,7 +252,7 @@ async def test_create_activity_bogus_task_id_returns_422() -> None:
                 "/api/internal/activities",
                 json={
                     "parent_kind": "task",
-                    "parent_id": str(uuid.uuid4()),
+                    "parent_id": str(uuid.uuid7()),
                     "kind": "note",
                 },
             )
@@ -341,7 +341,7 @@ async def test_create_activity_xss_body_stripped_in_service() -> None:
 @pytest.mark.asyncio
 async def test_create_activity_with_valid_mention_stored() -> None:
     """When service resolves @mention, payload.mentions is in the response."""
-    user_id = uuid.uuid4()
+    user_id = uuid.uuid7()
     app = _activity_app()
     activity_out = _make_activity_out(
         parent_kind="lead",
@@ -383,8 +383,8 @@ async def test_list_activities_returns_200_ordered_by_occurred_at_desc() -> None
     now = datetime.datetime.now(datetime.UTC)
     older = now - datetime.timedelta(minutes=10)
 
-    a1 = _make_activity_out(id=uuid.uuid4(), occurred_at=now)
-    a2 = _make_activity_out(id=uuid.uuid4(), occurred_at=older)
+    a1 = _make_activity_out(id=uuid.uuid7(), occurred_at=now)
+    a2 = _make_activity_out(id=uuid.uuid7(), occurred_at=older)
     mock_list = ActivityListOut(items=[a1, a2], next_cursor=None, total=2)
 
     with patch("app.modules.activity.api.internal.ActivityService") as MockSvc:
@@ -480,7 +480,7 @@ async def test_list_unmatched_empty_roles_returns_403() -> None:
 async def test_list_unmatched_returns_200_with_items() -> None:
     app = _activity_app()
     a1 = _make_activity_out(
-        id=uuid.uuid4(), parent_kind="unmatched", parent_id=None, kind="email"
+        id=uuid.uuid7(), parent_kind="unmatched", parent_id=None, kind="email"
     )
     mock_list = ActivityListOut(items=[a1], next_cursor="cur", total=1)
 
@@ -539,7 +539,7 @@ async def test_delete_activity_not_found_returns_404() -> None:
         MockSvc.return_value = instance
 
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-            response = await client.delete(f"/api/internal/activities/{uuid.uuid4()}")
+            response = await client.delete(f"/api/internal/activities/{uuid.uuid7()}")
 
     assert response.status_code == 404
     assert response.json()["error"]["code"] == "E_NOT_FOUND"
@@ -620,7 +620,7 @@ async def test_edit_non_note_activity_returns_409() -> None:
 @pytest.mark.asyncio
 async def test_list_activities_workspace_scoped() -> None:
     """list_for_record must be called with the workspace from the JWT claims."""
-    ws_b_id = uuid.uuid4()
+    ws_b_id = uuid.uuid7()
     app = create_app()
     user = _make_user()
     claims_b = AccessClaims(
@@ -628,7 +628,7 @@ async def test_list_activities_workspace_scoped() -> None:
         org_id=str(_ORG_ID),
         workspace_id=str(ws_b_id),
         roles=["owner"],
-        jti=str(uuid.uuid4()),
+        jti=str(uuid.uuid7()),
     )
     app.dependency_overrides[get_db] = _mock_get_db
     app.dependency_overrides[get_current_user] = lambda: user

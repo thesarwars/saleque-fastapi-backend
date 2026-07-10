@@ -211,3 +211,33 @@ async def detach_link(
     svc = AttachmentService(session)
     await svc.detach(link_id, workspace_id=uuid.UUID(claims.workspace_id))
     await session.commit()
+
+
+# ---------------------------------------------------------------------------
+# Detach from a parent record (remove the link, keep the workspace file)
+# ---------------------------------------------------------------------------
+
+
+@router.delete(
+    "/{attachment_id}/links",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[require("delete:attachment:own")],
+)
+async def detach_from_parent(
+    attachment_id: uuid.UUID,
+    user: Annotated[User, Depends(get_current_user)],
+    claims: Annotated[AccessClaims, Depends(get_access_claims)],
+    session: Annotated[AsyncSession, Depends(get_db)],
+    parent_kind: str = Query(...),
+    parent_id: uuid.UUID = Query(...),
+    usage: Optional[str] = Query(default=None),
+) -> None:
+    svc = AttachmentService(session)
+    await svc.detach_from_parent(
+        attachment_id,
+        parent_kind=parent_kind,
+        parent_id=parent_id,
+        workspace_id=uuid.UUID(claims.workspace_id),
+        usage=usage,
+    )
+    await session.commit()

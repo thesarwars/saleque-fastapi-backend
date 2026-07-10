@@ -61,7 +61,7 @@ class AccountService:
             organization_id=organization_id,
             workspace_id=workspace_id,
             owner_user_id=owner_user_id,
-            **payload.model_dump(exclude_none=True),
+            **payload.model_dump(exclude_none=True, exclude={"custom_fields"}),
         )
 
     async def get(

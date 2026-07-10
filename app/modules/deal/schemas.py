@@ -10,6 +10,8 @@ VALID_PRIORITIES: set[str] = {"High", "Medium", "Low"}
 
 
 class DealCreateIn(BaseModel):
+    # Optional {custom_field_id: value} map; required fields enforced on create.
+    custom_fields: Optional[dict[str, Any]] = None
     # Required fields
     pipeline_id: uuid.UUID
     stage_id: uuid.UUID

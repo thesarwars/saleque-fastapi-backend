@@ -34,7 +34,7 @@ def _make_account(
         name=name,
         status=status,
     )
-    account.id = uuid.uuid4()
+    account.id = uuid.uuid7()
     now = datetime.datetime.now(datetime.UTC)
     account.created_at = now
     account.updated_at = now
@@ -65,17 +65,17 @@ def mock_session() -> AsyncMock:
 
 @pytest.fixture
 def org_id() -> uuid.UUID:
-    return uuid.uuid4()
+    return uuid.uuid7()
 
 
 @pytest.fixture
 def ws_id() -> uuid.UUID:
-    return uuid.uuid4()
+    return uuid.uuid7()
 
 
 @pytest.fixture
 def owner_id() -> uuid.UUID:
-    return uuid.uuid4()
+    return uuid.uuid7()
 
 
 # ---------------------------------------------------------------------------
@@ -156,7 +156,7 @@ class TestAccountServiceGetRollup:
         svc._repo.get = AsyncMock(return_value=None)
 
         with pytest.raises(AppError) as exc_info:
-            await svc.get(uuid.uuid4(), workspace_id=ws_id)
+            await svc.get(uuid.uuid7(), workspace_id=ws_id)
 
         assert exc_info.value.status_code == 404
         assert exc_info.value.code == "E_NOT_FOUND"
@@ -277,7 +277,7 @@ class TestDealRollupCorrectness:
         from app.modules.deal.service import DealService
 
         deal_svc = DealService(mock_session)
-        account_id = uuid.uuid4()
+        account_id = uuid.uuid7()
 
         # Simulate: rollup_by_account_ids returns 2 open deals at $200_00
         deal_svc._repo.rollup_by_account_ids = AsyncMock(
@@ -300,7 +300,7 @@ class TestDealRollupCorrectness:
         from app.modules.deal.service import DealService
 
         deal_svc = DealService(mock_session)
-        account_id = uuid.uuid4()
+        account_id = uuid.uuid7()
 
         # Simulate: account exists but all deals are terminal → not in result
         deal_svc._repo.rollup_by_account_ids = AsyncMock(return_value={})
@@ -322,7 +322,7 @@ class TestDealRollupCorrectness:
         from app.modules.deal.service import DealService
 
         deal_svc = DealService(mock_session)
-        account_id = uuid.uuid4()
+        account_id = uuid.uuid7()
 
         # Simulate: account exists but all deals are deleted → not in result
         deal_svc._repo.rollup_by_account_ids = AsyncMock(return_value={})
@@ -359,9 +359,9 @@ class TestDealRollupCorrectness:
         from app.modules.deal.service import DealService
 
         deal_svc = DealService(mock_session)
-        a1 = uuid.uuid4()
-        a2 = uuid.uuid4()
-        a3 = uuid.uuid4()  # has no open deals
+        a1 = uuid.uuid7()
+        a2 = uuid.uuid7()
+        a3 = uuid.uuid7()  # has no open deals
 
         deal_svc._repo.rollup_by_account_ids = AsyncMock(
             return_value={
@@ -439,7 +439,7 @@ class TestGetAccountDealsEndpointWiring:
         account_svc._repo.get = AsyncMock(return_value=None)
 
         with pytest.raises(AppError) as exc_info:
-            await account_svc.get(uuid.uuid4(), workspace_id=ws_id)
+            await account_svc.get(uuid.uuid7(), workspace_id=ws_id)
 
         assert exc_info.value.status_code == 404
 
@@ -451,8 +451,8 @@ class TestGetAccountDealsEndpointWiring:
         owner_id: uuid.UUID,
     ) -> None:
         """Account from a different workspace raises 404, preventing deal list access."""
-        ws_a = uuid.uuid4()
-        ws_b = uuid.uuid4()
+        ws_a = uuid.uuid7()
+        ws_b = uuid.uuid7()
 
         account_in_ws_a = _make_account(
             workspace_id=ws_a, organization_id=org_id, owner_user_id=owner_id
@@ -482,8 +482,8 @@ class TestRollupTenancy:
         from app.modules.deal.service import DealService
 
         deal_svc = DealService(mock_session)
-        ws_id = uuid.uuid4()
-        account_id = uuid.uuid4()
+        ws_id = uuid.uuid7()
+        account_id = uuid.uuid7()
 
         deal_svc._repo.rollup_by_account_ids = AsyncMock(return_value={})
 
@@ -505,7 +505,7 @@ class TestRollupTenancy:
         the module where it is resolved (app.modules.deal.service).
         """
         account_svc = AccountService(mock_session)
-        account_id = uuid.uuid4()
+        account_id = uuid.uuid7()
 
         # Patch at the source module so the local import picks up our mock class
         with patch(

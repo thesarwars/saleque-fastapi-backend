@@ -5,12 +5,18 @@ from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, Field
 
-VALID_FIELD_TYPES = {"text", "number", "boolean", "date", "select", "multi_select", "url"}
+FieldType = Literal[
+    "text", "number", "boolean", "date", "single_select", "multi_select"
+]
+
+VALID_FIELD_TYPES = {
+    "text", "number", "boolean", "date", "single_select", "multi_select"
+}
 
 
 class CustomFieldCreateIn(BaseModel):
     name: str = Field(..., min_length=1, max_length=128)
-    field_type: Literal["text", "number", "boolean", "date", "select", "multi_select", "url"]
+    field_type: FieldType
     is_required: bool = False
     applies_to: list[str] = Field(..., min_length=1)
     options: Optional[list[str]] = None
@@ -18,10 +24,14 @@ class CustomFieldCreateIn(BaseModel):
 
 class CustomFieldUpdateIn(BaseModel):
     name: Optional[str] = Field(default=None, min_length=1, max_length=128)
+    field_type: Optional[FieldType] = None
     is_required: Optional[bool] = None
     applies_to: Optional[list[str]] = None
     options: Optional[list[str]] = None
     position: Optional[int] = None
+    # When removing an existing select option, the caller must opt in: the
+    # affected stored values are reassigned to NULL only when this is true.
+    confirm_option_removal: bool = False
 
 
 class CustomFieldOut(BaseModel):

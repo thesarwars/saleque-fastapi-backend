@@ -46,7 +46,7 @@ def tmp_storage(tmp_path: Path) -> LocalStorage:
 
 
 def test_local_save_and_open(tmp_storage: LocalStorage) -> None:
-    ws = str(uuid.uuid4())
+    ws = str(uuid.uuid7())
     key = tmp_storage.save(ws, "test.txt", b"hello", "text/plain")
     assert ws in key
     assert tmp_storage.exists(key)
@@ -54,13 +54,13 @@ def test_local_save_and_open(tmp_storage: LocalStorage) -> None:
 
 
 def test_local_save_creates_subdirectory(tmp_storage: LocalStorage) -> None:
-    ws = str(uuid.uuid4())
+    ws = str(uuid.uuid7())
     key = tmp_storage.save(ws, "doc.pdf", b"pdf content", "application/pdf")
     assert (tmp_storage._root / key).exists()
 
 
 def test_local_delete_removes_file(tmp_storage: LocalStorage) -> None:
-    ws = str(uuid.uuid4())
+    ws = str(uuid.uuid7())
     key = tmp_storage.save(ws, "file.txt", b"data", "text/plain")
     assert tmp_storage.exists(key)
     tmp_storage.delete(key)
@@ -80,14 +80,14 @@ def test_local_open_missing_key_raises(tmp_storage: LocalStorage) -> None:
 def test_local_save_accepts_file_like_object(tmp_storage: LocalStorage) -> None:
     from io import BytesIO
 
-    ws = str(uuid.uuid4())
+    ws = str(uuid.uuid7())
     fileobj = BytesIO(b"stream content")
     key = tmp_storage.save(ws, "stream.txt", fileobj, "text/plain")
     assert tmp_storage.open(key) == b"stream content"
 
 
 def test_local_key_contains_workspace_id(tmp_storage: LocalStorage) -> None:
-    ws = str(uuid.uuid4())
+    ws = str(uuid.uuid7())
     key = tmp_storage.save(ws, "any.jpg", b"img", "image/jpeg")
     assert key.startswith(ws)
 

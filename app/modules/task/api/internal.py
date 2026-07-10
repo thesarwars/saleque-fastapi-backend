@@ -13,6 +13,7 @@ from app.core.exceptions import AppError
 from app.core.permissions import has_permission, require
 from app.core.security import AccessClaims
 from app.modules.audit_log.service import AuditLogService
+from app.modules.custom_field.service import CustomFieldService
 from app.modules.auth.models import User
 from app.modules.task.events import (
     TASK_ASSIGNED,
@@ -131,6 +132,12 @@ async def create_task(
         organization_id=uuid.UUID(claims.org_id),
         workspace_id=uuid.UUID(claims.workspace_id),
         owner_user_id=user.id,
+    )
+    await CustomFieldService(session).apply_for_create(
+        workspace_id=uuid.UUID(claims.workspace_id),
+        record_kind="task",
+        record_id=task.id,
+        supplied=payload.custom_fields,
     )
     await _audit(session, claims, user, TASK_CREATED, task.id, {"name": task.name})
     if task.assignee_user_id is not None:
