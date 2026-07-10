@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import datetime
 import uuid
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from app.core.exceptions import AppError
@@ -456,13 +456,203 @@ class TestDealServiceUpdate:
         svc._pipeline_repo = MagicMock(return_value=pipeline_repo)
 
         payload = DealUpdateIn(name="Updated Name")
-        result = await svc.update(
+        result, _notif_ids = await svc.update(
             deal.id,
             payload,
             workspace_id=ws_id,
             if_match=now,  # exact match
         )
         assert result is deal
+
+
+# ---------------------------------------------------------------------------
+# EPIC-11: deal.stage_changed notification wiring (Service.update)
+#
+# NotificationService is imported lazily inside the module-level
+# _notify_deal_stage_changed helper (mirroring task.assigned's
+# _notify_task_assigned in app/modules/task/service.py), so it is patched at
+# its source module — see
+# tests/api/notifications/test_notifications_api.py::TestDealStageChangedNotification
+# for the producer-only tests this mirrors.
+# ---------------------------------------------------------------------------
+
+
+class TestDealStageChangedWiring:
+    @pytest.mark.asyncio
+    async def test_update_stage_change_notifies_owner(
+        self,
+        mock_session: AsyncMock,
+        ws_id: uuid.UUID,
+        pipeline_id: uuid.UUID,
+        stage_id: uuid.UUID,
+        org_id: uuid.UUID,
+        owner_id: uuid.UUID,
+    ) -> None:
+        """A non-owner actor changing the stage produces a notification for the owner."""
+        svc = DealService(mock_session)
+
+        deal = _make_deal(
+            pipeline_id=pipeline_id,
+            stage_id=stage_id,
+            workspace_id=ws_id,
+            organization_id=org_id,
+            owner_user_id=owner_id,
+        )
+        new_stage_id = uuid.uuid7()
+        new_stage = _make_stage(stage_id=new_stage_id, pipeline_id=pipeline_id, is_terminal=False)
+        non_terminal_stage = _make_stage(
+            stage_id=stage_id, pipeline_id=pipeline_id, is_terminal=False
+        )
+
+        svc._repo.get = AsyncMock(return_value=deal)
+        svc._tag_repo.get_for_record = AsyncMock(return_value=[])
+
+        async def _stage_get(sid, *, pipeline_id):
+            return new_stage if sid == new_stage_id else non_terminal_stage
+
+        pipeline_repo = MagicMock()
+        pipeline_repo.get = AsyncMock(return_value=_make_pipeline(
+            pipeline_id=pipeline_id, workspace_id=ws_id, stages=[new_stage, non_terminal_stage]
+        ))
+        pipeline_repo.get_stage = _stage_get
+        svc._pipeline_repo = MagicMock(return_value=pipeline_repo)
+
+        updated_deal = _make_deal(
+            pipeline_id=pipeline_id,
+            stage_id=new_stage_id,
+            workspace_id=ws_id,
+            organization_id=org_id,
+            owner_user_id=owner_id,
+        )
+        updated_deal.id = deal.id
+        svc._repo.update = AsyncMock(return_value=updated_deal)
+
+        actor_id = uuid.uuid7()  # different from owner_id
+        new_id = uuid.uuid7()
+        with patch("app.modules.notification.service.NotificationService") as MockNotifSvc:
+            inst = AsyncMock()
+            inst.create = AsyncMock(return_value=[new_id])
+            MockNotifSvc.return_value = inst
+
+            result, new_notif_ids = await svc.update(
+                deal.id,
+                DealUpdateIn(stage_id=new_stage_id),
+                workspace_id=ws_id,
+                is_manager=True,
+                caller_user_id=actor_id,
+            )
+
+        assert result is updated_deal
+        assert new_notif_ids == [new_id]
+        call_kwargs = inst.create.await_args.kwargs
+        assert call_kwargs["event_kind"] == "deal.stage_changed"
+        assert call_kwargs["recipients"] == [owner_id]
+
+    @pytest.mark.asyncio
+    async def test_update_stage_change_by_owner_creates_no_notif(
+        self,
+        mock_session: AsyncMock,
+        ws_id: uuid.UUID,
+        pipeline_id: uuid.UUID,
+        stage_id: uuid.UUID,
+        org_id: uuid.UUID,
+        owner_id: uuid.UUID,
+    ) -> None:
+        """When the owner changes their own deal's stage, no notification fires."""
+        svc = DealService(mock_session)
+
+        deal = _make_deal(
+            pipeline_id=pipeline_id,
+            stage_id=stage_id,
+            workspace_id=ws_id,
+            organization_id=org_id,
+            owner_user_id=owner_id,
+        )
+        new_stage_id = uuid.uuid7()
+        new_stage = _make_stage(stage_id=new_stage_id, pipeline_id=pipeline_id, is_terminal=False)
+        non_terminal_stage = _make_stage(
+            stage_id=stage_id, pipeline_id=pipeline_id, is_terminal=False
+        )
+
+        svc._repo.get = AsyncMock(return_value=deal)
+        svc._tag_repo.get_for_record = AsyncMock(return_value=[])
+
+        async def _stage_get(sid, *, pipeline_id):
+            return new_stage if sid == new_stage_id else non_terminal_stage
+
+        pipeline_repo = MagicMock()
+        pipeline_repo.get = AsyncMock(return_value=_make_pipeline(
+            pipeline_id=pipeline_id, workspace_id=ws_id, stages=[new_stage, non_terminal_stage]
+        ))
+        pipeline_repo.get_stage = _stage_get
+        svc._pipeline_repo = MagicMock(return_value=pipeline_repo)
+
+        updated_deal = _make_deal(
+            pipeline_id=pipeline_id,
+            stage_id=new_stage_id,
+            workspace_id=ws_id,
+            organization_id=org_id,
+            owner_user_id=owner_id,
+        )
+        updated_deal.id = deal.id
+        svc._repo.update = AsyncMock(return_value=updated_deal)
+
+        with patch("app.modules.notification.service.NotificationService") as MockNotifSvc:
+            result, new_notif_ids = await svc.update(
+                deal.id,
+                DealUpdateIn(stage_id=new_stage_id),
+                workspace_id=ws_id,
+                is_manager=False,
+                caller_user_id=owner_id,  # same as deal.owner_user_id
+            )
+            MockNotifSvc.assert_not_called()
+
+        assert result is updated_deal
+        assert new_notif_ids == []
+
+    @pytest.mark.asyncio
+    async def test_update_without_stage_change_creates_no_notif(
+        self,
+        mock_session: AsyncMock,
+        ws_id: uuid.UUID,
+        pipeline_id: uuid.UUID,
+        stage_id: uuid.UUID,
+        org_id: uuid.UUID,
+        owner_id: uuid.UUID,
+    ) -> None:
+        """A non-stage field update never touches the notification producer."""
+        svc = DealService(mock_session)
+
+        deal = _make_deal(
+            pipeline_id=pipeline_id,
+            stage_id=stage_id,
+            workspace_id=ws_id,
+            organization_id=org_id,
+            owner_user_id=owner_id,
+        )
+        svc._repo.get = AsyncMock(return_value=deal)
+        svc._repo.update = AsyncMock(return_value=deal)
+        svc._tag_repo.get_for_record = AsyncMock(return_value=[])
+
+        non_terminal_stage = _make_stage(
+            stage_id=stage_id, pipeline_id=pipeline_id, is_terminal=False
+        )
+        pipeline_repo = _make_pipeline_repo_mock(stage=non_terminal_stage)
+        svc._pipeline_repo = MagicMock(return_value=pipeline_repo)
+
+        actor_id = uuid.uuid7()  # different from owner_id
+        with patch("app.modules.notification.service.NotificationService") as MockNotifSvc:
+            result, new_notif_ids = await svc.update(
+                deal.id,
+                DealUpdateIn(name="Renamed"),
+                workspace_id=ws_id,
+                is_manager=True,
+                caller_user_id=actor_id,
+            )
+            MockNotifSvc.assert_not_called()
+
+        assert result is deal
+        assert new_notif_ids == []
 
 
 # ---------------------------------------------------------------------------
@@ -798,7 +988,7 @@ class TestOptimisticConcurrencyTwoUsers:
         svc1._repo.update_with_if_match = AsyncMock(return_value=updated_deal)
         svc1._tag_repo.get_for_record = AsyncMock(return_value=[])
 
-        result1 = await svc1.update(
+        result1, _notif_ids1 = await svc1.update(
             deal_v1.id,
             DealUpdateIn(name="Updated by user 1"),
             workspace_id=ws_id,
@@ -1102,7 +1292,7 @@ class TestOwnershipGate:
 
         manager_id = uuid.uuid7()  # different from owner_id
         payload = DealUpdateIn(name="Manager Update")
-        result = await svc.update(
+        result, _notif_ids = await svc.update(
             deal.id,
             payload,
             workspace_id=ws_id,
@@ -1175,7 +1365,7 @@ class TestOwnershipGate:
         svc._pipeline_repo = MagicMock(return_value=pipeline_repo)
 
         payload = DealUpdateIn(name="My Update")
-        result = await svc.update(
+        result, _notif_ids = await svc.update(
             deal.id,
             payload,
             workspace_id=ws_id,

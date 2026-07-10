@@ -128,7 +128,7 @@ async def test_update_deal_stage_change_enqueues_dispatch_event() -> None:
         patch("app.workers.tasks.integrations.dispatch_event") as mock_dispatch,
     ):
         instance = AsyncMock()
-        instance.update = AsyncMock(return_value=deal_out)
+        instance.update = AsyncMock(return_value=(deal_out, []))
         MockSvc.return_value = instance
         mock_dispatch.delay = MagicMock(return_value=None)
 
@@ -168,7 +168,7 @@ async def test_update_deal_no_stage_change_does_not_enqueue() -> None:
         patch("app.workers.tasks.integrations.dispatch_event") as mock_dispatch,
     ):
         instance = AsyncMock()
-        instance.update = AsyncMock(return_value=deal_out)
+        instance.update = AsyncMock(return_value=(deal_out, []))
         MockSvc.return_value = instance
         mock_dispatch.delay = MagicMock(return_value=None)
 

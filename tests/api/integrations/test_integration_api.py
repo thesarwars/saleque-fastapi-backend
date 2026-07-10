@@ -497,7 +497,7 @@ async def test_viewer_can_get_config() -> None:
 @pytest.mark.asyncio
 async def test_slack_callback_success_redirect() -> None:
     app = _make_app()
-    redirect_url = "http://localhost:3000/integrations?connected=slack"
+    redirect_url = "http://localhost:3000/settings/integrations?slack=connected"
 
     with patch("app.modules.integration.api.internal.IntegrationService") as MockSvc:
         svc_instance = AsyncMock()
@@ -516,7 +516,7 @@ async def test_slack_callback_success_redirect() -> None:
 
     assert response.status_code == 302
     location = response.headers.get("location", "")
-    assert "integrations?connected=slack" in location
+    assert "settings/integrations?slack=connected" in location
 
 
 # ---------------------------------------------------------------------------
@@ -547,4 +547,4 @@ async def test_slack_callback_failure_redirect() -> None:
 
     assert response.status_code == 302
     location = response.headers.get("location", "")
-    assert "error=slack_oauth_failed" in location
+    assert "settings/integrations?slack=error" in location

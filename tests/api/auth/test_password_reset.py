@@ -58,6 +58,21 @@ async def test_reset_password_success(password_app) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("weak_password", ["short1", "nodigitsatall", "1234567890"])
+async def test_reset_password_weak_password_returns_422(password_app, weak_password: str) -> None:
+    app, mock_service = password_app
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        response = await client.post(
+            "/api/internal/auth/password/reset",
+            json={"token": "abc", "new_password": weak_password},
+        )
+
+    assert response.status_code == 422
+    mock_service.reset_password_from_body.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_reset_password_expired(password_app) -> None:
     app, mock_service = password_app
     mock_service.reset_password_from_body.side_effect = AppError(

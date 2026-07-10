@@ -42,6 +42,7 @@ import logging
 import uuid
 
 import app.db.models  # noqa: F401 — ensures all ORM models are registered before any mapper is used
+from app.core.csv_utils import csv_safe
 from app.db.rls import RlsContext, apply_session_rls, reset_rls_context, set_rls_bypass
 from app.db.session import worker_session_factory
 from app.modules.attachment.storage import get_storage
@@ -68,6 +69,21 @@ def _render_cf_value(value) -> str:  # noqa: ANN001
         import json
         return json.dumps(value)
     return str(value)
+
+
+def _safe_cells(cells) -> list[str]:  # noqa: ANN001
+    """Stringify a CSV row and neutralise formula-injection in every cell.
+
+    Exported cells carry user-supplied record data, so a lead named
+    ``=cmd|'/c calc'!A1`` would otherwise open as a live formula in Excel.
+    """
+    out: list[str] = []
+    for cell in cells:
+        if cell is None:
+            out.append("")
+        else:
+            out.append(csv_safe(cell if isinstance(cell, str) else str(cell)))
+    return out
 
 
 def _get_service(singular: str, session):  # noqa: ANN001, ANN202
@@ -187,7 +203,9 @@ async def _export_csv_async(
 
             buf = io.StringIO()
             writer = csv.writer(buf)
-            writer.writerow(header)
+            # Custom-field labels are user-supplied, so the header needs the same
+            # formula-injection guard as the cells.
+            writer.writerow(_safe_cells(header))
             total = 0
 
             async for record_id, builtin_cells in svc.iter_export(
@@ -223,7 +241,7 @@ async def _export_csv_async(
                     )
                     row.append(";".join(t.name for t in tags))
 
-                writer.writerow(row)
+                writer.writerow(_safe_cells(row))
                 total += 1
 
         # Step 3: Persist CSV to storage.
@@ -381,10 +399,23 @@ async def _import_run_async(
 
     token = set_rls_bypass(True)
     try:
-        # Step 1: mark_running.
+        # Step 1: mark_running, and work out where a previous attempt got to.
+        #
+        # Celery re-runs this task from the top on retry. Each batch commits its
+        # rows and its progress counts in ONE transaction, so job.processed is
+        # exactly the number of rows already durably imported. Resuming after
+        # them is what makes a retry safe: leads and accounts would be caught by
+        # dedupe, but deals never dedupe and would be inserted twice.
         async with worker_session_factory() as session, session.begin():
             await apply_session_rls(session, rls_ctx)
-            await CsvJobService(session).mark_running(job_uuid, ws_uuid)
+            job = await CsvJobService(session).mark_running(job_uuid, ws_uuid)
+            resume_from = job.processed
+            resumed_counters = {
+                "created": job.created,
+                "updated": job.updated,
+                "skipped": job.skipped,
+                "error": job.error,
+            }
 
         # Step 2: Load file from storage.
         storage = get_storage()
@@ -397,8 +428,8 @@ async def _import_run_async(
 
         # Step 4: Iterate rows in batches of 1000.
         result_rows: list[list[str]] = []
-        counters = {"created": 0, "updated": 0, "skipped": 0, "error": 0}
-        processed = 0
+        counters = dict(resumed_counters)
+        processed = resume_from
 
         # Materialise all rows first (file is small enough; bounded by 10MB upload cap).
         # Validate-step fixes: drop deleted rows, overlay cell edits.
@@ -411,6 +442,22 @@ async def _import_run_async(
             if _line_no in _edits:
                 _row = {**_row, **_edits[_line_no]}
             all_rows.append((_line_no, _row))
+
+        # Rows a previous attempt already committed. Their individual outcomes
+        # were never persisted, so the result CSV records them as skipped by
+        # THIS attempt rather than inventing a status; the job counters carry
+        # the real totals across attempts.
+        if resume_from:
+            already_done, all_rows = all_rows[:resume_from], all_rows[resume_from:]
+            result_rows.extend(
+                [str(line_no), "skipped", "", "already imported by an earlier attempt"]
+                for line_no, _row in already_done
+            )
+            logger.warning(
+                "csvio.import job=%s resuming after %d rows already imported",
+                job_id,
+                resume_from,
+            )
 
         batch_start = 0
         while batch_start < len(all_rows):
@@ -487,7 +534,8 @@ async def _import_run_async(
         result_buf = io.StringIO()
         result_writer = csv.writer(result_buf)
         result_writer.writerow(["line", "status", "record_id", "error_message"])
-        result_writer.writerows(result_rows)
+        # error_message can echo user-supplied cell values.
+        result_writer.writerows(_safe_cells(r) for r in result_rows)
         result_bytes = result_buf.getvalue().encode("utf-8")
 
         key_hint = f"csv-import-result-{record_type}.csv"

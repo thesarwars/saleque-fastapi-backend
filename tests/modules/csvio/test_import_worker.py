@@ -235,13 +235,14 @@ async def test_import_creates_leads() -> None:
 
     suffix = uuid.uuid4().hex[:6]
     csv_content = (
-        "full_name,email,status\n"
-        f"Alice Smith,alice-{suffix}@test.com,Natural\n"
-        f"Bob Jones,bob-{suffix}@test.com,Hot\n"
+        "first_name,last_name,email,status\n"
+        f"Alice,Smith,alice-{suffix}@test.com,Natural\n"
+        f"Bob,Jones,bob-{suffix}@test.com,Hot\n"
     )
     upload_token = _save_csv(csv_content, ws_id, "lead")
     mappings = [
-        {"column": "full_name", "target": "full_name"},
+        {"column": "first_name", "target": "first_name"},
+        {"column": "last_name", "target": "last_name"},
         {"column": "email", "target": "email"},
         {"column": "status", "target": "status"},
     ]
@@ -294,7 +295,7 @@ async def test_import_creates_leads() -> None:
 @pytest.mark.asyncio
 @pytest.mark.integration
 async def test_import_malformed_row_continues() -> None:
-    """A row missing required full_name → error captured; other rows still created."""
+    """A row missing the required name parts → error captured; other rows still created."""
     factory = _make_factory()
     org_id = ws_id = user_id = None
     job_id = None
@@ -305,16 +306,17 @@ async def test_import_malformed_row_continues() -> None:
         job_id = await _insert_csv_job(session, org_id=org_id, ws_id=ws_id, user_id=user_id)
 
     suffix = uuid.uuid4().hex[:6]
-    # Row 1: valid; Row 2: missing full_name (malformed); Row 3: valid.
+    # Row 1: valid; Row 2: missing name parts (malformed); Row 3: valid.
     csv_content = (
-        "full_name,email\n"
-        f"Valid One,valid1-{suffix}@test.com\n"
-        f",malformed-{suffix}@test.com\n"
-        f"Valid Three,valid3-{suffix}@test.com\n"
+        "first_name,last_name,email\n"
+        f"Valid,One,valid1-{suffix}@test.com\n"
+        f",,malformed-{suffix}@test.com\n"
+        f"Valid,Three,valid3-{suffix}@test.com\n"
     )
     upload_token = _save_csv(csv_content, ws_id, "lead")
     mappings = [
-        {"column": "full_name", "target": "full_name"},
+        {"column": "first_name", "target": "first_name"},
+        {"column": "last_name", "target": "last_name"},
         {"column": "email", "target": "email"},
     ]
 
@@ -351,7 +353,7 @@ async def test_import_malformed_row_continues() -> None:
         error_rows = [r for r in rows if r["status"] == "error"]
         assert len(error_rows) == 1
         assert error_rows[0]["line"] == "2"
-        assert "full_name" in error_rows[0]["error_message"].lower()
+        assert "first_name" in error_rows[0]["error_message"].lower()
 
     finally:
         async with _new_session() as session, session.begin():
@@ -380,13 +382,14 @@ async def test_import_dedupe_skip_lead() -> None:
     suffix = uuid.uuid4().hex[:6]
     email = f"deduped-{suffix}@test.com"
     csv_content = (
-        "full_name,email\n"
-        f"Alice Dup,{email}\n"
-        f"Alice Dup Again,{email}\n"
+        "first_name,last_name,email\n"
+        f"Alice,Dup,{email}\n"
+        f"Alice,DupAgain,{email}\n"
     )
     upload_token = _save_csv(csv_content, ws_id, "lead")
     mappings = [
-        {"column": "full_name", "target": "full_name"},
+        {"column": "first_name", "target": "first_name"},
+        {"column": "last_name", "target": "last_name"},
         {"column": "email", "target": "email"},
     ]
 
@@ -583,12 +586,13 @@ async def test_import_custom_fields_and_tags() -> None:
 
     suffix = uuid.uuid4().hex[:6]
     csv_content = (
-        f"full_name,email,Lead Score,tags\n"
-        f"CF Lead,cflead-{suffix}@test.com,99,vip;priority\n"
+        f"first_name,last_name,email,Lead Score,tags\n"
+        f"CF,Lead,cflead-{suffix}@test.com,99,vip;priority\n"
     )
     upload_token = _save_csv(csv_content, ws_id, "lead")
     mappings = [
-        {"column": "full_name", "target": "full_name"},
+        {"column": "first_name", "target": "first_name"},
+        {"column": "last_name", "target": "last_name"},
         {"column": "email", "target": "email"},
         {"column": "Lead Score", "target": f"cf:{cf_id}"},
         {"column": "tags", "target": "tags"},
@@ -667,6 +671,97 @@ async def test_import_custom_fields_and_tags() -> None:
 
 
 # ---------------------------------------------------------------------------
+# Test 7b: a retried import resumes instead of re-importing
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.integration
+async def test_retry_resumes_after_already_imported_rows() -> None:
+    """Celery retries re-run the task from the top.
+
+    Each batch commits its rows and its progress counts in one transaction, so
+    job.processed counts rows already durably imported. A retry must skip them:
+    leads dedupe on email, but deals never dedupe and would double-insert.
+    """
+    factory = _make_factory()
+    org_id = ws_id = user_id = None
+    job_id = None
+
+    async with _new_session() as session, session.begin():
+        await _set_bypass(session)
+        org_id, ws_id, user_id = await _insert_parents(session)
+        job_id = await _insert_csv_job(session, org_id=org_id, ws_id=ws_id, user_id=user_id)
+        # Simulate a first attempt that committed the first two rows and died.
+        await session.execute(
+            text(
+                "UPDATE csv_jobs SET processed = 2, created = 2 WHERE id = :id"
+            ),
+            {"id": job_id},
+        )
+
+    suffix = uuid.uuid4().hex[:6]
+    csv_content = (
+        "first_name,last_name,email\n"
+        f"One,Row,one-{suffix}@test.com\n"
+        f"Two,Row,two-{suffix}@test.com\n"
+        f"Three,Row,three-{suffix}@test.com\n"
+    )
+    upload_token = _save_csv(csv_content, ws_id, "lead")
+    mappings = [
+        {"column": "first_name", "target": "first_name"},
+        {"column": "last_name", "target": "last_name"},
+        {"column": "email", "target": "email"},
+    ]
+
+    try:
+        with (
+            patch(_SESSION_FACTORY_PATCH, factory),
+            patch("app.workers.tasks.csvio.set_rls_bypass", return_value=_FAKE_TOKEN),
+            patch("app.workers.tasks.csvio.reset_rls_context"),
+        ):
+            result = await _import_run_async(
+                job_id=str(job_id),
+                organization_id=str(org_id),
+                workspace_id=str(ws_id),
+                user_id=str(user_id),
+                record_type="lead",
+                upload_token=upload_token,
+                mappings=mappings,
+                dedupe_on_match="skip",
+                defaults={},
+                task=_TASK,
+            )
+
+        # Only the third row ran this attempt; counters carry across attempts.
+        assert result["processed"] == 3
+        assert result["created"] == 3  # 2 seeded from the earlier attempt + 1 now
+
+        # Exactly one lead exists for the rows this attempt handled, and the
+        # first two were NOT re-inserted.
+        async with _new_session() as session, session.begin():
+            await _set_bypass(session)
+            count = await session.scalar(
+                text("SELECT count(*) FROM leads WHERE workspace_id = :ws"),
+                {"ws": ws_id},
+            )
+        assert count == 1
+
+        from app.modules.attachment.storage import get_storage
+        data = get_storage().open(result["result_key"])
+        rows = list(csv.DictReader(io.StringIO(data.decode("utf-8"))))
+        assert len(rows) == 3
+        assert [r["status"] for r in rows] == ["skipped", "skipped", "created"]
+        assert "already imported" in rows[0]["error_message"]
+        assert rows[2]["record_id"] != ""
+
+    finally:
+        async with _new_session() as session, session.begin():
+            await _set_bypass(session)
+            await _cleanup(session, ws_id=ws_id, org_id=org_id, user_id=user_id)
+
+
+# ---------------------------------------------------------------------------
 # Test 7: result CSV has correct column headers
 # ---------------------------------------------------------------------------
 
@@ -686,12 +781,13 @@ async def test_result_csv_columns() -> None:
 
     suffix = uuid.uuid4().hex[:6]
     csv_content = (
-        "full_name,email\n"
-        f"Result Test,rt-{suffix}@test.com\n"
+        "first_name,last_name,email\n"
+        f"Result,Test,rt-{suffix}@test.com\n"
     )
     upload_token = _save_csv(csv_content, ws_id, "lead")
     mappings = [
-        {"column": "full_name", "target": "full_name"},
+        {"column": "first_name", "target": "first_name"},
+        {"column": "last_name", "target": "last_name"},
         {"column": "email", "target": "email"},
     ]
 

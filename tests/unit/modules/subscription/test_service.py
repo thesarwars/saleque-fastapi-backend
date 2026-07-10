@@ -73,12 +73,21 @@ _FAKE_CREDIT_SUMMARY = CreditSummaryOut(
 
 @dataclass
 class FakeOrg:
-    """Minimal stand-in satisfying the module's structural ``_OrgLike``."""
+    """Minimal stand-in satisfying the module's structural ``_OrgLike``.
+
+    ``owner_user_id`` is NOT part of ``_OrgLike`` (that Protocol is only used
+    for the org objects CALLERS pass in) but IS a real column on the
+    ``Organization`` row returned by ``get_by_stripe_customer_id`` — used by
+    the ``billing.payment_failed`` notification producer to resolve the
+    recipient. Defaults to ``None`` so existing tests that don't care about
+    notifications are unaffected.
+    """
 
     id: uuid.UUID
     name: str = "Acme Inc"
     stripe_customer_id: str | None = None
     default_currency: str = "USD"
+    owner_user_id: uuid.UUID | None = None
 
 
 def _settings() -> Settings:
@@ -564,7 +573,7 @@ async def test_apply_invoice_event_payment_failed_marks_invoice_and_subscription
 
     with patch(_ORG_SVC) as MockOrgSvc:
         MockOrgSvc.return_value = _org_service_mock(org)
-        await svc.apply_invoice_event(event)
+        new_notif_ids = await svc.apply_invoice_event(event)
 
     invoice_kwargs = svc._invoices.upsert.await_args.kwargs
     assert invoice_kwargs["status"] == "failed"
@@ -575,6 +584,68 @@ async def test_apply_invoice_event_payment_failed_marks_invoice_and_subscription
     assert sub_kwargs["status"] == "past_due"
     assert sub_kwargs["stripe_subscription_id"] == "sub_1"
     assert sub_kwargs["plan_id"] == "gold"
+
+    # FakeOrg here has no owner_user_id set — no notification is produced.
+    assert new_notif_ids == []
+
+
+@pytest.mark.asyncio
+async def test_apply_invoice_event_payment_failed_notifies_owner() -> None:
+    """EPIC-11: invoice.payment_failed produces a billing.payment_failed
+    notification for the org owner, idempotent on the invoice id."""
+    svc = _service()
+    org_id = uuid.uuid7()
+    owner_id = uuid.uuid7()
+    ws_id = uuid.uuid7()
+    org = FakeOrg(id=org_id, stripe_customer_id="cus_1", owner_user_id=owner_id)
+    invoice = _fake_invoice(invoice_id="in_9", customer_id="cus_1", subscription=None)
+    event = _fake_event("invoice.payment_failed", invoice)
+
+    new_id = uuid.uuid7()
+    workspace = SimpleNamespace(id=ws_id, is_default=True)
+
+    with (
+        patch(_ORG_SVC) as MockOrgSvc,
+        patch("app.modules.notification.service.NotificationService") as MockNotifSvc,
+    ):
+        org_instance = _org_service_mock(org)
+        org_instance.list_workspaces_for_org = AsyncMock(return_value=[workspace])
+        MockOrgSvc.return_value = org_instance
+
+        notif_instance = AsyncMock()
+        notif_instance.create = AsyncMock(return_value=[new_id])
+        MockNotifSvc.return_value = notif_instance
+
+        new_notif_ids = await svc.apply_invoice_event(event)
+
+    assert new_notif_ids == [new_id]
+    notif_instance.create.assert_awaited_once()
+    call_kwargs = notif_instance.create.await_args.kwargs
+    assert call_kwargs["event_kind"] == "billing.payment_failed"
+    assert call_kwargs["recipients"] == [owner_id]
+    assert call_kwargs["workspace_id"] == ws_id
+    assert call_kwargs["dedup_key"] == "billing.payment_failed:in_9"
+
+
+@pytest.mark.asyncio
+async def test_apply_invoice_event_payment_failed_no_owner_notifies_no_one() -> None:
+    """An org with no owner (defensive — owner_user_id is NOT NULL in the
+    real schema) produces no notification, without raising."""
+    svc = _service()
+    org = FakeOrg(id=uuid.uuid7(), stripe_customer_id="cus_1", owner_user_id=None)
+    invoice = _fake_invoice(invoice_id="in_10", customer_id="cus_1", subscription=None)
+    event = _fake_event("invoice.payment_failed", invoice)
+
+    with (
+        patch(_ORG_SVC) as MockOrgSvc,
+        patch("app.modules.notification.service.NotificationService") as MockNotifSvc,
+    ):
+        MockOrgSvc.return_value = _org_service_mock(org)
+
+        new_notif_ids = await svc.apply_invoice_event(event)
+        MockNotifSvc.assert_not_called()
+
+    assert new_notif_ids == []
 
 
 @pytest.mark.asyncio

@@ -54,7 +54,7 @@ from app.modules.csvio import mapping as csv_mapping
 from app.modules.csvio import parsing as csv_parsing
 from app.modules.csvio import validation as csv_validation
 from app.modules.csvio.schemas import (
-    ColumnMapping,
+    SuggestedMapping,
     CsvJobOut,
     ExportRunIn,
     ImportDiscardIn,
@@ -80,6 +80,9 @@ _VALID_RECORD_TYPES = {"leads", "accounts", "deals"}
 _PLURAL_TO_SINGULAR = {"leads": "lead", "accounts": "account", "deals": "deal"}
 
 _EXPORT_UPLOAD_SIZE_LIMIT = 10 * 1024 * 1024  # 10 MB
+# The upload UI promises "Max 10 MB · 10,000 rows"; a wide-but-short file can
+# sit under the byte cap and still carry far more rows than that.
+_MAX_IMPORT_ROWS = 10_000
 
 
 def _singular(record_type: str) -> str:
@@ -422,6 +425,14 @@ async def import_preview(
     except ValueError as exc:
         raise AppError("E_VALIDATION", str(exc), status_code=400) from exc
 
+    if total_rows > _MAX_IMPORT_ROWS:
+        raise AppError(
+            "E_VALIDATION",
+            f"File has {total_rows:,} rows; the limit is {_MAX_IMPORT_ROWS:,}. "
+            "Split it into smaller files and import them one at a time.",
+            status_code=400,
+        )
+
     # Build custom-field label map for suggestions.
     cf_svc = CustomFieldService(session)
     cf_list = await cf_svc.list_fields(
@@ -432,7 +443,7 @@ async def import_preview(
     }
 
     raw_suggestions = csv_mapping.suggest_mappings(singular, columns, cf_labels, sample_rows=sample)
-    suggested_mappings = [ColumnMapping(**m) for m in raw_suggestions]
+    suggested_mappings = [SuggestedMapping(**m) for m in raw_suggestions]
 
     # Persist uploaded bytes so /import/run can stream from storage.  The
     # upload is registered as a (temporary) workspace file via the attachment

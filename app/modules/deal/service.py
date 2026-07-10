@@ -6,6 +6,7 @@ import uuid
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.csv_coerce import parse_amount_to_cents
+from app.core.csv_enums import DEAL_PRIORITY_SYNONYMS, coerce_enum
 from app.core.exceptions import AppError
 from app.core.schemas import AggregationSpec, AggRow, AggTotals
 from app.modules.deal.models import Deal
@@ -23,6 +24,44 @@ from app.modules.deal.schemas import (
 )
 from app.modules.tag.repository import TagRepository
 from app.modules.tag.schemas import TagOut
+
+
+async def _notify_deal_stage_changed(
+    session: AsyncSession,
+    *,
+    deal: Deal,
+    actor_id: uuid.UUID,
+    workspace_id: uuid.UUID,
+) -> list[uuid.UUID]:
+    """Create a deal.stage_changed notification for the deal owner.
+
+    Excludes the actor (no self-notification when the owner changes their
+    own deal's stage). Returns the list of newly-inserted notification ids
+    (may be empty). Uses NotificationService (service surface only — no
+    direct ORM/repo imports), mirroring the task.assigned producer in
+    app/modules/task/service.py.
+    """
+    owner = deal.owner_user_id
+    if owner is None or owner == actor_id:
+        return []
+
+    from app.modules.notification.service import NotificationService  # noqa: PLC0415
+
+    notif_svc = NotificationService(session)
+    return await notif_svc.create(
+        event_kind="deal.stage_changed",
+        payload={
+            "deal_id": str(deal.id),
+            "name": deal.name,
+            "stage_id": str(deal.stage_id),
+            "changed_by": str(actor_id),
+        },
+        recipients=[owner],
+        channels=["in_app", "email"],
+        dedup_key=f"deal.stage_changed:{deal.id}:{deal.stage_id}",
+        workspace_id=workspace_id,
+        deep_link=f"/deals/{deal.id}",
+    )
 
 
 class DealService:
@@ -249,9 +288,12 @@ class DealService:
         if stage_obj is None:
             return ("error", None, "no stage available in the resolved pipeline")
 
-        priority = values.get("priority") or "Medium"
-        if priority not in VALID_PRIORITIES:
-            priority = "Medium"
+        priority, _known = coerce_enum(
+            values.get("priority"),
+            valid=VALID_PRIORITIES,
+            default="Medium",
+            synonyms=DEAL_PRIORITY_SYNONYMS,
+        )
 
         extra_errors: list[str] = []
 
@@ -382,7 +424,13 @@ class DealService:
         if_match: datetime.datetime | None = None,
         is_manager: bool = False,
         caller_user_id: uuid.UUID | None = None,
-    ) -> Deal:
+    ) -> tuple[Deal, list[uuid.UUID]]:
+        """Update a deal and, on a stage change, notify the deal owner.
+
+        Returns (deal, new_notification_ids). new_notification_ids may be
+        empty. Callers MUST enqueue fanout POST-COMMIT by calling
+        NotificationService.enqueue_fanout(new_notification_ids).
+        """
         deal = await self._get_or_404(deal_id, workspace_id)
 
         # HIGH-2: members may only mutate their own deals
@@ -406,7 +454,7 @@ class DealService:
 
         if not updates:
             await self._enrich_deal(deal, workspace_id)
-            return deal
+            return deal, []
 
         if if_match is not None:
             result = await self._repo.update_with_if_match(deal, if_match, **updates)
@@ -422,7 +470,20 @@ class DealService:
             deal = await self._repo.update(deal, **updates)
 
         await self._enrich_deal(deal, workspace_id)
-        return deal
+
+        # Produce a stage-change notification for the same criterion the
+        # deal endpoint already uses to audit/dispatch DEAL_STAGE_CHANGED —
+        # "stage_id" present in the patch (see app/modules/deal/api/internal.py).
+        new_notif_ids: list[uuid.UUID] = []
+        if "stage_id" in updates and caller_user_id is not None:
+            new_notif_ids = await _notify_deal_stage_changed(
+                self._session,
+                deal=deal,
+                actor_id=caller_user_id,
+                workspace_id=workspace_id,
+            )
+
+        return deal, new_notif_ids
 
     async def delete(
         self,

@@ -148,24 +148,13 @@ async def test_update_without_name_fields_does_not_touch_full_name(
 
 
 @pytest.mark.asyncio
-async def test_import_row_splits_mapped_full_name_column(mock_session: AsyncMock) -> None:
-    """Only a full_name column is mapped — split via split_full_name.
+async def test_import_row_ignores_a_full_name_column(mock_session: AsyncMock) -> None:
+    """full_name is derived, not importable — the CSV must carry both name parts.
 
-    New two-part rule: first token -> first_name, everything after -> last_name.
+    (LeadService.import_csv, the legacy direct-upload endpoint, still splits a
+    single name column; only the mapped wizard import requires the pair.)
     """
     svc = LeadService(mock_session)
-    svc._repo.find_by_email = AsyncMock(return_value=None)
-    svc._repo.find_by_name_account = AsyncMock(return_value=None)
-
-    created_leads: list = []
-    real_create = svc._repo.create
-
-    async def _capture_create(**kwargs):
-        lead = await real_create(**kwargs)
-        created_leads.append(lead)
-        return lead
-
-    svc._repo.create = _capture_create
 
     status, record_id, error = await svc.import_row(
         {"full_name": "Mary Jane Watson"},
@@ -174,18 +163,64 @@ async def test_import_row_splits_mapped_full_name_column(mock_session: AsyncMock
         owner_user_id=uuid.uuid7(),
     )
 
-    assert status == "created"
-    assert error is None
-    assert len(created_leads) == 1
-    lead = created_leads[0]
-    assert lead.first_name == "Mary"
-    assert lead.last_name == "Jane Watson"
-    assert lead.full_name == "Mary Jane Watson"
+    assert status == "error"
+    assert record_id is None
+    assert error == "first_name and last_name are required"
 
 
 @pytest.mark.asyncio
-async def test_import_row_prefers_explicit_first_last_columns(mock_session: AsyncMock) -> None:
-    """Explicit first_name/last_name columns win over a (missing) full_name column."""
+async def test_import_row_requires_both_name_parts(mock_session: AsyncMock) -> None:
+    """first_name alone is not enough — last_name is required too."""
+    svc = LeadService(mock_session)
+
+    status, _record_id, error = await svc.import_row(
+        {"first_name": "Peter"},
+        organization_id=uuid.uuid7(),
+        workspace_id=uuid.uuid7(),
+        owner_user_id=uuid.uuid7(),
+    )
+
+    assert status == "error"
+    assert error == "first_name and last_name are required"
+
+
+@pytest.mark.asyncio
+async def test_import_row_requires_an_email_or_a_phone(mock_session: AsyncMock) -> None:
+    """The write path enforces the contact rule, not just the preview validator."""
+    svc = LeadService(mock_session)
+
+    status, record_id, error = await svc.import_row(
+        {"first_name": "Peter", "last_name": "Parker"},
+        organization_id=uuid.uuid7(),
+        workspace_id=uuid.uuid7(),
+        owner_user_id=uuid.uuid7(),
+    )
+
+    assert status == "error"
+    assert record_id is None
+    assert error == "a lead needs an email or a phone"
+
+
+@pytest.mark.asyncio
+async def test_import_row_accepts_a_phone_without_an_email(mock_session: AsyncMock) -> None:
+    svc = LeadService(mock_session)
+    svc._repo.find_by_email = AsyncMock(return_value=None)
+    svc._repo.find_by_name_account = AsyncMock(return_value=None)
+
+    status, _record_id, error = await svc.import_row(
+        {"first_name": "Peter", "last_name": "Parker", "phone": "+8801712345678"},
+        organization_id=uuid.uuid7(),
+        workspace_id=uuid.uuid7(),
+        owner_user_id=uuid.uuid7(),
+    )
+
+    assert status == "created"
+    assert error is None
+
+
+@pytest.mark.asyncio
+async def test_import_row_composes_full_name_from_the_pair(mock_session: AsyncMock) -> None:
+    """Explicit first_name/last_name columns compose the derived full_name."""
     svc = LeadService(mock_session)
     svc._repo.find_by_email = AsyncMock(return_value=None)
     svc._repo.find_by_name_account = AsyncMock(return_value=None)
@@ -201,7 +236,7 @@ async def test_import_row_prefers_explicit_first_last_columns(mock_session: Asyn
     svc._repo.create = _capture_create
 
     status, record_id, error = await svc.import_row(
-        {"first_name": "Peter", "last_name": "Parker"},
+        {"first_name": "Peter", "last_name": "Parker", "email": "peter@dailybugle.com"},
         organization_id=uuid.uuid7(),
         workspace_id=uuid.uuid7(),
         owner_user_id=uuid.uuid7(),
@@ -229,7 +264,7 @@ async def test_import_row_missing_name_is_error(mock_session: AsyncMock) -> None
 
     assert status == "error"
     assert record_id is None
-    assert error == "full_name is required"
+    assert error == "first_name and last_name are required"
 
 
 # ---------------------------------------------------------------------------

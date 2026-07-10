@@ -9,6 +9,7 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.csv_coerce import parse_amount_to_cents
+from app.core.csv_enums import LEAD_STATUS_SYNONYMS, coerce_enum
 from app.core.exceptions import AppError
 from app.core.name_utils import compose_full_name, split_full_name
 from app.core.schemas import AggregationSpec, AggRow, AggTotals
@@ -72,6 +73,7 @@ class LeadService:
         account_id: uuid.UUID | None = None,
         tag_id: uuid.UUID | None = None,
         q: str | None = None,
+        sort: str = "updated_at",
         cursor: str | None = None,
         limit: int = 20,
     ) -> LeadListOut:
@@ -83,6 +85,7 @@ class LeadService:
             account_id=account_id,
             tag_id=tag_id,
             q=q,
+            sort=sort,
             cursor=cursor,
             limit=limit,
         )
@@ -523,22 +526,25 @@ class LeadService:
         to the error message but the row stays created/updated.
         tags: list of tag names to apply — best-effort (auto-create if absent).
         """
-        # Explicit first_name/last_name columns take priority over a mapped
-        # full_name column (see csvio/mapping.py BUILTIN_FIELDS["lead"]).
+        # Leads store first_name/last_name; full_name is derived. The importer
+        # maps the two parts separately (see csvio/mapping.py BUILTIN_FIELDS["lead"]).
         first_name = (values.get("first_name") or "").strip()
         last_name = (values.get("last_name") or "").strip()
-        if first_name and last_name:
-            full_name = compose_full_name(first_name, last_name)
-        else:
-            full_name = (values.get("full_name") or "").strip()
-            if not full_name:
-                return ("error", None, "full_name is required")
-            first_name, last_name = split_full_name(full_name)
+        if not (first_name and last_name):
+            return ("error", None, "first_name and last_name are required")
+        full_name = compose_full_name(first_name, last_name)
 
         email = (values.get("email") or "").strip().lower() or None
-        status = values.get("status") or "Natural"
-        if status not in VALID_STATUSES:
-            status = "Natural"
+        phone = (values.get("phone") or "").strip() or None
+        if not (email or phone):
+            return ("error", None, "a lead needs an email or a phone")
+
+        status, _known = coerce_enum(
+            values.get("status"),
+            valid=VALID_STATUSES,
+            default="Natural",
+            synonyms=LEAD_STATUS_SYNONYMS,
+        )
         deal_potential_cents = parse_amount_to_cents(values.get("deal_potential_cents"))
 
         fields = dict(
@@ -548,7 +554,7 @@ class LeadService:
             company_name=values.get("company_name") or None,
             title=values.get("title") or None,
             email=email,
-            phone=values.get("phone") or None,
+            phone=phone,
             linkedin_url=values.get("linkedin_url") or None,
             status=status,
             source=values.get("source") or None,

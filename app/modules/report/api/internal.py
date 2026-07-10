@@ -21,7 +21,8 @@ from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.dependencies import get_access_claims, get_current_user, get_db, get_redis_dep
-from app.core.permissions import require
+from app.core.exceptions import AppError
+from app.core.permissions import has_permission, require
 from app.core.security import AccessClaims
 from app.modules.auth.models import User
 from app.modules.report.schemas import (
@@ -73,6 +74,19 @@ async def create_report(
     claims: Annotated[AccessClaims, Depends(get_access_claims)],
     session: Annotated[AsyncSession, Depends(get_db)],
 ) -> ReportOut:
+    # Permission Model (dev-docs specs/schemas/reports.md): create:report:own
+    # reports always start as visibility="private"; publishing directly to
+    # visibility="workspace" is a manage:report:workspace action. Enforce here
+    # per the service layer's documented contract (ReportService.create_report).
+    if payload.visibility == "workspace" and not has_permission(
+        claims.roles, "manage:report:workspace"
+    ):
+        raise AppError(
+            "E_PERM_DENIED",
+            "Creating a workspace-visible report requires the "
+            "manage:report:workspace permission. Save it as private instead.",
+            status_code=403,
+        )
     svc = ReportService(session)
     report = await svc.create_report(
         organization_id=uuid.UUID(claims.org_id),

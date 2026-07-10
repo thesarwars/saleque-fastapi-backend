@@ -7,6 +7,7 @@ import uuid
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.csv_coerce import parse_amount_to_cents, parse_int
+from app.core.csv_enums import ACCOUNT_STATUS_SYNONYMS, coerce_enum
 from app.core.exceptions import AppError
 from app.modules.account.models import Account
 from app.modules.account.repository import AccountRepository
@@ -463,9 +464,12 @@ class AccountService:
         if not name:
             return ("error", None, "name is required")
 
-        status = values.get("status") or "Seed"
-        if status not in VALID_STATUSES:
-            status = "Seed"
+        status, _known = coerce_enum(
+            values.get("status"),
+            valid=VALID_STATUSES,
+            default="Seed",
+            synonyms=ACCOUNT_STATUS_SYNONYMS,
+        )
 
         fields = dict(
             name=name,
