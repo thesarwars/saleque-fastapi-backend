@@ -5,7 +5,7 @@ from __future__ import annotations
 import uuid
 
 from sqlalchemy import Index, Integer, Text
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
@@ -81,3 +81,10 @@ class CsvJob(Base, UUIDPrimaryKey, Timestamped):
 
     result_storage_key: Mapped[str | None] = mapped_column(Text, nullable=True)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    # Everything needed to run an import again. The task's arguments otherwise
+    # live only in the Celery message, which dies with the task, so a failed
+    # import could not be retried without re-uploading and remapping.
+    # Null for exports, and for imports created before migration 036.
+    upload_token: Mapped[str | None] = mapped_column(Text, nullable=True)
+    import_config: Mapped[dict | None] = mapped_column(JSONB, nullable=True)

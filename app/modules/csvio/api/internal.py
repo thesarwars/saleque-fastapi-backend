@@ -150,6 +150,16 @@ def _job_out(job) -> CsvJobOut:  # noqa: ANN001 — CsvJob ORM row
         public = storage.public_url(job.result_storage_key)
         download_url = public if public is not None else f"/api/internal/jobs/{job.id}/download"
 
+    # Imports from before migration 036 kept no settings, so they cannot be
+    # replayed. The source file is checked when the retry is actually requested;
+    # a stat call per row of the job list would be too expensive here.
+    can_retry = (
+        job.kind == "import"
+        and job.status == "failed"
+        and bool(job.upload_token)
+        and bool(job.import_config)
+    )
+
     return CsvJobOut(
         id=job.id,
         kind=job.kind,
@@ -164,6 +174,7 @@ def _job_out(job) -> CsvJobOut:  # noqa: ANN001 — CsvJob ORM row
         error=job.error,
         download_url=download_url,
         error_message=job.error_message,
+        can_retry=can_retry,
         created_at=job.created_at,
         updated_at=job.updated_at,
     )
@@ -518,6 +529,19 @@ async def import_run(
     token = body.upload_token
     _guard_upload_token(token, ws_id)
 
+    # Everything the task needs, kept on the job so a failed run can be retried
+    # without re-uploading and remapping. Row numbers are dict keys, so they go
+    # over JSON as strings — exactly as they reach the Celery task.
+    import_config = {
+        "mappings": [m.model_dump() for m in body.mappings],
+        "dedupe_on_match": body.dedupe.on_match,
+        "defaults": body.defaults,
+        "no_header": body.no_header,
+        "sheet": body.sheet,
+        "row_edits": {str(k): v for k, v in body.row_edits.items()},
+        "deleted_rows": body.deleted_rows,
+    }
+
     svc = CsvJobService(session)
     job = await svc.create_job(
         kind="import",
@@ -526,6 +550,8 @@ async def import_run(
         workspace_id=ws_id,
         created_by=user_id,
         name=(body.name or "").strip() or None,
+        upload_token=token,
+        import_config=import_config,
     )
     # The uploaded CSV is now in use: make its file-library entry permanent
     # (it was registered temporary at /import/preview) and give it the
@@ -546,13 +572,57 @@ async def import_run(
         user_id=str(user_id),
         record_type=singular,
         upload_token=token,
-        mappings=[m.model_dump() for m in body.mappings],
-        dedupe_on_match=body.dedupe.on_match,
-        defaults=body.defaults,
-        no_header=body.no_header,
-        sheet=body.sheet,
-        row_edits={str(k): v for k, v in body.row_edits.items()},
-        deleted_rows=body.deleted_rows,
+        **import_config,
+    )
+
+    return JobEnqueueOut(job_id=job.id, status="pending")
+
+
+@record_router.post(
+    "/{record_type}/import/jobs/{job_id}/retry",
+    status_code=202,
+    response_model=JobEnqueueOut,
+)
+async def import_retry(
+    record_type: str,
+    job_id: uuid.UUID,
+    user: Annotated[User, Depends(get_current_user)],  # noqa: ARG001
+    claims: Annotated[AccessClaims, Depends(get_access_claims)],
+    session: Annotated[AsyncSession, Depends(get_db)],
+) -> JobEnqueueOut:
+    """Run a failed import again, reusing its stored file and column mapping.
+
+    The worker resumes after the rows an earlier attempt committed, so a retry
+    of a partially-imported job does not duplicate them.
+    """
+    _guard_record_type(record_type)
+    singular = _singular(record_type)
+    _require_perm(claims, f"create:{singular}")
+
+    ws_id = uuid.UUID(claims.workspace_id)
+    svc = CsvJobService(session)
+
+    # Validate before touching the row: a mapping is worthless without the file
+    # it was mapped against, and a rejected retry must leave the job failed.
+    job = await svc.load_retryable_import(job_id, ws_id)
+    if not get_storage().exists(job.upload_token):
+        raise AppError(
+            "E_VALIDATION",
+            "The uploaded file is no longer available — please upload it again",
+            status_code=422,
+        )
+
+    job = await svc.requeue_import(job_id, ws_id)
+    await session.commit()
+
+    import_run_task.delay(
+        job_id=str(job.id),
+        organization_id=str(job.organization_id),
+        workspace_id=str(job.workspace_id),
+        user_id=str(job.created_by),
+        record_type=job.record_type,
+        upload_token=job.upload_token,
+        **job.import_config,
     )
 
     return JobEnqueueOut(job_id=job.id, status="pending")

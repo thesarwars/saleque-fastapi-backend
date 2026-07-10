@@ -34,6 +34,8 @@ class CsvJobRepository:
         kind: str,
         record_type: str,
         name: str | None = None,
+        upload_token: str | None = None,
+        import_config: dict | None = None,
     ) -> CsvJob:
         """Insert a new csv_jobs row in 'pending' state and return it."""
         job = CsvJob(
@@ -43,6 +45,8 @@ class CsvJobRepository:
             kind=kind,
             record_type=record_type,
             name=name,
+            upload_token=upload_token,
+            import_config=import_config,
         )
         self._session.add(job)
         await self._session.flush()
@@ -95,6 +99,22 @@ class CsvJobRepository:
     # ------------------------------------------------------------------
     # Status transitions
     # ------------------------------------------------------------------
+
+    async def requeue(self, job_id: uuid.UUID, workspace_id: uuid.UUID) -> CsvJob | None:
+        """Put a failed job back to 'pending' and clear its error.
+
+        Counters are left alone on purpose: ``processed`` is what the worker
+        resumes from, so a retry skips the rows an earlier attempt committed
+        instead of importing them twice.
+        """
+        stmt = (
+            update(CsvJob)
+            .where(CsvJob.id == job_id, CsvJob.workspace_id == workspace_id)
+            .values(status="pending", error_message=None)
+            .returning(CsvJob)
+        )
+        result = await self._session.execute(stmt)
+        return result.scalars().first()
 
     async def update_status(
         self,

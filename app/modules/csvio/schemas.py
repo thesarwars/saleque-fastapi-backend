@@ -71,6 +71,9 @@ class CsvJobOut(BaseModel):
     # Computed / nullable
     download_url: str | None = None
     error_message: str | None
+    # True when this failed import kept its file and mapping, so the wizard can
+    # offer a Retry rather than making the user upload and remap again.
+    can_retry: bool = False
 
     created_at: datetime.datetime
     updated_at: datetime.datetime

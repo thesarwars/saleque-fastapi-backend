@@ -48,6 +48,8 @@ class CsvJobService:
         kind: str,
         record_type: str,
         name: str | None = None,
+        upload_token: str | None = None,
+        import_config: dict | None = None,
     ) -> CsvJob:
         """Create a new csv_jobs row in 'pending' state.
 
@@ -66,6 +68,10 @@ class CsvJobService:
         name:
             Optional display name for the job (e.g. the uploaded file's
             name); stored as-is, NULL when omitted.
+        upload_token / import_config:
+            Imports only — everything needed to run this job again. Without
+            them a failed import cannot be retried, because the task's
+            arguments live only in the Celery message.
 
         Returns
         -------
@@ -79,6 +85,8 @@ class CsvJobService:
             kind=kind,
             record_type=record_type,
             name=name,
+            upload_token=upload_token,
+            import_config=import_config,
         )
 
     # ------------------------------------------------------------------
@@ -170,6 +178,50 @@ class CsvJobService:
             raise AppError("E_NOT_FOUND", "CSV job not found", status_code=404)
 
         job = await self._repo.update_status(job_id, workspace_id, status="completed")
+        if job is None:
+            raise AppError("E_NOT_FOUND", "CSV job not found", status_code=404)
+        return job
+
+    async def load_retryable_import(
+        self, job_id: uuid.UUID, workspace_id: uuid.UUID
+    ) -> CsvJob:
+        """Fetch a job that may be run again, or explain why it may not.
+
+        Reads only. Refuses anything it could not faithfully replay, rather
+        than importing something the user did not ask for:
+
+        * only an import, and only one that failed — a completed job would
+          duplicate rows, a running one is already working;
+        * only a job that recorded its upload token and mapping. Imports from
+          before migration 036 have neither.
+
+        Raises
+        ------
+        AppError(E_NOT_FOUND, 404)     the job is not in this workspace
+        AppError(E_CONFLICT, 409)      the job is not a failed import
+        AppError(E_VALIDATION, 422)    the job predates retry support
+        """
+        job = await self.get_job(job_id, workspace_id)
+
+        if job.kind != "import":
+            raise AppError("E_CONFLICT", "Only an import can be retried", status_code=409)
+        if job.status != "failed":
+            raise AppError(
+                "E_CONFLICT",
+                f"Only a failed import can be retried; this one is {job.status}",
+                status_code=409,
+            )
+        if not job.upload_token or not job.import_config:
+            raise AppError(
+                "E_VALIDATION",
+                "This import predates retry support — please upload the file again",
+                status_code=422,
+            )
+        return job
+
+    async def requeue_import(self, job_id: uuid.UUID, workspace_id: uuid.UUID) -> CsvJob:
+        """Put a validated job back to 'pending'; the caller enqueues after commit."""
+        job = await self._repo.requeue(job_id, workspace_id)
         if job is None:
             raise AppError("E_NOT_FOUND", "CSV job not found", status_code=404)
         return job
