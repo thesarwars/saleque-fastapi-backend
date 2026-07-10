@@ -180,6 +180,79 @@ async def test_post_export_unknown_type_returns_422() -> None:
 
 
 @pytest.mark.asyncio
+async def test_import_preview_rejects_a_file_over_the_row_limit() -> None:
+    """A wide-but-short file can sit under the 10 MB cap yet blow the row limit.
+
+    The upload UI has always promised "10,000 rows"; nothing enforced it.
+    """
+    from app.modules.csvio.api.internal import _MAX_IMPORT_ROWS
+
+    app = _make_app()
+
+    header = b"first_name,last_name,email\n"
+    row = b"Ada,Lovelace,ada@x.io\n"
+    csv_bytes = header + row * (_MAX_IMPORT_ROWS + 1)
+
+    fake_att = MagicMock()
+    fake_att.storage_key = f"{_WS_ID}/fake.csv"
+
+    with patch("app.modules.csvio.api.internal.AttachmentService") as MockAtt:
+        att_svc_inst = AsyncMock()
+        att_svc_inst.store_import_upload.return_value = fake_att
+        MockAtt.return_value = att_svc_inst
+
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.post(
+                "/api/internal/leads/import/preview",
+                files={"file": ("big.csv", csv_bytes, "text/csv")},
+            )
+
+    assert response.status_code == 400
+    assert "10,000" in response.text
+    assert len(csv_bytes) < 10 * 1024 * 1024  # comfortably under the byte cap
+
+
+@pytest.mark.asyncio
+async def test_import_preview_accepts_a_file_at_the_row_limit() -> None:
+    """Boundary: exactly the limit is allowed."""
+    from app.modules.csvio.api.internal import _MAX_IMPORT_ROWS
+
+    app = _make_app()
+
+    header = b"first_name,last_name,email\n"
+    row = b"Ada,Lovelace,ada@x.io\n"
+    csv_bytes = header + row * _MAX_IMPORT_ROWS
+
+    fake_att = MagicMock()
+    fake_att.storage_key = f"{_WS_ID}/fake.csv"
+
+    from app.modules.custom_field.schemas import CustomFieldListOut
+
+    fake_cf_list = MagicMock(spec=CustomFieldListOut)
+    fake_cf_list.items = []
+
+    with (
+        patch("app.modules.csvio.api.internal.AttachmentService") as MockAtt,
+        patch("app.modules.csvio.api.internal.CustomFieldService") as MockCF,
+    ):
+        att_svc_inst = AsyncMock()
+        att_svc_inst.store_import_upload.return_value = fake_att
+        MockAtt.return_value = att_svc_inst
+        cf_svc_inst = AsyncMock()
+        cf_svc_inst.list_fields.return_value = fake_cf_list
+        MockCF.return_value = cf_svc_inst
+
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.post(
+                "/api/internal/leads/import/preview",
+                files={"file": ("ok.csv", csv_bytes, "text/csv")},
+            )
+
+    assert response.status_code == 200
+    assert response.json()["total_rows"] == _MAX_IMPORT_ROWS
+
+
+@pytest.mark.asyncio
 async def test_import_preview_returns_preview() -> None:
     """POST /api/internal/leads/import/preview returns columns+sample+suggested_mappings+upload_token."""
     app = _make_app()

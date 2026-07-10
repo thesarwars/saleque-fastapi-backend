@@ -80,6 +80,9 @@ _VALID_RECORD_TYPES = {"leads", "accounts", "deals"}
 _PLURAL_TO_SINGULAR = {"leads": "lead", "accounts": "account", "deals": "deal"}
 
 _EXPORT_UPLOAD_SIZE_LIMIT = 10 * 1024 * 1024  # 10 MB
+# The upload UI promises "Max 10 MB · 10,000 rows"; a wide-but-short file can
+# sit under the byte cap and still carry far more rows than that.
+_MAX_IMPORT_ROWS = 10_000
 
 
 def _singular(record_type: str) -> str:
@@ -421,6 +424,14 @@ async def import_preview(
         )
     except ValueError as exc:
         raise AppError("E_VALIDATION", str(exc), status_code=400) from exc
+
+    if total_rows > _MAX_IMPORT_ROWS:
+        raise AppError(
+            "E_VALIDATION",
+            f"File has {total_rows:,} rows; the limit is {_MAX_IMPORT_ROWS:,}. "
+            "Split it into smaller files and import them one at a time.",
+            status_code=400,
+        )
 
     # Build custom-field label map for suggestions.
     cf_svc = CustomFieldService(session)
