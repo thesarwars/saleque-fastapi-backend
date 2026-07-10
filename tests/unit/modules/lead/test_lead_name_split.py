@@ -218,6 +218,67 @@ async def test_import_row_accepts_a_phone_without_an_email(mock_session: AsyncMo
     assert error is None
 
 
+async def _import_and_capture(svc: LeadService, values: dict, **kwargs):
+    svc._repo.find_by_email = AsyncMock(return_value=None)
+    svc._repo.find_by_name_account = AsyncMock(return_value=None)
+    created: list = []
+    real_create = svc._repo.create
+
+    async def _capture(**kw):
+        lead = await real_create(**kw)
+        created.append(lead)
+        return lead
+
+    svc._repo.create = _capture
+    await svc.import_row(
+        values,
+        organization_id=uuid.uuid7(),
+        workspace_id=uuid.uuid7(),
+        owner_user_id=uuid.uuid7(),
+        **kwargs,
+    )
+    return created[0]
+
+
+@pytest.mark.asyncio
+async def test_import_row_normalises_a_local_phone_using_the_workspace_region(
+    mock_session: AsyncMock,
+) -> None:
+    lead = await _import_and_capture(
+        LeadService(mock_session),
+        {"first_name": "Peter", "last_name": "Parker", "phone": "01712345678"},
+        default_region="BD",
+    )
+    assert lead.phone == "+8801712345678"
+
+
+@pytest.mark.asyncio
+async def test_import_row_leaves_a_phone_alone_when_the_region_makes_it_invalid(
+    mock_session: AsyncMock,
+) -> None:
+    """A Bangladeshi number in a US workspace must not become a bogus +1."""
+    lead = await _import_and_capture(
+        LeadService(mock_session),
+        {"first_name": "Peter", "last_name": "Parker", "phone": "01712345678"},
+        default_region="US",
+    )
+    assert lead.phone == "01712345678"
+
+
+@pytest.mark.asyncio
+async def test_import_row_normalises_the_linkedin_url(mock_session: AsyncMock) -> None:
+    lead = await _import_and_capture(
+        LeadService(mock_session),
+        {
+            "first_name": "Peter",
+            "last_name": "Parker",
+            "email": "peter@x.io",
+            "linkedin_url": "linkedin.com/in/peter?trk=copy",
+        },
+    )
+    assert lead.linkedin_url == "https://linkedin.com/in/peter"
+
+
 @pytest.mark.asyncio
 async def test_import_row_composes_full_name_from_the_pair(mock_session: AsyncMock) -> None:
     """Explicit first_name/last_name columns compose the derived full_name."""

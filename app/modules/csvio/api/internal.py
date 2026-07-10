@@ -381,6 +381,7 @@ async def import_preview(
     claims: Annotated[AccessClaims, Depends(get_access_claims)],
     session: Annotated[AsyncSession, Depends(get_db)],
     no_header: Annotated[bool, Form()] = False,
+    sheet: Annotated[str | None, Form()] = None,
 ) -> ImportPreviewOut:
     """Parse an uploaded CSV and return columns, sample rows, suggested mappings.
 
@@ -403,24 +404,32 @@ async def import_preview(
             status_code=400,
         )
 
-    # Accept .csv and .xlsx; reject anything else.
+    # Accept .csv, .tsv and .xlsx; reject anything else. A .tsv needs no special
+    # handling — the parser sniffs the delimiter.
     # Use filename extension as primary signal; magic bytes as fallback.
     fname = (file.filename or "").lower()
     is_xlsx = fname.endswith(".xlsx") or csv_parsing.is_xlsx_content(content)
-    is_csv = fname.endswith(".csv")
+    is_csv = fname.endswith((".csv", ".tsv"))
     if not is_xlsx and not is_csv:
         raise AppError(
             "E_VALIDATION",
-            "Only .csv and .xlsx files are supported.",
+            "Only .csv, .tsv and .xlsx files are supported.",
             status_code=400,
         )
 
     try:
+        # Only XLSX has sheets; a CSV ignores the parameter entirely.
+        sheets = csv_parsing.list_sheets(content) if is_xlsx else []
+        active_sheet = (sheet or csv_parsing.first_data_sheet(content)) if is_xlsx else None
+
         columns, sample = csv_parsing.read_header_and_sample(
-            content, sample_rows=50, xlsx=is_xlsx, no_header=no_header
+            content, sample_rows=50, xlsx=is_xlsx, no_header=no_header, sheet=active_sheet
         )
         total_rows = sum(
-            1 for _ in csv_parsing.iter_rows(content, xlsx=is_xlsx, no_header=no_header)
+            1
+            for _ in csv_parsing.iter_rows(
+                content, xlsx=is_xlsx, no_header=no_header, sheet=active_sheet
+            )
         )
     except ValueError as exc:
         raise AppError("E_VALIDATION", str(exc), status_code=400) from exc
@@ -442,7 +451,9 @@ async def import_preview(
         str(f.id): (f.name or "") for f in cf_list.items
     }
 
-    raw_suggestions = csv_mapping.suggest_mappings(singular, columns, cf_labels, sample_rows=sample)
+    raw_suggestions = csv_mapping.suggest_mappings(
+        singular, columns, cf_labels, sample_rows=sample, no_header=no_header
+    )
     suggested_mappings = [SuggestedMapping(**m) for m in raw_suggestions]
 
     # Persist uploaded bytes so /import/run can stream from storage.  The
@@ -471,6 +482,8 @@ async def import_preview(
         suggested_mappings=suggested_mappings,
         upload_token=upload_token,
         total_rows=total_rows,
+        sheets=sheets,
+        sheet=active_sheet,
     )
 
 
@@ -537,6 +550,7 @@ async def import_run(
         dedupe_on_match=body.dedupe.on_match,
         defaults=body.defaults,
         no_header=body.no_header,
+        sheet=body.sheet,
         row_edits={str(k): v for k, v in body.row_edits.items()},
         deleted_rows=body.deleted_rows,
     )
@@ -589,7 +603,7 @@ async def import_validate(
     rows: list[tuple[int, dict[str, str]]] = []
     try:
         for line_no, row in csv_parsing.iter_rows(
-            content, xlsx=is_xlsx, no_header=body.no_header
+            content, xlsx=is_xlsx, no_header=body.no_header, sheet=body.sheet
         ):
             if line_no in deleted:
                 continue

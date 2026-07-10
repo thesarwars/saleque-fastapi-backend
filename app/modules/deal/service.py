@@ -237,6 +237,7 @@ class DealService:
         defaults: dict[str, str] | None = None,
         custom_fields: dict[str, str] | None = None,
         tags: list[str] | None = None,
+        default_region: str | None = None,  # noqa: ARG002 — deals carry no phone
     ) -> tuple[str, uuid.UUID | None, str | None]:
         """Insert one deal row (never dedupes). Resolves pipeline/stage layered.
 

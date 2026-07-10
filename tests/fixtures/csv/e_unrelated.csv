@@ -1,0 +1,4 @@
+sku,warehouse,qty_on_hand,reorder_level,last_counted
+SKU-0091,Rotterdam,412,80,2026-01-14
+SKU-0092,Rotterdam,7,80,2026-01-14
+SKU-0104,Singapore,2210,500,2026-02-02

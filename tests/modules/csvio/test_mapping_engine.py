@@ -20,18 +20,26 @@ from app.modules.csvio.mapping import (
 )
 
 
-def _propose(columns, rows=None, record_type="lead", cf_labels=None):
-    return suggest_mappings(record_type, columns, cf_labels or {}, rows)
+def _propose(columns, rows=None, record_type="lead", cf_labels=None, no_header=False):
+    return suggest_mappings(record_type, columns, cf_labels or {}, rows, no_header=no_header)
 
 
-def _one(column, rows=None, record_type="lead"):
+def _one(column, rows=None, record_type="lead", no_header=False):
     """(target, confidence) for a single-column proposal."""
-    p = _propose([column], rows, record_type)[0]
+    p = _propose([column], rows, record_type, no_header=no_header)[0]
     return p["target"], p["confidence"]
 
 
-def _targets(columns, rows=None, record_type="lead"):
-    return {p["column"]: p["target"] for p in _propose(columns, rows, record_type)}
+def _targets(columns, rows=None, record_type="lead", no_header=False):
+    return {
+        p["column"]: p["target"]
+        for p in _propose(columns, rows, record_type, no_header=no_header)
+    }
+
+
+def _headerless(column, rows=None, record_type="lead"):
+    """Values-only inference: the weaker content patterns are in play."""
+    return _one(column, rows, record_type, no_header=True)
 
 
 # ---------------------------------------------------------------------------
@@ -155,11 +163,26 @@ def test_a_short_header_is_not_fuzzy_matched() -> None:
 
 
 def test_company_phone_is_a_phone_not_a_company() -> None:
-    """A header reads `<qualifier> <field>`, so a trailing alias wins.
+    """A header reads `<qualifier> <field>`, so only a trailing alias counts.
 
-    Taking the longest alias instead would map this to company_name.
+    Taking the longest alias anywhere in the header would map this to
+    company_name.
     """
     assert _one("company phone") == ("phone", Confidence.HIGH)
+
+
+@pytest.mark.parametrize("header", ["last counted", "last updated", "first seen"])
+def test_a_leading_alias_does_not_claim_the_header(header: str) -> None:
+    """`last counted` is a date, not a surname — the alias must trail.
+
+    Bare aliases like `first` and `last` are what make this dangerous.
+    """
+    target, _c = _one(header)
+    assert target == ""
+
+
+def test_an_alias_must_be_a_whole_word_at_the_end() -> None:
+    assert _one("workemail")[0] == ""
 
 
 def test_state_column_does_not_become_lead_status() -> None:
@@ -188,6 +211,18 @@ def test_duplicate_headers_keep_one_and_surface_the_other() -> None:
     assert proposals[0]["target"] == "phone"
     assert proposals[1]["target"] == ""
     assert proposals[1]["confidence"] == Confidence.UNMAPPED
+
+
+def test_a_demoted_column_is_not_then_guessed_from_its_values() -> None:
+    """The loser of a conflict already told us what it holds.
+
+    A second Phone column is full of numbers like 555, which read as money —
+    inferring from its values would suggest Deal Potential, plainly wrong.
+    """
+    rows = [{"Phone (1)": "01712345678", "Phone (2)": "555"}]
+    proposals = _propose(["Phone (1)", "Phone (2)"], rows)
+    assert proposals[0]["target"] == "phone"
+    assert proposals[1]["target"] == ""
 
 
 def test_exact_beats_fuzzy_when_two_columns_want_one_field() -> None:
@@ -243,7 +278,24 @@ def test_content_generic_url_is_a_website_for_accounts() -> None:
 
 
 def test_content_money() -> None:
-    assert _one("A", _rows("A", "$1,500", "2000.50", "1.500,00"))[0] == "deal_potential_cents"
+    rows = _rows("A", "$1,500", "2000.50", "1.500,00")
+    assert _headerless("A", rows)[0] == "deal_potential_cents"
+
+
+def test_a_numeric_column_is_not_guessed_at_when_the_file_has_headers() -> None:
+    """A warehouse export's qty_on_hand holds numbers but is not a deal value.
+
+    An amount is suggestive, not self-identifying, so it is only inferred when
+    synthetic column labels mean the values are the only evidence there is.
+    """
+    rows = [{"qty_on_hand": "412"}, {"qty_on_hand": "2210"}]
+    assert _one("qty_on_hand", rows)[0] == ""
+
+
+def test_an_email_column_is_still_recognised_without_a_helpful_header() -> None:
+    """Strong patterns identify themselves, so they need no header hint."""
+    rows = [{"col_7": "a@x.io"}, {"col_7": "b@y.io"}]
+    assert _one("col_7", rows)[0] == "email"
 
 
 def test_content_currency_code() -> None:
@@ -256,16 +308,21 @@ def test_content_country_codes_are_not_currency_codes() -> None:
 
 
 def test_content_status_vocabulary() -> None:
-    assert _one("A", _rows("A", "Hot", "Cold", "Warm", "Hot"))[0] == "status"
+    assert _headerless("A", _rows("A", "Hot", "Cold", "Warm", "Hot"))[0] == "status"
 
 
 def test_content_low_cardinality_non_status_column_is_not_a_status() -> None:
     """Few distinct values alone must not imply status."""
-    assert _one("A", _rows("A", "Blue", "Green", "Blue", "Red"))[0] == ""
+    assert _headerless("A", _rows("A", "Blue", "Green", "Blue", "Red"))[0] == ""
 
 
 def test_content_zip_plus_four_is_not_a_phone() -> None:
-    assert _one("A", _rows("A", "46750-2660", "98059-3136"))[0] != "phone"
+    assert _headerless("A", _rows("A", "46750-2660", "98059-3136"))[0] != "phone"
+
+
+def test_content_an_iso_date_is_not_a_phone() -> None:
+    """2026-01-14 is digits and dashes, and has eight of them."""
+    assert _headerless("A", _rows("A", "2026-01-14", "2026-02-02"))[0] != "phone"
 
 
 def test_content_dotted_date_is_not_an_amount() -> None:
@@ -293,13 +350,19 @@ def test_a_headerless_lead_sheet_end_to_end() -> None:
         {"A": "21222.0", "B": "RICK", "C": "MEADOWS", "D": "261 W MARKET ST", "E": "r@x.io"},
         {"A": "42561.0", "B": "DAVID", "C": "KLATT", "D": "6947 COAL CREEK", "E": "d@x.io"},
     ]
-    assert _targets(["A", "B", "C", "D", "E"], rows) == {
+    assert _targets(["A", "B", "C", "D", "E"], rows, no_header=True) == {
         "A": "deal_potential_cents",
         "B": "first_name",
         "C": "last_name",
         "D": "",
         "E": "email",
     }
+
+
+def test_a_two_decimal_amount_is_not_a_phone_number() -> None:
+    """21222.00 has seven digits and only phone-legal characters."""
+    rows = _rows("A", "21222.00", "42561.00", "93449.00")
+    assert _headerless("A", rows)[0] == "deal_potential_cents"
 
 
 def test_content_never_overrides_a_header_match() -> None:

@@ -143,6 +143,10 @@ class ImportPreviewOut(BaseModel):
     upload_token: str
     # Total data rows in the file (what the import worker will see as `total`).
     total_rows: int = 0
+    # Worksheet names, for XLSX uploads only — the wizard offers a sheet picker.
+    sheets: list[str] = Field(default_factory=list)
+    # The sheet these columns and rows came from. Absent for CSV.
+    sheet: str | None = None
 
 
 class DedupeConfig(BaseModel):
@@ -174,6 +178,8 @@ class ImportValidateIn(BaseModel):
     upload_token: str
     mappings: list[ColumnMapping]
     no_header: bool = False
+    # XLSX worksheet to validate; must match the one the import will read.
+    sheet: str | None = None
     # Options-step per-import defaults, applied during validation.
     defaults: dict[str, str] = Field(default_factory=dict)
     row_edits: dict[int, dict[str, str]] = Field(default_factory=dict)
@@ -243,6 +249,8 @@ class ImportRunIn(BaseModel):
     defaults: dict[str, str] = Field(default_factory=dict)
     # When True the first row is data, not a header; columns are labelled A, B, C …
     no_header: bool = False
+    # XLSX worksheet to import; None reads the first sheet with data.
+    sheet: str | None = None
     # Cell fixes from the Validate step: {row_number: {csv_column: new value}}.
     row_edits: dict[int, dict[str, str]] = Field(default_factory=dict)
     # Rows removed in the Validate step (by the numbering used in issues).

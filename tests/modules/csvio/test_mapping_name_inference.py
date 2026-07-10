@@ -12,8 +12,15 @@ from __future__ import annotations
 from app.modules.csvio.mapping import suggest_mappings
 
 
-def _targets(record_type: str, columns: list[str], rows: list[dict[str, str]]) -> dict[str, str]:
-    return {m["column"]: m["target"] for m in suggest_mappings(record_type, columns, {}, rows)}
+def _targets(
+    record_type: str,
+    columns: list[str],
+    rows: list[dict[str, str]],
+    *,
+    no_header: bool = False,
+) -> dict[str, str]:
+    proposals = suggest_mappings(record_type, columns, {}, rows, no_header=no_header)
+    return {m["column"]: m["target"] for m in proposals}
 
 
 def test_header_aliases_map_first_and_last_name() -> None:
@@ -32,7 +39,7 @@ def test_headerless_adjacent_columns_infer_name_pair() -> None:
         {"A": "42561.0", "B": "DAVID", "C": "KLATT", "D": "6947 COAL CREEK"},
         {"A": "93449.0", "B": "WAYNE", "C": "PFEILER", "D": "812 PALISADE AVE"},
     ]
-    got = _targets("lead", ["A", "B", "C", "D"], rows)
+    got = _targets("lead", ["A", "B", "C", "D"], rows, no_header=True)
     assert got["B"] == "first_name"
     assert got["C"] == "last_name"
     # The amount column is still claimed by the existing content inference.

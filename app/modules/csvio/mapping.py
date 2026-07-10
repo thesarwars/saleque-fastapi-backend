@@ -181,22 +181,22 @@ def _alias_index(record_type: str) -> list[tuple[str, str]]:
     return pairs
 
 
-def _contains_rank(header: str, alias: str) -> tuple[int, int] | None:
-    """Score a whole-word containment hit, or None.
+def _contains_rank(header: str, alias: str) -> int | None:
+    """Score a trailing whole-word alias, or None.
 
-    A header is usually ``<qualifier> <field>``, so a trailing alias is the
-    strongest signal: ``company phone`` is a phone, not a company. Without that
-    rule the longest alias would win and map it to the company name.
+    A header reads ``<qualifier> <field>``: ``work email``, ``company phone``,
+    ``primary phone number``. So the alias must sit at the END, as a whole word.
+
+    Anchoring there is what stops ``last counted`` from becoming a last name via
+    the bare alias ``last``, and what makes ``company phone`` a phone rather than
+    letting the longer ``company`` claim it for the company name. The score is
+    the alias length, so the most specific trailing match wins.
     """
-    if not re.search(rf"(?:^| ){re.escape(alias)}(?:$| )", header):
+    if not header.endswith(alias):
         return None
-    if header.endswith(alias):
-        position = 2
-    elif header.startswith(alias):
-        position = 1
-    else:
-        position = 0
-    return (position, len(alias))
+    if len(header) > len(alias) and header[-len(alias) - 1] != " ":
+        return None  # a suffix, not a whole word: "workemail"
+    return len(alias)
 
 
 def _match_header(
@@ -210,7 +210,7 @@ def _match_header(
         if header == alias:
             return (field, Confidence.EXACT)
 
-    best_contains: tuple[tuple[int, int], str] | None = None
+    best_contains: tuple[int, str] | None = None
     for field, alias in aliases:
         rank = _contains_rank(header, alias)
         if rank and (best_contains is None or rank > best_contains[0]):
@@ -223,13 +223,35 @@ def _match_header(
         for field, alias in aliases:
             if len(alias) < _FUZZY_MIN_LEN:
                 continue
-            score = _jaro_winkler(header, alias)
+            score = _fuzzy_score(header, alias)
             if score >= _FUZZY_THRESHOLD and (best_fuzzy is None or score > best_fuzzy[0]):
                 best_fuzzy = (score, field)
         if best_fuzzy:
             return (best_fuzzy[1], Confidence.MEDIUM)
 
     return None
+
+
+def _fuzzy_score(header: str, alias: str) -> float:
+    """Similarity of a header to an alias, word by word.
+
+    Comparing the strings whole is too generous: Jaro-Winkler rewards a shared
+    prefix, so ``last counted`` scores 0.87 against ``last name`` on the strength
+    of ``last`` alone, and ``first seen`` scores 0.90 against ``first name``.
+    Neither is a typo — one word was replaced by a different word.
+
+    A typo perturbs characters inside a word, so require the same number of
+    words and every word to be a near-miss for its counterpart.
+    """
+    header_words = header.split()
+    alias_words = alias.split()
+    if len(header_words) != len(alias_words):
+        return 0.0
+
+    scores = [_jaro_winkler(h, a) for h, a in zip(header_words, alias_words, strict=True)]
+    if min(scores) < _FUZZY_THRESHOLD:
+        return 0.0
+    return sum(scores) / len(scores)
 
 
 # ---------------------------------------------------------------------------
@@ -251,8 +273,18 @@ _DATE_RE = re.compile(r"^\d{1,4}[-/]\d{1,2}[-/]\d{1,4}$")
 _NAME_TOKEN_RE = re.compile(r"^[A-Za-z][A-Za-z\-'\.]*$")
 
 
+_DECIMAL_TAIL_RE = re.compile(r"[.,]\d{1,2}$")
+
+
 def _is_phone(v: str) -> bool:
     if _ZIP4_RE.match(v):
+        return False
+    # 2026-01-14 is digits and dashes, and has eight of them. It is a date.
+    if _DATE_RE.match(v):
+        return False
+    # 21222.00 has seven digits and only phone-legal characters, but a phone
+    # number does not end in a two-decimal fraction. That is an amount.
+    if _DECIMAL_TAIL_RE.search(v):
         return False
     if not _PHONE_RAW_RE.match(v):
         return False
@@ -285,8 +317,15 @@ def _looks_like_name_column(col_values: list[str]) -> bool:
     return sum(len(v) for v in vals) / len(vals) >= 3
 
 
-def _infer_field(record_type: str, col_values: list[str]) -> str:
-    """Infer the most likely CRM field for this column from its data values."""
+def _infer_field(record_type: str, col_values: list[str], *, allow_weak: bool) -> str:
+    """Infer the most likely CRM field for this column from its data values.
+
+    ``allow_weak`` opens up the patterns that are merely suggestive rather than
+    self-identifying — an amount, a date, a low-cardinality vocabulary, a long
+    text. Those are only worth guessing at when there is no header to go on:
+    otherwise a warehouse export's ``qty_on_hand`` becomes Deal Potential
+    because it happens to hold numbers.
+    """
     vals = [v.strip() for v in col_values if v and v.strip()]
     if not vals:
         return ""
@@ -313,6 +352,10 @@ def _infer_field(record_type: str, col_values: list[str]) -> str:
     # country column (USA, GBR) as a currency.
     if _match_rate(vals, lambda v: v.upper() in CURRENCY_CODES) > 0.7:
         return "currency" if "currency" in fields else ""
+
+    # Everything below is suggestive rather than self-identifying.
+    if not allow_weak:
+        return ""
 
     def _is_amount(v: str) -> bool:
         clean = v.replace(",", "")
@@ -354,7 +397,10 @@ def _infer_field(record_type: str, col_values: list[str]) -> str:
 
 
 def _infer_name_pair(
-    proposals: list[dict], sample_rows: list[dict[str, str]], claimed: set[str]
+    proposals: list[dict],
+    sample_rows: list[dict[str, str]],
+    claimed: set[str],
+    demoted: set[int] | None = None,
 ) -> None:
     """Map the first adjacent pair of name-like columns to first_name + last_name.
 
@@ -364,8 +410,11 @@ def _infer_name_pair(
     """
     if claimed & {"first_name", "last_name"}:
         return
-    for left, right in zip(proposals, proposals[1:], strict=False):
+    skip = demoted or set()
+    for index, (left, right) in enumerate(zip(proposals, proposals[1:], strict=False)):
         if left["target"] or right["target"]:
+            continue
+        if index in skip or index + 1 in skip:
             continue
         left_vals = [row.get(left["column"], "") for row in sample_rows]
         right_vals = [row.get(right["column"], "") for row in sample_rows]
@@ -386,12 +435,18 @@ def suggest_mappings(
     columns: list[str],
     custom_field_labels: dict[str, str],
     sample_rows: list[dict[str, str]] | None = None,
+    *,
+    no_header: bool = False,
 ) -> list[dict[str, str]]:
     """Propose a target and a confidence for each source column.
 
     Returns ``[{"column", "target", "confidence"}]`` in the order the columns
     were given. An unmapped column has ``target == ""`` and confidence
     ``unmapped`` — it is never silently dropped.
+
+    ``no_header`` says the column labels are synthetic (A, B, C …), so the cell
+    values are the only evidence there is and the weaker content patterns are
+    worth guessing at.
     """
     aliases = _alias_index(record_type)
     tag_aliases = {normalize_header(a) for a in TAG_ALIASES}
@@ -425,7 +480,7 @@ def suggest_mappings(
         if hit:
             proposal["target"], proposal["confidence"] = hit
 
-    _resolve_conflicts(proposals)
+    demoted = _resolve_conflicts(proposals)
 
     claimed = {
         p["target"]
@@ -435,23 +490,28 @@ def suggest_mappings(
 
     # Phase 2 — content, for whatever Phase 1 left alone.
     if sample_rows:
-        for proposal in proposals:
+        for index, proposal in enumerate(proposals):
             if proposal["target"]:
                 continue
+            # A column that lost a conflict already told us what it is. A second
+            # "Phone" column holds phone numbers, and 555 looks like money —
+            # inferring from its values would suggest something plainly wrong.
+            if index in demoted:
+                continue
             col_values = [row.get(proposal["column"], "") for row in sample_rows]
-            inferred = _infer_field(record_type, col_values)
+            inferred = _infer_field(record_type, col_values, allow_weak=no_header)
             if inferred and inferred not in claimed:
                 proposal["target"] = inferred
                 proposal["confidence"] = Confidence.LOW
                 claimed.add(inferred)
 
         if record_type == "lead":
-            _infer_name_pair(proposals, sample_rows, claimed)
+            _infer_name_pair(proposals, sample_rows, claimed, demoted)
 
     return proposals
 
 
-def _resolve_conflicts(proposals: list[dict]) -> None:
+def _resolve_conflicts(proposals: list[dict]) -> set[int]:
     """Keep the best claim on each target; demote the rest to unmapped.
 
     Duplicate headers and loose containment hits both let two columns claim one
@@ -460,8 +520,18 @@ def _resolve_conflicts(proposals: list[dict]) -> None:
     rather than dropped, so the user sees the clash in the review UI.
 
     ``tags`` is exempt: several columns may feed it.
+
+    Returns the indices of the demoted columns, which the content pass must
+    leave alone — their header already said what they hold.
     """
     best: dict[str, int] = {}
+    demoted: set[int] = set()
+
+    def _demote(index: int) -> None:
+        proposals[index]["target"] = ""
+        proposals[index]["confidence"] = Confidence.UNMAPPED
+        demoted.add(index)
+
     for index, proposal in enumerate(proposals):
         target = proposal["target"]
         if not target or target == TAGS_TARGET:
@@ -471,12 +541,11 @@ def _resolve_conflicts(proposals: list[dict]) -> None:
             best[target] = index
             continue
         if _RANK[proposal["confidence"]] > _RANK[proposals[incumbent]["confidence"]]:
-            proposals[incumbent]["target"] = ""
-            proposals[incumbent]["confidence"] = Confidence.UNMAPPED
+            _demote(incumbent)
             best[target] = index
         else:
-            proposal["target"] = ""
-            proposal["confidence"] = Confidence.UNMAPPED
+            _demote(index)
+    return demoted
 
 
 def split_targets(

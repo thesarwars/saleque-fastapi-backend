@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.csv_coerce import parse_amount_to_cents
 from app.core.csv_enums import LEAD_STATUS_SYNONYMS, coerce_enum
+from app.core.csv_normalize import normalize_linkedin_url, normalize_phone
 from app.core.exceptions import AppError
 from app.core.name_utils import compose_full_name, split_full_name
 from app.core.schemas import AggregationSpec, AggRow, AggTotals
@@ -515,8 +516,12 @@ class LeadService:
         defaults: dict[str, str] | None = None,
         custom_fields: dict[str, str] | None = None,
         tags: list[str] | None = None,
+        default_region: str | None = None,
     ) -> tuple[str, uuid.UUID | None, str | None]:
         """Import one mapped lead row. Returns (status, record_id, error).
+
+        ``default_region`` is the workspace's country, used to give a bare,
+        local-format phone number a country code.
 
         Dedupe: by email (case-insensitive) else (full_name, account_id).
         on_match='skip' leaves the existing record untouched; 'update' refreshes
@@ -535,7 +540,7 @@ class LeadService:
         full_name = compose_full_name(first_name, last_name)
 
         email = (values.get("email") or "").strip().lower() or None
-        phone = (values.get("phone") or "").strip() or None
+        phone = normalize_phone(values.get("phone"), region=default_region) or None
         if not (email or phone):
             return ("error", None, "a lead needs an email or a phone")
 
@@ -555,7 +560,7 @@ class LeadService:
             title=values.get("title") or None,
             email=email,
             phone=phone,
-            linkedin_url=values.get("linkedin_url") or None,
+            linkedin_url=normalize_linkedin_url(values.get("linkedin_url")) or None,
             status=status,
             source=values.get("source") or None,
             deal_potential_cents=deal_potential_cents,

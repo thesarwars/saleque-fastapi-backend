@@ -42,6 +42,7 @@ import logging
 import uuid
 
 import app.db.models  # noqa: F401 — ensures all ORM models are registered before any mapper is used
+from app.core.csv_normalize import region_from_locale, split_tags
 from app.core.csv_utils import csv_safe
 from app.db.rls import RlsContext, apply_session_rls, reset_rls_context, set_rls_bypass
 from app.db.session import worker_session_factory
@@ -327,6 +328,7 @@ def import_run(
     dedupe_on_match: str,
     defaults: dict,
     no_header: bool = False,
+    sheet: str | None = None,
     row_edits: dict | None = None,
     deleted_rows: list | None = None,
 ) -> dict:
@@ -352,6 +354,7 @@ def import_run(
             dedupe_on_match=dedupe_on_match,
             defaults=defaults,
             no_header=no_header,
+            sheet=sheet,
             row_edits=row_edits,
             deleted_rows=deleted_rows,
             task=self,
@@ -381,6 +384,7 @@ async def _import_run_async(
     dedupe_on_match: str,
     defaults: dict,
     no_header: bool = False,
+    sheet: str | None = None,
     row_edits: dict | None = None,
     deleted_rows: list | None = None,
     task,
@@ -416,6 +420,15 @@ async def _import_run_async(
                 "skipped": job.skipped,
                 "error": job.error,
             }
+            # The country a bare, local-format phone number belongs to.
+            from sqlalchemy import select
+
+            from app.modules.organization.models import Workspace
+
+            locale = await session.scalar(
+                select(Workspace.locale).where(Workspace.id == ws_uuid)
+            )
+            default_region = region_from_locale(locale)
 
         # Step 2: Load file from storage.
         storage = get_storage()
@@ -436,7 +449,9 @@ async def _import_run_async(
         _deleted = {int(x) for x in (deleted_rows or [])}
         _edits = {int(k): v for k, v in (row_edits or {}).items()}
         all_rows = []
-        for _line_no, _row in csv_parsing.iter_rows(content, xlsx=_is_xlsx, no_header=no_header):
+        for _line_no, _row in csv_parsing.iter_rows(
+            content, xlsx=_is_xlsx, no_header=no_header, sheet=sheet
+        ):
             if _line_no in _deleted:
                 continue
             if _line_no in _edits:
@@ -482,16 +497,11 @@ async def _import_run_async(
                         if row_dict.get(col)
                     }
 
-                    # Map tags: collect all tag names from tag columns.
-                    tag_names: list[str] = []
-                    for tag_col in tag_cols:
-                        raw = row_dict.get(tag_col, "")
-                        if raw:
-                            import re
-                            for name in re.split(r"[,;]", raw):
-                                name = name.strip()
-                                if name:
-                                    tag_names.append(name)
+                    # Map tags: several columns may feed the tag list, so split
+                    # them together — de-duplication has to span all of them.
+                    tag_names = split_tags(
+                        ";".join(row_dict.get(col, "") for col in tag_cols)
+                    )
 
                     # Use a savepoint per row so a DB error on one row rolls back
                     # only that row's savepoint — the outer batch transaction stays open.
@@ -506,6 +516,7 @@ async def _import_run_async(
                                 defaults=defaults,
                                 custom_fields=cf_dict if cf_dict else None,
                                 tags=tag_names if tag_names else None,
+                                default_region=default_region,
                             )
                     except Exception as row_exc:  # noqa: BLE001
                         row_status, rid, err = "error", None, str(row_exc)
