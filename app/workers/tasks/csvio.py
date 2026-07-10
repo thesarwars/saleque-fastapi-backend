@@ -42,6 +42,7 @@ import logging
 import uuid
 
 import app.db.models  # noqa: F401 — ensures all ORM models are registered before any mapper is used
+from app.core.csv_utils import csv_safe
 from app.db.rls import RlsContext, apply_session_rls, reset_rls_context, set_rls_bypass
 from app.db.session import worker_session_factory
 from app.modules.attachment.storage import get_storage
@@ -68,6 +69,21 @@ def _render_cf_value(value) -> str:  # noqa: ANN001
         import json
         return json.dumps(value)
     return str(value)
+
+
+def _safe_cells(cells) -> list[str]:  # noqa: ANN001
+    """Stringify a CSV row and neutralise formula-injection in every cell.
+
+    Exported cells carry user-supplied record data, so a lead named
+    ``=cmd|'/c calc'!A1`` would otherwise open as a live formula in Excel.
+    """
+    out: list[str] = []
+    for cell in cells:
+        if cell is None:
+            out.append("")
+        else:
+            out.append(csv_safe(cell if isinstance(cell, str) else str(cell)))
+    return out
 
 
 def _get_service(singular: str, session):  # noqa: ANN001, ANN202
@@ -187,7 +203,9 @@ async def _export_csv_async(
 
             buf = io.StringIO()
             writer = csv.writer(buf)
-            writer.writerow(header)
+            # Custom-field labels are user-supplied, so the header needs the same
+            # formula-injection guard as the cells.
+            writer.writerow(_safe_cells(header))
             total = 0
 
             async for record_id, builtin_cells in svc.iter_export(
@@ -223,7 +241,7 @@ async def _export_csv_async(
                     )
                     row.append(";".join(t.name for t in tags))
 
-                writer.writerow(row)
+                writer.writerow(_safe_cells(row))
                 total += 1
 
         # Step 3: Persist CSV to storage.
@@ -487,7 +505,8 @@ async def _import_run_async(
         result_buf = io.StringIO()
         result_writer = csv.writer(result_buf)
         result_writer.writerow(["line", "status", "record_id", "error_message"])
-        result_writer.writerows(result_rows)
+        # error_message can echo user-supplied cell values.
+        result_writer.writerows(_safe_cells(r) for r in result_rows)
         result_bytes = result_buf.getvalue().encode("utf-8")
 
         key_hint = f"csv-import-result-{record_type}.csv"
