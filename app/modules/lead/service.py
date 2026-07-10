@@ -9,6 +9,7 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.csv_coerce import parse_amount_to_cents
+from app.core.csv_enums import LEAD_STATUS_SYNONYMS, coerce_enum
 from app.core.exceptions import AppError
 from app.core.name_utils import compose_full_name, split_full_name
 from app.core.schemas import AggregationSpec, AggRow, AggTotals
@@ -538,9 +539,12 @@ class LeadService:
         if not (email or phone):
             return ("error", None, "a lead needs an email or a phone")
 
-        status = values.get("status") or "Natural"
-        if status not in VALID_STATUSES:
-            status = "Natural"
+        status, _known = coerce_enum(
+            values.get("status"),
+            valid=VALID_STATUSES,
+            default="Natural",
+            synonyms=LEAD_STATUS_SYNONYMS,
+        )
         deal_potential_cents = parse_amount_to_cents(values.get("deal_potential_cents"))
 
         fields = dict(

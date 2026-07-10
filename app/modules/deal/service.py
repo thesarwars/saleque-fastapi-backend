@@ -6,6 +6,7 @@ import uuid
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.csv_coerce import parse_amount_to_cents
+from app.core.csv_enums import DEAL_PRIORITY_SYNONYMS, coerce_enum
 from app.core.exceptions import AppError
 from app.core.schemas import AggregationSpec, AggRow, AggTotals
 from app.modules.deal.models import Deal
@@ -287,9 +288,12 @@ class DealService:
         if stage_obj is None:
             return ("error", None, "no stage available in the resolved pipeline")
 
-        priority = values.get("priority") or "Medium"
-        if priority not in VALID_PRIORITIES:
-            priority = "Medium"
+        priority, _known = coerce_enum(
+            values.get("priority"),
+            valid=VALID_PRIORITIES,
+            default="Medium",
+            synonyms=DEAL_PRIORITY_SYNONYMS,
+        )
 
         extra_errors: list[str] = []
 

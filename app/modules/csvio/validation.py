@@ -30,6 +30,12 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 
 from app.core.csv_coerce import parse_amount_to_cents, parse_int
+from app.core.csv_enums import (
+    ACCOUNT_STATUS_SYNONYMS,
+    DEAL_PRIORITY_SYNONYMS,
+    LEAD_STATUS_SYNONYMS,
+    coerce_enum,
+)
 from app.core.name_utils import compose_full_name
 from app.modules.account.schemas import VALID_STATUSES as ACCOUNT_STATUSES
 from app.modules.csvio import mapping as csv_mapping
@@ -62,11 +68,13 @@ _AMOUNT_FIELDS = {
 }
 _INT_FIELDS = {"account": {"size_employees"}}
 _DATE_FIELDS = {"deal": {"close_date"}}
-# field -> (valid values, default the import falls back to)
-_ENUM_FIELDS: dict[str, dict[str, tuple[set[str], str]]] = {
-    "lead": {"status": (LEAD_STATUSES, "Natural")},
-    "account": {"status": (ACCOUNT_STATUSES, "Seed")},
-    "deal": {"priority": (VALID_PRIORITIES, "Medium")},
+# field -> (valid values, default the import falls back to, synonym table).
+# The same tables the write path uses, so the preview cannot promise a coercion
+# the import will not perform.
+_ENUM_FIELDS: dict[str, dict[str, tuple[set[str], str, dict[str, str]]]] = {
+    "lead": {"status": (LEAD_STATUSES, "Natural", LEAD_STATUS_SYNONYMS)},
+    "account": {"status": (ACCOUNT_STATUSES, "Seed", ACCOUNT_STATUS_SYNONYMS)},
+    "deal": {"priority": (VALID_PRIORITIES, "Medium", DEAL_PRIORITY_SYNONYMS)},
 }
 
 _DATE_FORMATS = ("%d/%m/%Y", "%m/%d/%Y", "%Y/%m/%d", "%d-%m-%Y")
@@ -256,8 +264,11 @@ def _check_builtin(
 
     enum = _ENUM_FIELDS.get(record_type, {}).get(field)
     if enum is not None:
-        valid, default = enum
-        if value not in valid:
+        valid, default, synonyms = enum
+        _coerced, recognised = coerce_enum(
+            value, valid=valid, default=default, synonyms=synonyms
+        )
+        if not recognised:
             return _issue(
                 column,
                 field,
