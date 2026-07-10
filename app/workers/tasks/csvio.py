@@ -399,10 +399,23 @@ async def _import_run_async(
 
     token = set_rls_bypass(True)
     try:
-        # Step 1: mark_running.
+        # Step 1: mark_running, and work out where a previous attempt got to.
+        #
+        # Celery re-runs this task from the top on retry. Each batch commits its
+        # rows and its progress counts in ONE transaction, so job.processed is
+        # exactly the number of rows already durably imported. Resuming after
+        # them is what makes a retry safe: leads and accounts would be caught by
+        # dedupe, but deals never dedupe and would be inserted twice.
         async with worker_session_factory() as session, session.begin():
             await apply_session_rls(session, rls_ctx)
-            await CsvJobService(session).mark_running(job_uuid, ws_uuid)
+            job = await CsvJobService(session).mark_running(job_uuid, ws_uuid)
+            resume_from = job.processed
+            resumed_counters = {
+                "created": job.created,
+                "updated": job.updated,
+                "skipped": job.skipped,
+                "error": job.error,
+            }
 
         # Step 2: Load file from storage.
         storage = get_storage()
@@ -415,8 +428,8 @@ async def _import_run_async(
 
         # Step 4: Iterate rows in batches of 1000.
         result_rows: list[list[str]] = []
-        counters = {"created": 0, "updated": 0, "skipped": 0, "error": 0}
-        processed = 0
+        counters = dict(resumed_counters)
+        processed = resume_from
 
         # Materialise all rows first (file is small enough; bounded by 10MB upload cap).
         # Validate-step fixes: drop deleted rows, overlay cell edits.
@@ -429,6 +442,22 @@ async def _import_run_async(
             if _line_no in _edits:
                 _row = {**_row, **_edits[_line_no]}
             all_rows.append((_line_no, _row))
+
+        # Rows a previous attempt already committed. Their individual outcomes
+        # were never persisted, so the result CSV records them as skipped by
+        # THIS attempt rather than inventing a status; the job counters carry
+        # the real totals across attempts.
+        if resume_from:
+            already_done, all_rows = all_rows[:resume_from], all_rows[resume_from:]
+            result_rows.extend(
+                [str(line_no), "skipped", "", "already imported by an earlier attempt"]
+                for line_no, _row in already_done
+            )
+            logger.warning(
+                "csvio.import job=%s resuming after %d rows already imported",
+                job_id,
+                resume_from,
+            )
 
         batch_start = 0
         while batch_start < len(all_rows):
