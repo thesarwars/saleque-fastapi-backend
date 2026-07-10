@@ -135,6 +135,28 @@ class Settings(BaseSettings):
         default=12, alias="TIMER_WATCHDOG_MAX_HOURS"
     )
 
+    # Inbound email rate-limiting and spam protection (T19).
+    # Per-from-address burst window: max N messages per W seconds.
+    inbound_rate_limit_max: int = Field(
+        default=20, alias="INBOUND_RATE_LIMIT_MAX"
+    )
+    inbound_rate_limit_window_seconds: int = Field(
+        default=60, alias="INBOUND_RATE_LIMIT_WINDOW_SECONDS"
+    )
+    # Longer-window spam threshold: if a from-address sends more than this many
+    # messages in the spam_window (tracked separately in Redis), auto-disable.
+    inbound_spam_threshold: int = Field(
+        default=100, alias="INBOUND_SPAM_THRESHOLD"
+    )
+    inbound_spam_window_seconds: int = Field(
+        default=3600, alias="INBOUND_SPAM_WINDOW_SECONDS"
+    )
+
+    # Domain used to derive workspace forwarding addresses (T20).
+    inbound_email_domain: str = Field(
+        default="in.saleque.app", alias="INBOUND_EMAIL_DOMAIN"
+    )
+
     # S3 / object storage (used when storage_backend == "s3"; LocalStack-compatible).
     # Defaults are LocalStack-friendly: dummy creds + path-style addressing.
     s3_bucket: str = Field(default="saleque-attachments", alias="S3_BUCKET")

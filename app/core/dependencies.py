@@ -95,9 +95,18 @@ async def get_current_user(
     settings: Annotated[Settings, Depends(get_settings_dep)],
     authorization: Annotated[str | None, Header()] = None,
 ) -> User:
-    if not authorization or not authorization.lower().startswith("bearer "):
+    # Prefer the Authorization: Bearer header (used by all fetch() calls). Fall
+    # back to the `accessToken` cookie so requests that can't set headers — e.g.
+    # an <img src> thumbnail or an <a href> download of an attachment served by
+    # the API (local-FS backend) — still authenticate. The cookie is SameSite=Lax,
+    # so cross-site state-changing requests remain protected.
+    token: str | None = None
+    if authorization and authorization.lower().startswith("bearer "):
+        token = authorization[7:].strip()
+    if not token:
+        token = request.cookies.get("accessToken")
+    if not token:
         raise AppError("E_UNAUTHORIZED", "Authentication required", status_code=401)
-    token = authorization[7:].strip()
     try:
         claims = decode_access_token(
             token,

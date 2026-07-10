@@ -12,10 +12,17 @@ x-postgres-env: &postgres-env
   POSTGRES_PORT: "5432"
   POSTGRES_DB: saleque
 
-# S3 storage via LocalStack. To use local-filesystem storage instead, override
-# STORAGE_BACKEND=local in .env (localstack can then be ignored).
+# Attachment storage. Default is local-filesystem persisted on the named volume
+# `attachment_data` (mounted at /app/attachment_data on api + worker) so files
+# survive container restarts/recreates.
+#
+# LocalStack community (the pinned image) does NOT persist S3 objects across
+# restarts — persistence is a Pro feature — so uploaded files were lost on every
+# restart while the DB rows survived, producing broken previews. Local FS avoids
+# that. To switch back to S3, set STORAGE_BACKEND=s3 (LocalStack vars kept below).
 x-s3-env: &s3-env
-  STORAGE_BACKEND: s3
+  STORAGE_BACKEND: local
+  ATTACHMENT_STORAGE_DIR: /app/attachment_data
   S3_ENDPOINT_URL: http://localstack:4566        # in-container (server ops)
   S3_PUBLIC_ENDPOINT_URL: http://localhost:4566  # browser-reachable (presigned URLs)
   S3_BUCKET: saleque-attachments
@@ -84,6 +91,7 @@ services:
     volumes:
       - ./app:/app/app
       - ./alembic:/app/alembic
+      - attachment_data:/app/attachment_data
     command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
 
   worker:
@@ -107,6 +115,7 @@ services:
     volumes:
       - ./app:/app/app
       - ./alembic:/app/alembic
+      - attachment_data:/app/attachment_data
     command: ["celery", "-A", "app.workers.celery_app:celery_app", "worker", "--loglevel=info"]
 
   localstack:
@@ -130,3 +139,4 @@ services:
 volumes:
   pgdata:
   localstack_data:
+  attachment_data:
