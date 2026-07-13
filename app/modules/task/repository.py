@@ -76,6 +76,7 @@ class TaskRepository:
         tag_id: uuid.UUID | None = None,
         due_at_from: datetime.datetime | None = None,
         due_at_to: datetime.datetime | None = None,
+        q: str | None = None,
     ) -> Select:
         stmt = stmt.where(
             Task.workspace_id == workspace_id,
@@ -109,6 +110,16 @@ class TaskRepository:
             stmt = stmt.where(Task.due_at >= due_at_from)
         if due_at_to is not None:
             stmt = stmt.where(Task.due_at <= due_at_to)
+        if q:
+            # Tasks have no FTS vector column (unlike deals), so substring-match
+            # name/description the way leads does.
+            pattern = f"%{q.lower()}%"
+            stmt = stmt.where(
+                or_(
+                    func.lower(Task.name).like(pattern),
+                    func.lower(Task.description).like(pattern),
+                )
+            )
         return stmt
 
     async def list(
@@ -125,7 +136,9 @@ class TaskRepository:
         tag_id: uuid.UUID | None = None,
         due_at_from: datetime.datetime | None = None,
         due_at_to: datetime.datetime | None = None,
+        q: str | None = None,
         cursor: str | None = None,
+        offset: int | None = None,
         limit: int = 20,
     ) -> tuple[list[Task], str | None]:
         stmt: Select = self._apply_filters(
@@ -141,9 +154,12 @@ class TaskRepository:
             tag_id=tag_id,
             due_at_from=due_at_from,
             due_at_to=due_at_to,
+            q=q,
         )
 
-        if cursor:
+        # Cursor (Load-more) is skipped when `offset` drives numbered pages; the
+        # two paging modes are mutually exclusive.
+        if cursor and offset is None:
             pivot_val, pivot_id = _decode_cursor(cursor)
             pivot_ts = datetime.datetime.fromisoformat(pivot_val)
             stmt = stmt.where(
@@ -153,6 +169,14 @@ class TaskRepository:
                 )
             )
         stmt = stmt.order_by(Task.updated_at.desc(), Task.id.desc())
+
+        # Offset (numbered pages): jump straight to the window; no cursor to
+        # return since the client drives paging by page number + total count.
+        if offset is not None:
+            stmt = stmt.offset(offset).limit(limit)
+            result = await self._session.execute(stmt)
+            return list(result.scalars().all()), None
+
         stmt = stmt.limit(limit + 1)
 
         result = await self._session.execute(stmt)
@@ -178,6 +202,7 @@ class TaskRepository:
         tag_id: uuid.UUID | None = None,
         due_at_from: datetime.datetime | None = None,
         due_at_to: datetime.datetime | None = None,
+        q: str | None = None,
     ) -> int:
         stmt = self._apply_filters(
             select(func.count()).select_from(Task),
@@ -192,6 +217,7 @@ class TaskRepository:
             tag_id=tag_id,
             due_at_from=due_at_from,
             due_at_to=due_at_to,
+            q=q,
         )
         result = await self._session.execute(stmt)
         return result.scalar_one()

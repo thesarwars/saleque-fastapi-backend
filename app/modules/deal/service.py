@@ -383,6 +383,7 @@ class DealService:
         won_to: datetime.datetime | None = None,
         q: str | None = None,
         cursor: str | None = None,
+        offset: int | None = None,
         limit: int = 20,
     ) -> DealListOut:
         rows, next_cursor = await self._repo.list(
@@ -401,6 +402,7 @@ class DealService:
             won_to=won_to,
             q=q,
             cursor=cursor,
+            offset=offset,
             limit=limit,
         )
         total = await self._repo.count(

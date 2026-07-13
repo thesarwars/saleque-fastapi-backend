@@ -189,8 +189,12 @@ class LeadRepository:
         q: str | None = None,
         sort: str = "updated_at",
         cursor: str | None = None,
+        offset: int | None = None,
         limit: int = 20,
     ) -> tuple[list[Lead], str | None]:
+        # Numbered pages need arbitrary jumps, which keyset cursors can't do, so
+        # `offset` selects an OFFSET/LIMIT path. `cursor` (keyset) and `offset`
+        # are mutually exclusive; offset wins and the cursor is ignored.
         stmt: Select = select(Lead).where(
             Lead.workspace_id == workspace_id,
             Lead.deleted_at.is_(None),
@@ -231,7 +235,7 @@ class LeadRepository:
             )
 
         if sort == "name":
-            if cursor:
+            if cursor and offset is None:
                 pivot_val, pivot_id = _decode_cursor(cursor)
                 stmt = stmt.where(
                     or_(
@@ -244,7 +248,7 @@ class LeadRepository:
             # NULL deal_potential_cents fall back to 0 so they still sort
             # deterministically (lowest) instead of clumping as NULLs.
             expr = func.coalesce(Lead.deal_potential_cents, 0)
-            if cursor:
+            if cursor and offset is None:
                 pivot_val, pivot_id = _decode_cursor(cursor)
                 pivot_amount = int(pivot_val)
                 stmt = stmt.where(
@@ -252,7 +256,7 @@ class LeadRepository:
                 )
             stmt = stmt.order_by(expr.desc(), Lead.id.desc())
         else:  # updated_at (default)
-            if cursor:
+            if cursor and offset is None:
                 pivot_val, pivot_id = _decode_cursor(cursor)
                 pivot_ts = datetime.datetime.fromisoformat(pivot_val)
                 stmt = stmt.where(
@@ -263,6 +267,14 @@ class LeadRepository:
                 )
             stmt = stmt.order_by(Lead.updated_at.desc(), Lead.id.desc())
 
+        # Offset (numbered pages): jump straight to the window; no cursor to
+        # return since the client drives paging by page number + total count.
+        if offset is not None:
+            stmt = stmt.offset(offset).limit(limit)
+            result = await self._session.execute(stmt)
+            return list(result.scalars().all()), None
+
+        # Keyset (Load-more): fetch one extra row to derive the next cursor.
         stmt = stmt.limit(limit + 1)
 
         result = await self._session.execute(stmt)

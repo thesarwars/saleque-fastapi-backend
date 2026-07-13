@@ -53,11 +53,14 @@ async def list_accounts(
     status_filter: Optional[str] = Query(default=None, alias="status"),
     industry: Optional[str] = Query(default=None),
     segment: Optional[str] = Query(default=None),
+    region: Optional[str] = Query(default=None),
     owner_user_id: Optional[uuid.UUID] = Query(default=None),
     tag_id: Optional[uuid.UUID] = Query(default=None),
     q: Optional[str] = Query(default=None),
     sort: str = Query(default="updated_at", pattern="^(updated_at|name|last_activity)$"),
     cursor: Optional[str] = Query(default=None),
+    # Numbered-page pagination: 0-based row offset. Mutually exclusive with cursor.
+    offset: Optional[int] = Query(default=None, ge=0),
     limit: int = Query(default=20, ge=1, le=100),
 ) -> AccountListOut:
     svc = AccountService(session)
@@ -66,11 +69,13 @@ async def list_accounts(
         status=status_filter,
         industry=industry,
         segment=segment,
+        region=region,
         owner_user_id=owner_user_id,
         tag_id=tag_id,
         q=q,
         sort=sort,
         cursor=cursor,
+        offset=offset,
         limit=limit,
     )
 
@@ -226,6 +231,7 @@ async def get_account_contacts(
     claims: Annotated[AccessClaims, Depends(get_access_claims)],
     session: Annotated[AsyncSession, Depends(get_db)],
     cursor: Optional[str] = Query(default=None),
+    offset: Optional[int] = Query(default=None, ge=0),
     limit: int = Query(default=20, ge=1, le=100),
 ) -> Any:
     from app.modules.lead.service import LeadService
@@ -235,6 +241,7 @@ async def get_account_contacts(
         workspace_id=ws,
         account_id=account_id,
         cursor=cursor,
+        offset=offset,
         limit=limit,
     )
 
@@ -249,6 +256,7 @@ async def get_account_deals(
     claims: Annotated[AccessClaims, Depends(get_access_claims)],
     session: Annotated[AsyncSession, Depends(get_db)],
     cursor: Optional[str] = Query(default=None),
+    offset: Optional[int] = Query(default=None, ge=0),
     limit: int = Query(default=20, ge=1, le=100),
 ) -> Any:
     from app.modules.deal.service import DealService
@@ -262,5 +270,6 @@ async def get_account_deals(
         workspace_id=ws,
         account_id=account_id,
         cursor=cursor,
+        offset=offset,
         limit=limit,
     )

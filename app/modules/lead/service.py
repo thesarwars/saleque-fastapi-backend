@@ -78,6 +78,7 @@ class LeadService:
         q: str | None = None,
         sort: str = "updated_at",
         cursor: str | None = None,
+        offset: int | None = None,
         limit: int = 20,
     ) -> LeadListOut:
         rows, next_cursor = await self._repo.list(
@@ -90,6 +91,7 @@ class LeadService:
             created_from=created_from,
             created_to=created_to,
             q=q,
+            offset=offset,
             sort=sort,
             cursor=cursor,
             limit=limit,

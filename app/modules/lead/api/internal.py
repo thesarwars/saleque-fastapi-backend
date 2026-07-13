@@ -64,6 +64,8 @@ async def list_leads(
     q: Optional[str] = Query(default=None),
     sort: str = Query(default="updated_at", pattern="^(updated_at|name|deal_potential)$"),
     cursor: Optional[str] = Query(default=None),
+    # Numbered-page pagination: 0-based row offset. Mutually exclusive with cursor.
+    offset: Optional[int] = Query(default=None, ge=0),
     limit: int = Query(default=20, ge=1, le=500),
 ) -> LeadListOut:
     svc = LeadService(session)
@@ -79,6 +81,7 @@ async def list_leads(
         q=q,
         sort=sort,
         cursor=cursor,
+        offset=offset,
         limit=limit,
     )
 

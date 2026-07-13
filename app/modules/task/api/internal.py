@@ -97,7 +97,10 @@ async def list_tasks(
     tag_id: uuid.UUID | None = Query(default=None),
     due_at_from: datetime.datetime | None = Query(default=None),
     due_at_to: datetime.datetime | None = Query(default=None),
+    q: str | None = Query(default=None),
     cursor: str | None = Query(default=None),
+    # Numbered-page pagination: 0-based row offset. Mutually exclusive with cursor.
+    offset: int | None = Query(default=None, ge=0),
     limit: int = Query(default=20, ge=1, le=100),
 ) -> TaskListOut:
     svc = TaskService(session)
@@ -113,7 +116,9 @@ async def list_tasks(
         tag_id=tag_id,
         due_at_from=due_at_from,
         due_at_to=due_at_to,
+        q=q,
         cursor=cursor,
+        offset=offset,
         limit=limit,
     )
 

@@ -92,11 +92,13 @@ class AccountService:
         status: str | None = None,
         industry: str | None = None,
         segment: str | None = None,
+        region: str | None = None,
         owner_user_id: uuid.UUID | None = None,
         tag_id: uuid.UUID | None = None,
         q: str | None = None,
         sort: str = "updated_at",
         cursor: str | None = None,
+        offset: int | None = None,
         limit: int = 20,
     ) -> AccountListOut:
         rows, next_cursor = await self._repo.list(
@@ -104,11 +106,13 @@ class AccountService:
             status=status,
             industry=industry,
             segment=segment,
+            region=region,
             owner_user_id=owner_user_id,
             tag_id=tag_id,
             q=q,
             sort=sort,
             cursor=cursor,
+            offset=offset,
             limit=limit,
         )
         total = await self._repo.count(
@@ -116,6 +120,7 @@ class AccountService:
             status=status,
             industry=industry,
             segment=segment,
+            region=region,
             owner_user_id=owner_user_id,
             tag_id=tag_id,
             q=q,

@@ -68,6 +68,7 @@ class AccountRepository:
         status: str | None = None,
         industry: str | None = None,
         segment: str | None = None,
+        region: str | None = None,
         owner_user_id: uuid.UUID | None = None,
         tag_id: uuid.UUID | None = None,
         q: str | None = None,
@@ -82,6 +83,8 @@ class AccountRepository:
             stmt = stmt.where(Account.industry == industry)
         if segment:
             stmt = stmt.where(Account.segment == segment)
+        if region:
+            stmt = stmt.where(Account.region == region)
         if owner_user_id:
             stmt = stmt.where(Account.owner_user_id == owner_user_id)
         if tag_id:
@@ -112,26 +115,32 @@ class AccountRepository:
         status: str | None = None,
         industry: str | None = None,
         segment: str | None = None,
+        region: str | None = None,
         owner_user_id: uuid.UUID | None = None,
         tag_id: uuid.UUID | None = None,
         q: str | None = None,
         sort: str = "updated_at",
         cursor: str | None = None,
+        offset: int | None = None,
         limit: int = 20,
     ) -> tuple[list[Account], Optional[str]]:
+        # Numbered pages need arbitrary jumps, which keyset cursors can't do, so
+        # `offset` selects an OFFSET/LIMIT path. `cursor` (keyset) and `offset`
+        # are mutually exclusive; offset wins and the cursor is ignored.
         stmt: Select = self._apply_filters(
             select(Account),
             workspace_id=workspace_id,
             status=status,
             industry=industry,
             segment=segment,
+            region=region,
             owner_user_id=owner_user_id,
             tag_id=tag_id,
             q=q,
         )
 
         if sort == "name":
-            if cursor:
+            if cursor and offset is None:
                 pivot_val, pivot_id = _decode_cursor(cursor)
                 stmt = stmt.where(
                     or_(
@@ -144,7 +153,7 @@ class AccountRepository:
             # Accounts with no activity yet fall back to updated_at so they
             # still sort deterministically instead of clumping as NULLs.
             expr = func.coalesce(Account.last_activity_at, Account.updated_at)
-            if cursor:
+            if cursor and offset is None:
                 pivot_val, pivot_id = _decode_cursor(cursor)
                 pivot_ts = datetime.datetime.fromisoformat(pivot_val)
                 stmt = stmt.where(
@@ -152,7 +161,7 @@ class AccountRepository:
                 )
             stmt = stmt.order_by(expr.desc(), Account.id.desc())
         else:  # updated_at (default)
-            if cursor:
+            if cursor and offset is None:
                 pivot_val, pivot_id = _decode_cursor(cursor)
                 pivot_ts = datetime.datetime.fromisoformat(pivot_val)
                 stmt = stmt.where(
@@ -162,6 +171,13 @@ class AccountRepository:
                     )
                 )
             stmt = stmt.order_by(Account.updated_at.desc(), Account.id.desc())
+
+        # Offset (numbered pages): jump straight to the window; no cursor to
+        # return since the client drives paging by page number + total count.
+        if offset is not None:
+            stmt = stmt.offset(offset).limit(limit)
+            result = await self._session.execute(stmt)
+            return list(result.scalars().all()), None
 
         stmt = stmt.limit(limit + 1)
         result = await self._session.execute(stmt)
@@ -186,6 +202,7 @@ class AccountRepository:
         status: str | None = None,
         industry: str | None = None,
         segment: str | None = None,
+        region: str | None = None,
         owner_user_id: uuid.UUID | None = None,
         tag_id: uuid.UUID | None = None,
         q: str | None = None,
@@ -196,6 +213,7 @@ class AccountRepository:
             status=status,
             industry=industry,
             segment=segment,
+            region=region,
             owner_user_id=owner_user_id,
             tag_id=tag_id,
             q=q,

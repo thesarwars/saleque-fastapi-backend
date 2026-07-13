@@ -202,6 +202,7 @@ class DealRepository:
         won_to: datetime.datetime | None = None,
         q: str | None = None,
         cursor: str | None = None,
+        offset: int | None = None,
         limit: int = 20,
     ) -> tuple[list[Deal], str | None]:
         stmt: Select = self._apply_filters(
@@ -222,8 +223,9 @@ class DealRepository:
             q=q,
         )
 
-        # cursor pagination on updated_at desc
-        if cursor:
+        # cursor pagination on updated_at desc (Load-more). Skipped when `offset`
+        # drives numbered-page pagination; the two are mutually exclusive.
+        if cursor and offset is None:
             pivot_val, pivot_id = _decode_cursor(cursor)
             pivot_ts = datetime.datetime.fromisoformat(pivot_val)
             stmt = stmt.where(
@@ -233,6 +235,14 @@ class DealRepository:
                 )
             )
         stmt = stmt.order_by(Deal.updated_at.desc(), Deal.id.desc())
+
+        # Offset (numbered pages): jump straight to the window; no cursor to
+        # return since the client drives paging by page number + total count.
+        if offset is not None:
+            stmt = stmt.offset(offset).limit(limit)
+            result = await self._session.execute(stmt)
+            return list(result.scalars().all()), None
+
         stmt = stmt.limit(limit + 1)
 
         result = await self._session.execute(stmt)

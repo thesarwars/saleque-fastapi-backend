@@ -171,6 +171,8 @@ async def list_deals(
     won_to: Optional[datetime.datetime] = Query(default=None),
     q: Optional[str] = Query(default=None),
     cursor: Optional[str] = Query(default=None),
+    # Numbered-page pagination: 0-based row offset. Mutually exclusive with cursor.
+    offset: Optional[int] = Query(default=None, ge=0),
     limit: int = Query(default=20, ge=1, le=100),
 ) -> DealListOut:
     workspace_id = uuid.UUID(claims.workspace_id)
@@ -199,6 +201,7 @@ async def list_deals(
         won_to=won_to,
         q=q,
         cursor=cursor,
+        offset=offset,
         limit=limit,
     )
 

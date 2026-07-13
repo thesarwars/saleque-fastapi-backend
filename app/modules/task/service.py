@@ -302,7 +302,9 @@ class TaskService:
         tag_id: uuid.UUID | None = None,
         due_at_from: datetime.datetime | None = None,
         due_at_to: datetime.datetime | None = None,
+        q: str | None = None,
         cursor: str | None = None,
+        offset: int | None = None,
         limit: int = 20,
     ) -> TaskListOut:
         filters = dict(
@@ -317,8 +319,11 @@ class TaskService:
             tag_id=tag_id,
             due_at_from=due_at_from,
             due_at_to=due_at_to,
+            q=q,
         )
-        rows, next_cursor = await self._repo.list(cursor=cursor, limit=limit, **filters)
+        rows, next_cursor = await self._repo.list(
+            cursor=cursor, offset=offset, limit=limit, **filters
+        )
         total = await self._repo.count(**filters)
         items = []
         for r in rows:
