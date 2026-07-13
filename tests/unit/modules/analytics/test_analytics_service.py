@@ -40,6 +40,8 @@ from app.modules.analytics.service import (
     _resolve_bounds,
 )
 
+_WS_ANALYTICS = uuid.uuid7()
+
 # ---------------------------------------------------------------------------
 # Shared UUIDs (all UUIDv7 per project convention)
 # ---------------------------------------------------------------------------
@@ -322,6 +324,8 @@ async def test_payload_shape_matches_schema(mock_session: AsyncMock) -> None:
     required_top_keys = {
         "currency",
         "kpis",
+        "periodStart",
+        "periodEnd",
         "revenueSeries",
         "leadsBySource",
         "dealsByStage",
@@ -669,10 +673,10 @@ async def test_lead_service_lead_ids_in_period_delegates() -> None:
     period_start = datetime.datetime(2026, 6, 1, 0, 0, tzinfo=datetime.UTC)
     period_end = datetime.datetime(2026, 6, 16, 0, 0, tzinfo=datetime.UTC)
 
-    result = await svc.lead_ids_in_period(period_start, period_end)
+    result = await svc.lead_ids_in_period(period_start, period_end, workspace_id=_WS_ANALYTICS)
 
     assert result == expected_ids
-    svc._repo.ids_in_period.assert_awaited_once_with(period_start, period_end)
+    svc._repo.ids_in_period.assert_awaited_once_with(period_start, period_end, workspace_id=_WS_ANALYTICS)
 
 
 @pytest.mark.asyncio
@@ -687,7 +691,7 @@ async def test_lead_service_lead_ids_in_period_empty() -> None:
     period_start = datetime.datetime(2026, 6, 1, 0, 0, tzinfo=datetime.UTC)
     period_end = datetime.datetime(2026, 6, 16, 0, 0, tzinfo=datetime.UTC)
 
-    result = await svc.lead_ids_in_period(period_start, period_end)
+    result = await svc.lead_ids_in_period(period_start, period_end, workspace_id=_WS_ANALYTICS)
     assert result == set()
 
 

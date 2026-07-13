@@ -20,6 +20,8 @@ from app.modules.deal.schemas import (
 )
 from app.modules.deal.service import DealService
 
+_WS_ANALYTICS = uuid.uuid7()
+
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------
@@ -1516,7 +1518,7 @@ class TestDealAnalytics:
     ) -> None:
         """Empty win_stage_ids must return 0 without hitting the DB."""
         svc = self._svc(mock_session)
-        result = await svc.revenue_summary(self._JAN_1, self._FEB_1, frozenset())
+        result = await svc.revenue_summary(self._JAN_1, self._FEB_1, frozenset(), workspace_id=_WS_ANALYTICS)
         assert result == 0
         mock_session.execute.assert_not_called()
 
@@ -1532,7 +1534,7 @@ class TestDealAnalytics:
         scalar_result.scalar_one = MagicMock(return_value=50_000)
         mock_session.execute = AsyncMock(return_value=scalar_result)
 
-        result = await svc.revenue_summary(self._JAN_1, self._FEB_1, frozenset({win_id}))
+        result = await svc.revenue_summary(self._JAN_1, self._FEB_1, frozenset({win_id}), workspace_id=_WS_ANALYTICS)
         # lost_id not in win_stage_ids — the SQL already filters it out;
         # we verify the returned value is what the repo produced.
         assert result == 50_000
@@ -1545,7 +1547,7 @@ class TestDealAnalytics:
         scalar_result2.scalar_one = MagicMock(return_value=0)
         mock_session.execute = AsyncMock(return_value=scalar_result2)
 
-        result2 = await svc.revenue_summary(self._JAN_1, self._FEB_1, frozenset({lost_id}))
+        result2 = await svc.revenue_summary(self._JAN_1, self._FEB_1, frozenset({lost_id}), workspace_id=_WS_ANALYTICS)
         assert result2 == 0
 
     @pytest.mark.asyncio
@@ -1560,7 +1562,7 @@ class TestDealAnalytics:
         scalar_result.scalar_one = MagicMock(return_value=0)
         mock_session.execute = AsyncMock(return_value=scalar_result)
 
-        result = await svc.revenue_summary(self._JAN_1, self._FEB_1, frozenset({win_id}))
+        result = await svc.revenue_summary(self._JAN_1, self._FEB_1, frozenset({win_id}), workspace_id=_WS_ANALYTICS)
         assert result == 0
 
     @pytest.mark.asyncio
@@ -1586,7 +1588,7 @@ class TestDealAnalytics:
         scalar_result.scalar_one = MagicMock(return_value=10_000)
         mock_session.execute = AsyncMock(return_value=scalar_result)
 
-        result = await svc.revenue_summary(dst_start, dst_end, frozenset({win_id}))
+        result = await svc.revenue_summary(dst_start, dst_end, frozenset({win_id}), workspace_id=_WS_ANALYTICS)
         assert result == 10_000
         # Verify that execute was called (not short-circuited)
         mock_session.execute.assert_awaited_once()
@@ -1609,14 +1611,14 @@ class TestDealAnalytics:
         scalar_current = MagicMock()
         scalar_current.scalar_one = MagicMock(return_value=current_rev)
         mock_session.execute = AsyncMock(return_value=scalar_current)
-        r_current = await svc.revenue_summary(self._FEB_1, self._MAR_1, frozenset({win_id}))
+        r_current = await svc.revenue_summary(self._FEB_1, self._MAR_1, frozenset({win_id}), workspace_id=_WS_ANALYTICS)
         assert r_current == current_rev
 
         # Second call → prior period
         scalar_prior = MagicMock()
         scalar_prior.scalar_one = MagicMock(return_value=prior_rev)
         mock_session.execute = AsyncMock(return_value=scalar_prior)
-        r_prior = await svc.revenue_summary(self._JAN_1, self._FEB_1, frozenset({win_id}))
+        r_prior = await svc.revenue_summary(self._JAN_1, self._FEB_1, frozenset({win_id}), workspace_id=_WS_ANALYTICS)
         assert r_prior == prior_rev
 
         delta = r_current - r_prior
@@ -1631,7 +1633,7 @@ class TestDealAnalytics:
         self, mock_session: AsyncMock
     ) -> None:
         svc = self._svc(mock_session)
-        result = await svc.won_count(self._JAN_1, self._FEB_1, frozenset())
+        result = await svc.won_count(self._JAN_1, self._FEB_1, frozenset(), workspace_id=_WS_ANALYTICS)
         assert result == 0
         mock_session.execute.assert_not_called()
 
@@ -1649,7 +1651,7 @@ class TestDealAnalytics:
         scalar_result.scalar_one = MagicMock(return_value=3)
         mock_session.execute = AsyncMock(return_value=scalar_result)
 
-        result = await svc.won_count(self._JAN_1, self._FEB_1, frozenset({win_id}))
+        result = await svc.won_count(self._JAN_1, self._FEB_1, frozenset({win_id}), workspace_id=_WS_ANALYTICS)
         assert result == 3
 
     @pytest.mark.asyncio
@@ -1665,7 +1667,7 @@ class TestDealAnalytics:
         scalar_result.scalar_one = MagicMock(return_value=2)
         mock_session.execute = AsyncMock(return_value=scalar_result)
 
-        result = await svc.won_count(dst_start, dst_end, frozenset({win_id}))
+        result = await svc.won_count(dst_start, dst_end, frozenset({win_id}), workspace_id=_WS_ANALYTICS)
         assert result == 2
         mock_session.execute.assert_awaited_once()
 
@@ -1677,12 +1679,12 @@ class TestDealAnalytics:
         scalar_current = MagicMock()
         scalar_current.scalar_one = MagicMock(return_value=10)
         mock_session.execute = AsyncMock(return_value=scalar_current)
-        current = await svc.won_count(self._FEB_1, self._MAR_1, frozenset({win_id}))
+        current = await svc.won_count(self._FEB_1, self._MAR_1, frozenset({win_id}), workspace_id=_WS_ANALYTICS)
 
         scalar_prior = MagicMock()
         scalar_prior.scalar_one = MagicMock(return_value=7)
         mock_session.execute = AsyncMock(return_value=scalar_prior)
-        prior = await svc.won_count(self._JAN_1, self._FEB_1, frozenset({win_id}))
+        prior = await svc.won_count(self._JAN_1, self._FEB_1, frozenset({win_id}), workspace_id=_WS_ANALYTICS)
 
         assert current - prior == 3
 
@@ -1705,7 +1707,7 @@ class TestDealAnalytics:
         mock_session.execute = AsyncMock(return_value=rows_result)
 
         # No period args — snapshot query takes no bounds.
-        result = await svc.deals_by_stage()
+        result = await svc.deals_by_stage(workspace_id=_WS_ANALYTICS)
         assert result == []
 
     @pytest.mark.asyncio
@@ -1732,7 +1734,7 @@ class TestDealAnalytics:
         mock_session.execute = AsyncMock(return_value=rows_result)
 
         # No period args — snapshot query.
-        result = await svc.deals_by_stage()
+        result = await svc.deals_by_stage(workspace_id=_WS_ANALYTICS)
         assert len(result) == 2
         counts = {r.stage_id: r.count for r in result}
         assert counts[s1] == 5
@@ -1759,7 +1761,7 @@ class TestDealAnalytics:
         rows_result.all = MagicMock(return_value=[row])
         mock_session.execute = AsyncMock(return_value=rows_result)
 
-        result = await svc.deals_by_stage()
+        result = await svc.deals_by_stage(workspace_id=_WS_ANALYTICS)
         assert len(result) == 1
         assert result[0].stage_id == open_stage_id
         assert result[0].count == 7
@@ -1784,7 +1786,7 @@ class TestDealAnalytics:
         rows_result.all = MagicMock(return_value=[row])
         mock_session.execute = AsyncMock(return_value=rows_result)
 
-        result = await svc.deals_by_stage()
+        result = await svc.deals_by_stage(workspace_id=_WS_ANALYTICS)
         assert len(result) == 1
         assert result[0].stage_id == surviving_stage_id
         assert result[0].count == 2
@@ -1798,7 +1800,7 @@ class TestDealAnalytics:
         self, mock_session: AsyncMock
     ) -> None:
         svc = self._svc(mock_session)
-        result = await svc.converted_lead_count(frozenset())
+        result = await svc.converted_lead_count(frozenset(), workspace_id=_WS_ANALYTICS)
         assert result == 0
         mock_session.execute.assert_not_called()
 
@@ -1817,7 +1819,7 @@ class TestDealAnalytics:
         mock_session.execute = AsyncMock(return_value=scalar_result)
 
         # lead_a has 2 associated deals but only counts once
-        result = await svc.converted_lead_count(frozenset({lead_a, lead_b}))
+        result = await svc.converted_lead_count(frozenset({lead_a, lead_b}), workspace_id=_WS_ANALYTICS)
         assert result == 2
 
     @pytest.mark.asyncio
@@ -1833,7 +1835,7 @@ class TestDealAnalytics:
         scalar_result.scalar_one = MagicMock(return_value=1)
         mock_session.execute = AsyncMock(return_value=scalar_result)
 
-        result = await svc.converted_lead_count(frozenset({lead_a}))
+        result = await svc.converted_lead_count(frozenset({lead_a}), workspace_id=_WS_ANALYTICS)
         assert result == 1
 
     @pytest.mark.asyncio
@@ -1849,13 +1851,13 @@ class TestDealAnalytics:
         scalar_current = MagicMock()
         scalar_current.scalar_one = MagicMock(return_value=3)
         mock_session.execute = AsyncMock(return_value=scalar_current)
-        current = await svc.converted_lead_count(current_leads)
+        current = await svc.converted_lead_count(current_leads, workspace_id=_WS_ANALYTICS)
         assert current == 3
 
         scalar_prior = MagicMock()
         scalar_prior.scalar_one = MagicMock(return_value=2)
         mock_session.execute = AsyncMock(return_value=scalar_prior)
-        prior = await svc.converted_lead_count(prior_leads)
+        prior = await svc.converted_lead_count(prior_leads, workspace_id=_WS_ANALYTICS)
         assert prior == 2
 
         assert current - prior == 1
@@ -1880,6 +1882,7 @@ class TestDealAnalytics:
             frozenset(),
             granularity="daily",
             tz_name="UTC",
+            workspace_id=_WS_ANALYTICS,
         )
         # 7-day range → 7 daily buckets, all zero
         assert len(points) == 7
@@ -1906,6 +1909,7 @@ class TestDealAnalytics:
             frozenset({win_id}),
             granularity="daily",
             tz_name="UTC",
+            workspace_id=_WS_ANALYTICS,
         )
         assert len(points) == 7
         # All zero (no deals in DB result)
@@ -1933,6 +1937,7 @@ class TestDealAnalytics:
             frozenset({win_id}),
             granularity="monthly",
             tz_name="UTC",
+            workspace_id=_WS_ANALYTICS,
         )
         assert len(points) == 3
         assert points[0].bucket_start == "2026-01-01"
@@ -1968,6 +1973,7 @@ class TestDealAnalytics:
             frozenset({win_id}),
             granularity="daily",
             tz_name="UTC",
+            workspace_id=_WS_ANALYTICS,
         )
         # Find the bucket for 2026-06-19
         by_date = {p.bucket_start: p.amount_cents for p in points}
@@ -2006,6 +2012,7 @@ class TestDealAnalytics:
             frozenset({win_id}),
             granularity="daily",
             tz_name="America/New_York",
+            workspace_id=_WS_ANALYTICS,
         )
         # Should yield exactly 7 local-date buckets (no gaps or extra due to DST).
         assert len(points) == 7
@@ -2038,6 +2045,7 @@ class TestDealAnalytics:
             frozenset({win_id}),
             granularity="daily",
             tz_name="UTC",
+            workspace_id=_WS_ANALYTICS,
         )
         # The repository must have used the injected session
         mock_session.execute.assert_awaited_once()

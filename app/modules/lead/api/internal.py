@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import datetime
 import uuid
 from typing import Annotated, Optional
 
@@ -57,6 +58,9 @@ async def list_leads(
     owner_user_id: Optional[uuid.UUID] = Query(default=None),
     account_id: Optional[uuid.UUID] = Query(default=None),
     tag_id: Optional[uuid.UUID] = Query(default=None),
+    # Analytics "New Leads" drill-down: leads created within a range.
+    created_from: Optional[datetime.datetime] = Query(default=None),
+    created_to: Optional[datetime.datetime] = Query(default=None),
     q: Optional[str] = Query(default=None),
     sort: str = Query(default="updated_at", pattern="^(updated_at|name|deal_potential)$"),
     cursor: Optional[str] = Query(default=None),
@@ -70,6 +74,8 @@ async def list_leads(
         owner_user_id=owner_user_id,
         account_id=account_id,
         tag_id=tag_id,
+        created_from=created_from,
+        created_to=created_to,
         q=q,
         sort=sort,
         cursor=cursor,

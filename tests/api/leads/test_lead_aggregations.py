@@ -20,6 +20,8 @@ import pytest
 from app.modules.lead.repository import LeadRepository
 from app.modules.lead.service import LeadService
 
+_WS_ANALYTICS = uuid.uuid7()
+
 # ---------------------------------------------------------------------------
 # Fixed UTC bounds used across tests
 # ---------------------------------------------------------------------------
@@ -60,7 +62,7 @@ def _make_service(*, count_new: int = 0, by_source: list | None = None) -> LeadS
 @pytest.mark.asyncio
 async def test_new_lead_count_returns_integer() -> None:
     svc = _make_service(count_new=7)
-    result = await svc.new_lead_count(_CUR_START, _CUR_END)
+    result = await svc.new_lead_count(_CUR_START, _CUR_END, workspace_id=_WS_ANALYTICS)
     assert result == 7
 
 
@@ -68,15 +70,15 @@ async def test_new_lead_count_returns_integer() -> None:
 async def test_new_lead_count_empty_range_returns_zero() -> None:
     # When period_start == period_end no rows should match; repo returns 0.
     svc = _make_service(count_new=0)
-    result = await svc.new_lead_count(_NOW, _NOW)
+    result = await svc.new_lead_count(_NOW, _NOW, workspace_id=_WS_ANALYTICS)
     assert result == 0
 
 
 @pytest.mark.asyncio
 async def test_new_lead_count_passes_bounds_to_repo() -> None:
     svc = _make_service(count_new=3)
-    await svc.new_lead_count(_CUR_START, _CUR_END)
-    svc._repo.count_new.assert_awaited_once_with(_CUR_START, _CUR_END)  # type: ignore[attr-defined]
+    await svc.new_lead_count(_CUR_START, _CUR_END, workspace_id=_WS_ANALYTICS)
+    svc._repo.count_new.assert_awaited_once_with(_CUR_START, _CUR_END, workspace_id=_WS_ANALYTICS)  # type: ignore[attr-defined]
 
 
 @pytest.mark.asyncio
@@ -89,6 +91,8 @@ async def test_new_lead_count_current_vs_prior_period() -> None:
     async def _count_new_side_effect(
         period_start: datetime.datetime,
         period_end: datetime.datetime,
+        *,
+        workspace_id: uuid.UUID,
     ) -> int:
         if period_start == _CUR_START:
             return 10
@@ -99,8 +103,8 @@ async def test_new_lead_count_current_vs_prior_period() -> None:
     repo_mock.count_new = AsyncMock(side_effect=_count_new_side_effect)
     svc._repo = repo_mock
 
-    current = await svc.new_lead_count(_CUR_START, _CUR_END)
-    prior = await svc.new_lead_count(_PRIOR_START, _PRIOR_END)
+    current = await svc.new_lead_count(_CUR_START, _CUR_END, workspace_id=_WS_ANALYTICS)
+    prior = await svc.new_lead_count(_PRIOR_START, _PRIOR_END, workspace_id=_WS_ANALYTICS)
 
     assert current == 10
     assert prior == 4
@@ -114,7 +118,7 @@ async def test_new_lead_count_current_vs_prior_period() -> None:
 @pytest.mark.asyncio
 async def test_leads_by_source_empty_range_returns_empty_list() -> None:
     svc = _make_service(by_source=[])
-    result = await svc.leads_by_source(_NOW, _NOW)
+    result = await svc.leads_by_source(_NOW, _NOW, workspace_id=_WS_ANALYTICS)
     assert result == []
 
 
@@ -122,7 +126,7 @@ async def test_leads_by_source_empty_range_returns_empty_list() -> None:
 async def test_leads_by_source_returns_all_buckets() -> None:
     buckets = [("Website", 5), ("Referral", 3), ("LinkedIn", 1)]
     svc = _make_service(by_source=buckets)
-    result = await svc.leads_by_source(_CUR_START, _CUR_END)
+    result = await svc.leads_by_source(_CUR_START, _CUR_END, workspace_id=_WS_ANALYTICS)
     assert result == buckets
 
 
@@ -131,7 +135,7 @@ async def test_leads_by_source_null_source_bucketed_as_unknown() -> None:
     """The repo normalises NULL → 'Unknown'; service must surface that label."""
     buckets = [("Unknown", 8), ("Website", 2)]
     svc = _make_service(by_source=buckets)
-    result = await svc.leads_by_source(_CUR_START, _CUR_END)
+    result = await svc.leads_by_source(_CUR_START, _CUR_END, workspace_id=_WS_ANALYTICS)
     labels = [label for label, _ in result]
     assert "Unknown" in labels
     # "Unknown" bucket must have count 8
@@ -142,8 +146,8 @@ async def test_leads_by_source_null_source_bucketed_as_unknown() -> None:
 @pytest.mark.asyncio
 async def test_leads_by_source_passes_bounds_to_repo() -> None:
     svc = _make_service(by_source=[])
-    await svc.leads_by_source(_CUR_START, _CUR_END)
-    svc._repo.count_by_source.assert_awaited_once_with(_CUR_START, _CUR_END)  # type: ignore[attr-defined]
+    await svc.leads_by_source(_CUR_START, _CUR_END, workspace_id=_WS_ANALYTICS)
+    svc._repo.count_by_source.assert_awaited_once_with(_CUR_START, _CUR_END, workspace_id=_WS_ANALYTICS)  # type: ignore[attr-defined]
 
 
 @pytest.mark.asyncio
@@ -156,6 +160,8 @@ async def test_leads_by_source_current_vs_prior_period() -> None:
     async def _by_source_side_effect(
         period_start: datetime.datetime,
         period_end: datetime.datetime,
+        *,
+        workspace_id: uuid.UUID,
     ) -> list[tuple[str, int]]:
         if period_start == _CUR_START:
             return [("Website", 6), ("Unknown", 2)]
@@ -166,8 +172,8 @@ async def test_leads_by_source_current_vs_prior_period() -> None:
     repo_mock.count_by_source = AsyncMock(side_effect=_by_source_side_effect)
     svc._repo = repo_mock
 
-    current = await svc.leads_by_source(_CUR_START, _CUR_END)
-    prior = await svc.leads_by_source(_PRIOR_START, _PRIOR_END)
+    current = await svc.leads_by_source(_CUR_START, _CUR_END, workspace_id=_WS_ANALYTICS)
+    prior = await svc.leads_by_source(_PRIOR_START, _PRIOR_END, workspace_id=_WS_ANALYTICS)
 
     assert current == [("Website", 6), ("Unknown", 2)]
     assert prior == [("Unknown", 5), ("Referral", 1)]
@@ -177,7 +183,7 @@ async def test_leads_by_source_current_vs_prior_period() -> None:
 async def test_leads_by_source_only_unknown_when_all_null() -> None:
     """When every lead in the period has source=NULL only the Unknown bucket appears."""
     svc = _make_service(by_source=[("Unknown", 15)])
-    result = await svc.leads_by_source(_CUR_START, _CUR_END)
+    result = await svc.leads_by_source(_CUR_START, _CUR_END, workspace_id=_WS_ANALYTICS)
     assert len(result) == 1
     assert result[0] == ("Unknown", 15)
 

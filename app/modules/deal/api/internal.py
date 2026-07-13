@@ -166,13 +166,26 @@ async def list_deals(
     tag_id: Optional[uuid.UUID] = Query(default=None),
     close_date_from: Optional[datetime.date] = Query(default=None),
     close_date_to: Optional[datetime.date] = Query(default=None),
+    # Analytics "Deals Closed" drill-down: deals won (closed_at) within a range.
+    won_from: Optional[datetime.datetime] = Query(default=None),
+    won_to: Optional[datetime.datetime] = Query(default=None),
     q: Optional[str] = Query(default=None),
     cursor: Optional[str] = Query(default=None),
     limit: int = Query(default=20, ge=1, le=100),
 ) -> DealListOut:
+    workspace_id = uuid.UUID(claims.workspace_id)
+
+    # Resolve the workspace's win stages once, only when the won filter is used,
+    # so the list reproduces the analytics won_count (win stage + closed_at range).
+    won_stage_ids: frozenset[uuid.UUID] | None = None
+    if won_from is not None or won_to is not None:
+        from app.modules.pipeline.service import PipelineService
+
+        won_stage_ids = frozenset(await PipelineService(session).win_stage_ids(workspace_id))
+
     svc = DealService(session)
     return await svc.list(
-        workspace_id=uuid.UUID(claims.workspace_id),
+        workspace_id=workspace_id,
         stage_id=stage_id,
         pipeline_id=pipeline_id,
         owner_user_id=owner_user_id,
@@ -181,6 +194,9 @@ async def list_deals(
         tag_id=tag_id,
         close_date_from=close_date_from,
         close_date_to=close_date_to,
+        won_stage_ids=won_stage_ids,
+        won_from=won_from,
+        won_to=won_to,
         q=q,
         cursor=cursor,
         limit=limit,

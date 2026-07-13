@@ -107,6 +107,8 @@ def _overview() -> AnalyticsOverviewOut:
     return AnalyticsOverviewOut(
         currency="USD",
         kpis=_kpis_out(),
+        periodStart=datetime.datetime(2026, 7, 1, tzinfo=datetime.timezone.utc),
+        periodEnd=datetime.datetime(2026, 8, 1, tzinfo=datetime.timezone.utc),
         revenueSeries=_revenue_series(),
         leadsBySource=[LeadsBySourceItem(source="Website", count=12)],
         dealsByStage=[DealsByStageItem(stage_id=uuid.uuid7(), label="Proposal", count=3)],
@@ -288,6 +290,8 @@ def test_overview_json_keys() -> None:
     required_keys = {
         "currency",
         "kpis",
+        "periodStart",
+        "periodEnd",
         "revenueSeries",
         "leadsBySource",
         "dealsByStage",
@@ -362,6 +366,8 @@ def test_overview_empty_lists() -> None:
             new_leads=zero_kpi,
             conversion_rate=zero_kpi,
         ),
+        periodStart=datetime.datetime(2026, 7, 1, tzinfo=datetime.timezone.utc),
+        periodEnd=datetime.datetime(2026, 8, 1, tzinfo=datetime.timezone.utc),
         revenueSeries=RevenueSeriesOut(points=[], currency="USD"),
         leadsBySource=[],
         dealsByStage=[],

@@ -73,6 +73,8 @@ class LeadService:
         owner_user_id: uuid.UUID | None = None,
         account_id: uuid.UUID | None = None,
         tag_id: uuid.UUID | None = None,
+        created_from: datetime.datetime | None = None,
+        created_to: datetime.datetime | None = None,
         q: str | None = None,
         sort: str = "updated_at",
         cursor: str | None = None,
@@ -85,6 +87,8 @@ class LeadService:
             owner_user_id=owner_user_id,
             account_id=account_id,
             tag_id=tag_id,
+            created_from=created_from,
+            created_to=created_to,
             q=q,
             sort=sort,
             cursor=cursor,
@@ -97,6 +101,8 @@ class LeadService:
             owner_user_id=owner_user_id,
             account_id=account_id,
             tag_id=tag_id,
+            created_from=created_from,
+            created_to=created_to,
             q=q,
         )
         items = []
@@ -358,45 +364,50 @@ class LeadService:
         self,
         period_start: datetime.datetime,
         period_end: datetime.datetime,
+        *,
+        workspace_id: uuid.UUID,
     ) -> int:
         """Return COUNT of non-deleted leads created in [period_start, period_end).
 
-        Both bounds are UTC datetimes; period_start is inclusive,
-        period_end is exclusive.  Pass current-period or prior-period
-        bounds as needed — no timezone computation is done here.
+        Both bounds are UTC datetimes; period_start is inclusive, period_end is
+        exclusive.  ``workspace_id`` scopes the query explicitly — analytics must
+        not rely on RLS alone, which a superuser DB connection would bypass.
         """
-        return await self._repo.count_new(period_start, period_end)
+        return await self._repo.count_new(period_start, period_end, workspace_id=workspace_id)
 
     async def leads_by_source(
         self,
         period_start: datetime.datetime,
         period_end: datetime.datetime,
+        *,
+        workspace_id: uuid.UUID,
     ) -> list[LeadSourceBucket]:
         """Return per-source lead counts for [period_start, period_end).
 
         NULL source is normalised to the string "Unknown".
         Returns list of (source_label, count) ordered by count DESC.
-        Pass current-period or prior-period bounds as needed.
+        Explicitly workspace-scoped (see new_lead_count).
         """
-        return await self._repo.count_by_source(period_start, period_end)
+        return await self._repo.count_by_source(period_start, period_end, workspace_id=workspace_id)
 
     async def lead_ids_in_period(
         self,
         period_start: datetime.datetime,
         period_end: datetime.datetime,
+        *,
+        workspace_id: uuid.UUID,
     ) -> set[uuid.UUID]:
         """Return the set of non-deleted lead ids created in [period_start, period_end).
 
-        Workspace isolation is enforced via session-level RLS; callers must NOT
-        add workspace_id filters here.  The returned set is used by the analytics
-        orchestrator as the cohort for conversion-rate computation:
+        Explicitly workspace-scoped (see new_lead_count).  The returned set is the
+        analytics cohort for conversion-rate computation:
 
             conversion_rate = converted_lead_count(cohort) / len(cohort)
 
         where converted_lead_count counts how many cohort leads have at least one
         associated deal (via deals.linked_lead_id).
         """
-        return await self._repo.ids_in_period(period_start, period_end)
+        return await self._repo.ids_in_period(period_start, period_end, workspace_id=workspace_id)
 
     async def export_csv(
         self,

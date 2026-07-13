@@ -184,6 +184,8 @@ class LeadRepository:
         owner_user_id: uuid.UUID | None = None,
         account_id: uuid.UUID | None = None,
         tag_id: uuid.UUID | None = None,
+        created_from: datetime.datetime | None = None,
+        created_to: datetime.datetime | None = None,
         q: str | None = None,
         sort: str = "updated_at",
         cursor: str | None = None,
@@ -202,6 +204,12 @@ class LeadRepository:
             stmt = stmt.where(Lead.owner_user_id == owner_user_id)
         if account_id:
             stmt = stmt.where(Lead.account_id == account_id)
+        # Created-in-range — the analytics "New Leads" KPI drill-down; mirrors
+        # count_new's [created_from, created_to) half-open window exactly.
+        if created_from is not None:
+            stmt = stmt.where(Lead.created_at >= created_from)
+        if created_to is not None:
+            stmt = stmt.where(Lead.created_at < created_to)
         if tag_id:
             stmt = stmt.where(
                 Lead.id.in_(
@@ -283,6 +291,8 @@ class LeadRepository:
         owner_user_id: uuid.UUID | None = None,
         account_id: uuid.UUID | None = None,
         tag_id: uuid.UUID | None = None,
+        created_from: datetime.datetime | None = None,
+        created_to: datetime.datetime | None = None,
         q: str | None = None,
     ) -> int:
         stmt = (
@@ -301,6 +311,10 @@ class LeadRepository:
             stmt = stmt.where(Lead.owner_user_id == owner_user_id)
         if account_id:
             stmt = stmt.where(Lead.account_id == account_id)
+        if created_from is not None:
+            stmt = stmt.where(Lead.created_at >= created_from)
+        if created_to is not None:
+            stmt = stmt.where(Lead.created_at < created_to)
         if tag_id:
             stmt = stmt.where(
                 Lead.id.in_(
@@ -462,17 +476,20 @@ class LeadRepository:
         self,
         period_start: datetime.datetime,
         period_end: datetime.datetime,
+        *,
+        workspace_id: uuid.UUID,
     ) -> int:
         """COUNT of leads with created_at in [period_start, period_end).
 
-        Workspace isolation is enforced by the session-level RLS policy
-        (app.workspace_id setting applied by get_db before each request).
-        Callers must NOT add workspace_id filters here; RLS handles it.
+        Scoped by an explicit ``workspace_id`` filter AND the session-level RLS
+        policy. Analytics must not rely on RLS alone: a superuser DB connection
+        bypasses even FORCE RLS, which would leak cross-workspace counts.
         """
         stmt = (
             select(func.count())
             .select_from(Lead)
             .where(
+                Lead.workspace_id == workspace_id,
                 Lead.deleted_at.is_(None),
                 Lead.created_at >= period_start,
                 Lead.created_at < period_end,
@@ -485,17 +502,21 @@ class LeadRepository:
         self,
         period_start: datetime.datetime,
         period_end: datetime.datetime,
+        *,
+        workspace_id: uuid.UUID,
     ) -> list[LeadSourceBucket]:
         """GROUP BY source, count per source for [period_start, period_end).
 
         NULL source values are bucketed as the string "Unknown".
         Returns a list of (source_label, count) tuples ordered by count DESC.
+        Explicitly workspace-scoped (see count_new).
         """
         source_label = func.coalesce(Lead.source, "Unknown").label("source_label")
         stmt = (
             select(source_label, func.count().label("n"))
             .select_from(Lead)
             .where(
+                Lead.workspace_id == workspace_id,
                 Lead.deleted_at.is_(None),
                 Lead.created_at >= period_start,
                 Lead.created_at < period_end,
@@ -529,15 +550,17 @@ class LeadRepository:
         self,
         period_start: datetime.datetime,
         period_end: datetime.datetime,
+        *,
+        workspace_id: uuid.UUID,
     ) -> set[uuid.UUID]:
         """Return the set of lead ids whose created_at falls in [period_start, period_end).
 
-        Workspace isolation is enforced by the session-level RLS policy.
-        Deleted leads are excluded (deleted_at IS NULL).
+        Explicitly workspace-scoped (see count_new); deleted leads excluded.
         Used by the analytics orchestrator to build the cohort set for
         conversion-rate computation (passed to DealService.converted_lead_count).
         """
         stmt = select(Lead.id).where(
+            Lead.workspace_id == workspace_id,
             Lead.deleted_at.is_(None),
             Lead.created_at >= period_start,
             Lead.created_at < period_end,

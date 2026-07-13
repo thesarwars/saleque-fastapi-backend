@@ -378,6 +378,9 @@ class DealService:
         tag_id: uuid.UUID | None = None,
         close_date_from: datetime.date | None = None,
         close_date_to: datetime.date | None = None,
+        won_stage_ids: frozenset[uuid.UUID] | None = None,
+        won_from: datetime.datetime | None = None,
+        won_to: datetime.datetime | None = None,
         q: str | None = None,
         cursor: str | None = None,
         limit: int = 20,
@@ -393,6 +396,9 @@ class DealService:
             tag_id=tag_id,
             close_date_from=close_date_from,
             close_date_to=close_date_to,
+            won_stage_ids=won_stage_ids,
+            won_from=won_from,
+            won_to=won_to,
             q=q,
             cursor=cursor,
             limit=limit,
@@ -408,6 +414,9 @@ class DealService:
             tag_id=tag_id,
             close_date_from=close_date_from,
             close_date_to=close_date_to,
+            won_stage_ids=won_stage_ids,
+            won_from=won_from,
+            won_to=won_to,
             q=q,
         )
         items = []
@@ -921,32 +930,45 @@ class DealService:
         period_start: datetime.datetime,
         period_end: datetime.datetime,
         win_stage_ids: frozenset[uuid.UUID],
+        *,
+        workspace_id: uuid.UUID,
     ) -> int:
         """SUM(amount_cents) of WON deals closed in [period_start, period_end).
 
         ``win_stage_ids`` must be the set of pipeline_stage ids where win=True
         for the workspace, obtained from PipelineService.win_stage_ids().
+        ``workspace_id`` scopes the query explicitly — analytics must not rely on
+        RLS alone, which a superuser DB connection would bypass.
 
         Returns 0 when win_stage_ids is empty or no deals match.
         No FX normalization (MVP rule — amounts are summed as-is).
         """
-        return await self._repo.revenue_summary(period_start, period_end, win_stage_ids)
+        return await self._repo.revenue_summary(
+            period_start, period_end, win_stage_ids, workspace_id=workspace_id
+        )
 
     async def won_count(
         self,
         period_start: datetime.datetime,
         period_end: datetime.datetime,
         win_stage_ids: frozenset[uuid.UUID],
+        *,
+        workspace_id: uuid.UUID,
     ) -> int:
         """COUNT of WON deals closed in [period_start, period_end).
 
         ``win_stage_ids`` must be the set of pipeline_stage ids where win=True
-        for the workspace.  Returns 0 when win_stage_ids is empty.
+        for the workspace.  ``workspace_id`` scopes the query explicitly (see
+        revenue_summary). Returns 0 when win_stage_ids is empty.
         """
-        return await self._repo.won_count(period_start, period_end, win_stage_ids)
+        return await self._repo.won_count(
+            period_start, period_end, win_stage_ids, workspace_id=workspace_id
+        )
 
     async def deals_by_stage(
         self,
+        *,
+        workspace_id: uuid.UUID,
     ) -> list[StageCount]:
         """Current pipeline snapshot: GROUP BY stage_id for ALL non-deleted deals.
 
@@ -962,11 +984,13 @@ class DealService:
 
         Returns a list of StageCount(stage_id, count); empty list when no deals exist.
         """
-        return await self._repo.deals_by_stage_counts()
+        return await self._repo.deals_by_stage_counts(workspace_id=workspace_id)
 
     async def converted_lead_count(
         self,
         lead_ids: frozenset[uuid.UUID],
+        *,
+        workspace_id: uuid.UUID,
     ) -> int:
         """COUNT(DISTINCT linked_lead_id) where linked_lead_id IN lead_ids.
 
@@ -979,7 +1003,7 @@ class DealService:
 
         Returns 0 when lead_ids is empty.
         """
-        return await self._repo.converted_lead_count(lead_ids)
+        return await self._repo.converted_lead_count(lead_ids, workspace_id=workspace_id)
 
     async def revenue_series(
         self,
@@ -989,6 +1013,7 @@ class DealService:
         *,
         granularity: str,
         tz_name: str,
+        workspace_id: uuid.UUID,
     ) -> list[RevenuePoint]:
         """Revenue time-series: SUM(amount_cents) of WON deals per time bucket.
 
@@ -1015,6 +1040,7 @@ class DealService:
             win_stage_ids,
             granularity=granularity,
             tz_name=tz_name,
+            workspace_id=workspace_id,
         )
 
     # ------------------------------------------------------------------
