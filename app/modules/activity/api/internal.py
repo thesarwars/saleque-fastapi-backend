@@ -47,7 +47,12 @@ async def list_activities(
     session: Annotated[AsyncSession, Depends(get_db)],
     parent_kind: str = Query(...),
     parent_id: uuid.UUID = Query(...),
+    # Single-kind views (Notes, Email) filter server-side so `total` counts the
+    # same population the rows are drawn from.
+    kind: Optional[str] = Query(default=None),
     cursor: Optional[str] = Query(default=None),
+    # Numbered-page pagination: 0-based row offset. Mutually exclusive with cursor.
+    offset: Optional[int] = Query(default=None, ge=0),
     limit: int = Query(default=50, ge=1, le=200),
 ) -> ActivityListOut:
     svc = ActivityService(session)
@@ -55,7 +60,9 @@ async def list_activities(
         workspace_id=uuid.UUID(claims.workspace_id),
         parent_kind=parent_kind,
         parent_id=parent_id,
+        kind=kind,
         cursor=cursor,
+        offset=offset,
         limit=limit,
     )
 

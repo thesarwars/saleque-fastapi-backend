@@ -333,6 +333,7 @@ class AttachmentService:
         uploaded_by: uuid.UUID | None = None,
         is_temporary: bool | None = None,
         cursor: str | None = None,
+        offset: int | None = None,
         limit: int = 20,
     ) -> AttachListOut:
         filters = dict(
@@ -344,7 +345,9 @@ class AttachmentService:
             uploaded_by=uploaded_by,
             is_temporary=is_temporary,
         )
-        rows, next_cursor = await self._repo.list(cursor=cursor, limit=limit, **filters)
+        rows, next_cursor = await self._repo.list(
+            cursor=cursor, offset=offset, limit=limit, **filters
+        )
         total = await self._repo.count(**filters)
         items = [_to_out(r, self._storage_for(r)) for r in rows]
         return AttachListOut(items=items, next_cursor=next_cursor, total=total)

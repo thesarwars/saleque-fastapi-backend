@@ -32,16 +32,25 @@ class ActivityRepository:
         workspace_id: uuid.UUID,
         parent_kind: str,
         parent_id: uuid.UUID,
+        kind: str | None = None,
         cursor: str | None = None,
+        offset: int | None = None,
         limit: int = 50,
     ) -> tuple[list[Activity], str | None]:
+        # Numbered pages need arbitrary jumps, which keyset cursors can't do, so
+        # `offset` selects an OFFSET/LIMIT path. `cursor` (keyset) and `offset`
+        # are mutually exclusive; offset wins and the cursor is ignored.
         stmt = select(Activity).where(
             Activity.workspace_id == workspace_id,
             Activity.parent_kind == parent_kind,
             Activity.parent_id == parent_id,
             Activity.deleted_at.is_(None),
         )
-        if cursor:
+        # Single-kind views (Notes, Email) filter here rather than client-side, so
+        # that count() below reports the same population the rows are drawn from.
+        if kind:
+            stmt = stmt.where(Activity.kind == kind)
+        if cursor and offset is None:
             pivot_ts, pivot_id = _decode_cursor(cursor)
             stmt = stmt.where(
                 or_(
@@ -49,7 +58,14 @@ class ActivityRepository:
                     (Activity.occurred_at == pivot_ts) & (Activity.id < pivot_id),
                 )
             )
-        stmt = stmt.order_by(Activity.occurred_at.desc(), Activity.id.desc()).limit(limit + 1)
+        stmt = stmt.order_by(Activity.occurred_at.desc(), Activity.id.desc())
+
+        if offset is not None:
+            stmt = stmt.offset(offset).limit(limit)
+            result = await self._session.execute(stmt)
+            return list(result.scalars().all()), None
+
+        stmt = stmt.limit(limit + 1)
 
         result = await self._session.execute(stmt)
         rows = list(result.scalars().all())
@@ -118,15 +134,17 @@ class ActivityRepository:
         workspace_id: uuid.UUID,
         parent_kind: str,
         parent_id: uuid.UUID,
+        kind: str | None = None,
     ) -> int:
-        result = await self._session.execute(
-            select(func.count()).select_from(Activity).where(
-                Activity.workspace_id == workspace_id,
-                Activity.parent_kind == parent_kind,
-                Activity.parent_id == parent_id,
-                Activity.deleted_at.is_(None),
-            )
+        stmt = select(func.count()).select_from(Activity).where(
+            Activity.workspace_id == workspace_id,
+            Activity.parent_kind == parent_kind,
+            Activity.parent_id == parent_id,
+            Activity.deleted_at.is_(None),
         )
+        if kind:
+            stmt = stmt.where(Activity.kind == kind)
+        result = await self._session.execute(stmt)
         return result.scalar_one()
 
     async def count_inbound_emails(self, *, workspace_id: uuid.UUID) -> int:

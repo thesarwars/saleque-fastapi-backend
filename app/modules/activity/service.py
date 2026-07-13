@@ -276,20 +276,25 @@ class ActivityService:
         workspace_id: uuid.UUID,
         parent_kind: str,
         parent_id: uuid.UUID,
+        kind: str | None = None,
         cursor: str | None = None,
+        offset: int | None = None,
         limit: int = 50,
     ) -> ActivityListOut:
         rows, next_cursor = await self._repo.list(
             workspace_id=workspace_id,
             parent_kind=parent_kind,
             parent_id=parent_id,
+            kind=kind,
             cursor=cursor,
+            offset=offset,
             limit=limit,
         )
         total = await self._repo.count(
             workspace_id=workspace_id,
             parent_kind=parent_kind,
             parent_id=parent_id,
+            kind=kind,
         )
         return ActivityListOut(
             items=await self._serialize_with_actors(rows),

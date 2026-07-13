@@ -129,8 +129,12 @@ class AttachmentRepository:
         uploaded_by: uuid.UUID | None = None,
         is_temporary: bool | None = None,
         cursor: str | None = None,
+        offset: int | None = None,
         limit: int = 20,
     ) -> tuple[list[Attachment], Optional[str]]:
+        # Numbered pages need arbitrary jumps, which keyset cursors can't do, so
+        # `offset` selects an OFFSET/LIMIT path. `cursor` (keyset) and `offset`
+        # are mutually exclusive; offset wins and the cursor is ignored.
         stmt = self._apply_filters(
             select(Attachment),
             workspace_id=workspace_id,
@@ -142,7 +146,7 @@ class AttachmentRepository:
             is_temporary=is_temporary,
         )
 
-        if cursor:
+        if cursor and offset is None:
             pivot_val, pivot_id = _decode_cursor(cursor)
             pivot_ts = datetime.datetime.fromisoformat(pivot_val)
             stmt = stmt.where(
@@ -152,6 +156,12 @@ class AttachmentRepository:
                 )
             )
         stmt = stmt.order_by(Attachment.created_at.desc(), Attachment.id.desc())
+
+        if offset is not None:
+            stmt = stmt.offset(offset).limit(limit)
+            result = await self._session.execute(stmt)
+            return list(result.scalars().all()), None
+
         stmt = stmt.limit(limit + 1)
 
         result = await self._session.execute(stmt)

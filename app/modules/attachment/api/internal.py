@@ -106,6 +106,8 @@ async def list_attachments(
     uploaded_by: Optional[uuid.UUID] = Query(default=None),
     is_temporary: Optional[bool] = Query(default=None),
     cursor: Optional[str] = Query(default=None),
+    # Numbered-page pagination: 0-based row offset. Mutually exclusive with cursor.
+    offset: Optional[int] = Query(default=None, ge=0),
     limit: int = Query(default=20, ge=1, le=100),
 ) -> AttachListOut:
     svc = AttachmentService(session)
@@ -118,6 +120,7 @@ async def list_attachments(
         uploaded_by=uploaded_by,
         is_temporary=is_temporary,
         cursor=cursor,
+        offset=offset,
         limit=limit,
     )
 
