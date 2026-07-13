@@ -281,26 +281,26 @@ class AnalyticsService:
         activity_svc = ActivityService(self._session)
 
         # Current period
-        cur_revenue = await deal_svc.revenue_summary(current_start, current_end, win_ids)
-        cur_won = await deal_svc.won_count(current_start, current_end, win_ids)
+        cur_revenue = await deal_svc.revenue_summary(current_start, current_end, win_ids, workspace_id=workspace_id)
+        cur_won = await deal_svc.won_count(current_start, current_end, win_ids, workspace_id=workspace_id)
         # deals_by_stage is a current pipeline snapshot (no period filter — see STORY-054).
-        cur_stage_counts = await deal_svc.deals_by_stage()
+        cur_stage_counts = await deal_svc.deals_by_stage(workspace_id=workspace_id)
 
         cur_lead_ids: frozenset[uuid.UUID] = frozenset(
-            await lead_svc.lead_ids_in_period(current_start, current_end)
+            await lead_svc.lead_ids_in_period(current_start, current_end, workspace_id=workspace_id)
         )
-        cur_new_leads = await lead_svc.new_lead_count(current_start, current_end)
-        cur_converted = await deal_svc.converted_lead_count(cur_lead_ids)
-        cur_leads_by_source = await lead_svc.leads_by_source(current_start, current_end)
+        cur_new_leads = await lead_svc.new_lead_count(current_start, current_end, workspace_id=workspace_id)
+        cur_converted = await deal_svc.converted_lead_count(cur_lead_ids, workspace_id=workspace_id)
+        cur_leads_by_source = await lead_svc.leads_by_source(current_start, current_end, workspace_id=workspace_id)
 
         # Prior period
-        prior_revenue = await deal_svc.revenue_summary(prior_start, prior_end, win_ids)
-        prior_won = await deal_svc.won_count(prior_start, prior_end, win_ids)
+        prior_revenue = await deal_svc.revenue_summary(prior_start, prior_end, win_ids, workspace_id=workspace_id)
+        prior_won = await deal_svc.won_count(prior_start, prior_end, win_ids, workspace_id=workspace_id)
         prior_lead_ids: frozenset[uuid.UUID] = frozenset(
-            await lead_svc.lead_ids_in_period(prior_start, prior_end)
+            await lead_svc.lead_ids_in_period(prior_start, prior_end, workspace_id=workspace_id)
         )
-        prior_new_leads = await lead_svc.new_lead_count(prior_start, prior_end)
-        prior_converted = await deal_svc.converted_lead_count(prior_lead_ids)
+        prior_new_leads = await lead_svc.new_lead_count(prior_start, prior_end, workspace_id=workspace_id)
+        prior_converted = await deal_svc.converted_lead_count(prior_lead_ids, workspace_id=workspace_id)
 
         # Recent activity (last 10 workspace-wide)
         recent_activities = await activity_svc.recent(workspace_id=workspace_id, limit=10)
@@ -375,6 +375,7 @@ class AnalyticsService:
             win_ids,
             granularity=gran,
             tz_name=timezone_str,
+            workspace_id=workspace_id,
         )
         revenue_series_out = RevenueSeriesOut(
             points=[
@@ -387,6 +388,8 @@ class AnalyticsService:
         return AnalyticsOverviewOut(
             currency=currency,
             kpis=kpis,
+            periodStart=current_start,
+            periodEnd=current_end,
             revenueSeries=revenue_series_out,
             leadsBySource=leads_by_source,
             dealsByStage=deals_by_stage,

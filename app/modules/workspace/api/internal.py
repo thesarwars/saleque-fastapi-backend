@@ -57,6 +57,7 @@ async def list_organizations(
     "/organizations",
     response_model=OrgWithWorkspacesOut,
     status_code=status.HTTP_201_CREATED,
+    dependencies=[require("manage:org")],
 )
 async def create_organization(
     body: OrganizationCreateIn,
@@ -203,15 +204,20 @@ async def switch_workspace(
 
     # Check workspace restrictions
     restricted = await repo.has_workspace_restrictions(membership.id)
-    if restricted:
-        wm = await repo.get_workspace_member(membership.id, workspace.id)
-        if wm is None:
-            raise AppError("E_FORBIDDEN", "No access to this workspace", status_code=403)
+    workspace_member = await repo.get_workspace_member(membership.id, workspace.id)
+    if restricted and workspace_member is None:
+        raise AppError("E_FORBIDDEN", "No access to this workspace", status_code=403)
 
     # Update last_active_workspace_id
     user.last_active_workspace_id = workspace.id
 
+    # Workspace-level role takes precedence over the org role for this
+    # workspace (spec: workspace_members.role_id if present, else memberships.role_id).
     role = await repo.get_role(membership.role_id)
+    if workspace_member is not None and workspace_member.role_id is not None:
+        workspace_role = await repo.get_role(workspace_member.role_id)
+        if workspace_role is not None:
+            role = workspace_role
     role_name = role.name if role else "member"
 
     new_token = create_access_token(

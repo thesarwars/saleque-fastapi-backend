@@ -64,7 +64,9 @@ def test_event_kinds_labels_nonempty() -> None:
 
 _PRODUCES_NOTIFICATIONS_KINDS = {
     "task.assigned",
+    "deal.stage_changed",
     "mention_in_note",
+    "billing.payment_failed",
     "calendar.disconnected",
     "csv.import_completed",
     "csv.import_failed",

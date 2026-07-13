@@ -7,6 +7,8 @@ import uuid
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.csv_coerce import parse_amount_to_cents, parse_int
+from app.core.csv_enums import ACCOUNT_STATUS_SYNONYMS, coerce_enum
+from app.core.csv_normalize import normalize_phone
 from app.core.exceptions import AppError
 from app.modules.account.models import Account
 from app.modules.account.repository import AccountRepository
@@ -452,6 +454,7 @@ class AccountService:
         defaults: dict[str, str] | None = None,
         custom_fields: dict[str, str] | None = None,
         tags: list[str] | None = None,
+        default_region: str | None = None,
     ) -> tuple[str, uuid.UUID | None, str | None]:
         """Import one mapped account row. Dedupe by name (case-insensitive).
 
@@ -463,9 +466,12 @@ class AccountService:
         if not name:
             return ("error", None, "name is required")
 
-        status = values.get("status") or "Seed"
-        if status not in VALID_STATUSES:
-            status = "Seed"
+        status, _known = coerce_enum(
+            values.get("status"),
+            valid=VALID_STATUSES,
+            default="Seed",
+            synonyms=ACCOUNT_STATUS_SYNONYMS,
+        )
 
         fields = dict(
             name=name,
@@ -476,7 +482,7 @@ class AccountService:
             size_employees=parse_int(values.get("size_employees")),
             revenue_cents=parse_amount_to_cents(values.get("revenue_cents")),
             email=values.get("email") or None,
-            phone=values.get("phone") or None,
+            phone=normalize_phone(values.get("phone"), region=default_region) or None,
             website=values.get("website") or None,
             address=values.get("address") or None,
         )

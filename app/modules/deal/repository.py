@@ -128,6 +128,9 @@ class DealRepository:
         tag_id: uuid.UUID | None = None,
         close_date_from: datetime.date | None = None,
         close_date_to: datetime.date | None = None,
+        won_stage_ids: frozenset[uuid.UUID] | None = None,
+        won_from: datetime.datetime | None = None,
+        won_to: datetime.datetime | None = None,
         q: str | None = None,
     ) -> Select:
         stmt = stmt.where(
@@ -161,6 +164,16 @@ class DealRepository:
             stmt = stmt.where(Deal.close_date >= close_date_from)
         if close_date_to is not None:
             stmt = stmt.where(Deal.close_date <= close_date_to)
+        # Won-in-range filter — the analytics "Deals Closed" KPI drill-down.
+        # Must mirror won_count exactly: a win-stage deal whose closed_at falls
+        # in [won_from, won_to). An empty win-stage set matches nothing (same as
+        # won_count returning 0), so the list can't show more than the KPI.
+        if won_from is not None or won_to is not None:
+            stmt = stmt.where(Deal.stage_id.in_(won_stage_ids or frozenset()))
+            if won_from is not None:
+                stmt = stmt.where(Deal.closed_at >= won_from)
+            if won_to is not None:
+                stmt = stmt.where(Deal.closed_at < won_to)
         if q:
             # FTS via to_tsvector / to_tsquery using the stored vector column
             stmt = stmt.where(
@@ -184,6 +197,9 @@ class DealRepository:
         tag_id: uuid.UUID | None = None,
         close_date_from: datetime.date | None = None,
         close_date_to: datetime.date | None = None,
+        won_stage_ids: frozenset[uuid.UUID] | None = None,
+        won_from: datetime.datetime | None = None,
+        won_to: datetime.datetime | None = None,
         q: str | None = None,
         cursor: str | None = None,
         limit: int = 20,
@@ -200,6 +216,9 @@ class DealRepository:
             tag_id=tag_id,
             close_date_from=close_date_from,
             close_date_to=close_date_to,
+            won_stage_ids=won_stage_ids,
+            won_from=won_from,
+            won_to=won_to,
             q=q,
         )
 
@@ -238,6 +257,9 @@ class DealRepository:
         tag_id: uuid.UUID | None = None,
         close_date_from: datetime.date | None = None,
         close_date_to: datetime.date | None = None,
+        won_stage_ids: frozenset[uuid.UUID] | None = None,
+        won_from: datetime.datetime | None = None,
+        won_to: datetime.datetime | None = None,
         q: str | None = None,
     ) -> int:
         stmt = self._apply_filters(
@@ -252,6 +274,9 @@ class DealRepository:
             tag_id=tag_id,
             close_date_from=close_date_from,
             close_date_to=close_date_to,
+            won_stage_ids=won_stage_ids,
+            won_from=won_from,
+            won_to=won_to,
             q=q,
         )
         result = await self._session.execute(stmt)
@@ -474,6 +499,8 @@ class DealRepository:
         period_start: datetime.datetime,
         period_end: datetime.datetime,
         win_stage_ids: frozenset[uuid.UUID],
+        *,
+        workspace_id: uuid.UUID,
     ) -> int:
         """SUM(amount_cents) of WON deals whose closed_at is in [start, end).
 
@@ -484,6 +511,7 @@ class DealRepository:
             return 0
 
         stmt = select(func.coalesce(func.sum(Deal.amount_cents), 0)).where(
+            Deal.workspace_id == workspace_id,
             Deal.stage_id.in_(win_stage_ids),
             Deal.closed_at >= period_start,
             Deal.closed_at < period_end,
@@ -497,6 +525,8 @@ class DealRepository:
         period_start: datetime.datetime,
         period_end: datetime.datetime,
         win_stage_ids: frozenset[uuid.UUID],
+        *,
+        workspace_id: uuid.UUID,
     ) -> int:
         """COUNT of WON deals whose closed_at is in [start, end).
 
@@ -509,6 +539,7 @@ class DealRepository:
             select(func.count())
             .select_from(Deal)
             .where(
+                Deal.workspace_id == workspace_id,
                 Deal.stage_id.in_(win_stage_ids),
                 Deal.closed_at >= period_start,
                 Deal.closed_at < period_end,
@@ -549,6 +580,8 @@ class DealRepository:
 
     async def deals_by_stage_counts(
         self,
+        *,
+        workspace_id: uuid.UUID,
     ) -> list[StageCount]:
         """GROUP BY stage_id: count of ALL non-deleted deals (current pipeline snapshot).
 
@@ -569,6 +602,7 @@ class DealRepository:
                 func.count(Deal.id).label("cnt"),
             )
             .where(
+                Deal.workspace_id == workspace_id,
                 Deal.deleted_at.is_(None),
             )
             .group_by(Deal.stage_id)
@@ -579,6 +613,8 @@ class DealRepository:
     async def converted_lead_count(
         self,
         lead_ids: frozenset[uuid.UUID],
+        *,
+        workspace_id: uuid.UUID,
     ) -> int:
         """COUNT(DISTINCT linked_lead_id) where linked_lead_id IN lead_ids.
 
@@ -593,6 +629,7 @@ class DealRepository:
             return 0
 
         stmt = select(func.count(Deal.linked_lead_id.distinct())).where(
+            Deal.workspace_id == workspace_id,
             Deal.linked_lead_id.in_(lead_ids),
             Deal.deleted_at.is_(None),
         )
@@ -607,6 +644,7 @@ class DealRepository:
         *,
         granularity: str,
         tz_name: str,
+        workspace_id: uuid.UUID,
     ) -> list[RevenuePoint]:
         """SUM(amount_cents) of WON deals bucketed by closed_at in the workspace timezone.
 
@@ -652,7 +690,8 @@ class DealRepository:
                 COALESCE(SUM(amount_cents), 0) AS total_cents
             FROM deals
             WHERE
-                stage_id        = ANY(:win_ids)
+                workspace_id    = :workspace_id
+                AND stage_id    = ANY(:win_ids)
                 AND closed_at  >= :period_start
                 AND closed_at   < :period_end
                 AND deleted_at IS NULL
@@ -665,6 +704,9 @@ class DealRepository:
             win_ids=list(str(sid) for sid in win_stage_ids),
             period_start=period_start,
             period_end=period_end,
+            # Bind as UUID (not str): the column is uuid, and a scalar
+            # `uuid = varchar` comparison has no operator in Postgres.
+            workspace_id=workspace_id,
         )
         result = await self._session.execute(stmt)
         rows = result.all()

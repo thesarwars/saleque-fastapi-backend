@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import datetime
 import uuid
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from app.core.exceptions import AppError
@@ -19,6 +19,8 @@ from app.modules.deal.schemas import (
     WinIn,
 )
 from app.modules.deal.service import DealService
+
+_WS_ANALYTICS = uuid.uuid7()
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -456,13 +458,203 @@ class TestDealServiceUpdate:
         svc._pipeline_repo = MagicMock(return_value=pipeline_repo)
 
         payload = DealUpdateIn(name="Updated Name")
-        result = await svc.update(
+        result, _notif_ids = await svc.update(
             deal.id,
             payload,
             workspace_id=ws_id,
             if_match=now,  # exact match
         )
         assert result is deal
+
+
+# ---------------------------------------------------------------------------
+# EPIC-11: deal.stage_changed notification wiring (Service.update)
+#
+# NotificationService is imported lazily inside the module-level
+# _notify_deal_stage_changed helper (mirroring task.assigned's
+# _notify_task_assigned in app/modules/task/service.py), so it is patched at
+# its source module — see
+# tests/api/notifications/test_notifications_api.py::TestDealStageChangedNotification
+# for the producer-only tests this mirrors.
+# ---------------------------------------------------------------------------
+
+
+class TestDealStageChangedWiring:
+    @pytest.mark.asyncio
+    async def test_update_stage_change_notifies_owner(
+        self,
+        mock_session: AsyncMock,
+        ws_id: uuid.UUID,
+        pipeline_id: uuid.UUID,
+        stage_id: uuid.UUID,
+        org_id: uuid.UUID,
+        owner_id: uuid.UUID,
+    ) -> None:
+        """A non-owner actor changing the stage produces a notification for the owner."""
+        svc = DealService(mock_session)
+
+        deal = _make_deal(
+            pipeline_id=pipeline_id,
+            stage_id=stage_id,
+            workspace_id=ws_id,
+            organization_id=org_id,
+            owner_user_id=owner_id,
+        )
+        new_stage_id = uuid.uuid7()
+        new_stage = _make_stage(stage_id=new_stage_id, pipeline_id=pipeline_id, is_terminal=False)
+        non_terminal_stage = _make_stage(
+            stage_id=stage_id, pipeline_id=pipeline_id, is_terminal=False
+        )
+
+        svc._repo.get = AsyncMock(return_value=deal)
+        svc._tag_repo.get_for_record = AsyncMock(return_value=[])
+
+        async def _stage_get(sid, *, pipeline_id):
+            return new_stage if sid == new_stage_id else non_terminal_stage
+
+        pipeline_repo = MagicMock()
+        pipeline_repo.get = AsyncMock(return_value=_make_pipeline(
+            pipeline_id=pipeline_id, workspace_id=ws_id, stages=[new_stage, non_terminal_stage]
+        ))
+        pipeline_repo.get_stage = _stage_get
+        svc._pipeline_repo = MagicMock(return_value=pipeline_repo)
+
+        updated_deal = _make_deal(
+            pipeline_id=pipeline_id,
+            stage_id=new_stage_id,
+            workspace_id=ws_id,
+            organization_id=org_id,
+            owner_user_id=owner_id,
+        )
+        updated_deal.id = deal.id
+        svc._repo.update = AsyncMock(return_value=updated_deal)
+
+        actor_id = uuid.uuid7()  # different from owner_id
+        new_id = uuid.uuid7()
+        with patch("app.modules.notification.service.NotificationService") as MockNotifSvc:
+            inst = AsyncMock()
+            inst.create = AsyncMock(return_value=[new_id])
+            MockNotifSvc.return_value = inst
+
+            result, new_notif_ids = await svc.update(
+                deal.id,
+                DealUpdateIn(stage_id=new_stage_id),
+                workspace_id=ws_id,
+                is_manager=True,
+                caller_user_id=actor_id,
+            )
+
+        assert result is updated_deal
+        assert new_notif_ids == [new_id]
+        call_kwargs = inst.create.await_args.kwargs
+        assert call_kwargs["event_kind"] == "deal.stage_changed"
+        assert call_kwargs["recipients"] == [owner_id]
+
+    @pytest.mark.asyncio
+    async def test_update_stage_change_by_owner_creates_no_notif(
+        self,
+        mock_session: AsyncMock,
+        ws_id: uuid.UUID,
+        pipeline_id: uuid.UUID,
+        stage_id: uuid.UUID,
+        org_id: uuid.UUID,
+        owner_id: uuid.UUID,
+    ) -> None:
+        """When the owner changes their own deal's stage, no notification fires."""
+        svc = DealService(mock_session)
+
+        deal = _make_deal(
+            pipeline_id=pipeline_id,
+            stage_id=stage_id,
+            workspace_id=ws_id,
+            organization_id=org_id,
+            owner_user_id=owner_id,
+        )
+        new_stage_id = uuid.uuid7()
+        new_stage = _make_stage(stage_id=new_stage_id, pipeline_id=pipeline_id, is_terminal=False)
+        non_terminal_stage = _make_stage(
+            stage_id=stage_id, pipeline_id=pipeline_id, is_terminal=False
+        )
+
+        svc._repo.get = AsyncMock(return_value=deal)
+        svc._tag_repo.get_for_record = AsyncMock(return_value=[])
+
+        async def _stage_get(sid, *, pipeline_id):
+            return new_stage if sid == new_stage_id else non_terminal_stage
+
+        pipeline_repo = MagicMock()
+        pipeline_repo.get = AsyncMock(return_value=_make_pipeline(
+            pipeline_id=pipeline_id, workspace_id=ws_id, stages=[new_stage, non_terminal_stage]
+        ))
+        pipeline_repo.get_stage = _stage_get
+        svc._pipeline_repo = MagicMock(return_value=pipeline_repo)
+
+        updated_deal = _make_deal(
+            pipeline_id=pipeline_id,
+            stage_id=new_stage_id,
+            workspace_id=ws_id,
+            organization_id=org_id,
+            owner_user_id=owner_id,
+        )
+        updated_deal.id = deal.id
+        svc._repo.update = AsyncMock(return_value=updated_deal)
+
+        with patch("app.modules.notification.service.NotificationService") as MockNotifSvc:
+            result, new_notif_ids = await svc.update(
+                deal.id,
+                DealUpdateIn(stage_id=new_stage_id),
+                workspace_id=ws_id,
+                is_manager=False,
+                caller_user_id=owner_id,  # same as deal.owner_user_id
+            )
+            MockNotifSvc.assert_not_called()
+
+        assert result is updated_deal
+        assert new_notif_ids == []
+
+    @pytest.mark.asyncio
+    async def test_update_without_stage_change_creates_no_notif(
+        self,
+        mock_session: AsyncMock,
+        ws_id: uuid.UUID,
+        pipeline_id: uuid.UUID,
+        stage_id: uuid.UUID,
+        org_id: uuid.UUID,
+        owner_id: uuid.UUID,
+    ) -> None:
+        """A non-stage field update never touches the notification producer."""
+        svc = DealService(mock_session)
+
+        deal = _make_deal(
+            pipeline_id=pipeline_id,
+            stage_id=stage_id,
+            workspace_id=ws_id,
+            organization_id=org_id,
+            owner_user_id=owner_id,
+        )
+        svc._repo.get = AsyncMock(return_value=deal)
+        svc._repo.update = AsyncMock(return_value=deal)
+        svc._tag_repo.get_for_record = AsyncMock(return_value=[])
+
+        non_terminal_stage = _make_stage(
+            stage_id=stage_id, pipeline_id=pipeline_id, is_terminal=False
+        )
+        pipeline_repo = _make_pipeline_repo_mock(stage=non_terminal_stage)
+        svc._pipeline_repo = MagicMock(return_value=pipeline_repo)
+
+        actor_id = uuid.uuid7()  # different from owner_id
+        with patch("app.modules.notification.service.NotificationService") as MockNotifSvc:
+            result, new_notif_ids = await svc.update(
+                deal.id,
+                DealUpdateIn(name="Renamed"),
+                workspace_id=ws_id,
+                is_manager=True,
+                caller_user_id=actor_id,
+            )
+            MockNotifSvc.assert_not_called()
+
+        assert result is deal
+        assert new_notif_ids == []
 
 
 # ---------------------------------------------------------------------------
@@ -798,7 +990,7 @@ class TestOptimisticConcurrencyTwoUsers:
         svc1._repo.update_with_if_match = AsyncMock(return_value=updated_deal)
         svc1._tag_repo.get_for_record = AsyncMock(return_value=[])
 
-        result1 = await svc1.update(
+        result1, _notif_ids1 = await svc1.update(
             deal_v1.id,
             DealUpdateIn(name="Updated by user 1"),
             workspace_id=ws_id,
@@ -1102,7 +1294,7 @@ class TestOwnershipGate:
 
         manager_id = uuid.uuid7()  # different from owner_id
         payload = DealUpdateIn(name="Manager Update")
-        result = await svc.update(
+        result, _notif_ids = await svc.update(
             deal.id,
             payload,
             workspace_id=ws_id,
@@ -1175,7 +1367,7 @@ class TestOwnershipGate:
         svc._pipeline_repo = MagicMock(return_value=pipeline_repo)
 
         payload = DealUpdateIn(name="My Update")
-        result = await svc.update(
+        result, _notif_ids = await svc.update(
             deal.id,
             payload,
             workspace_id=ws_id,
@@ -1326,7 +1518,7 @@ class TestDealAnalytics:
     ) -> None:
         """Empty win_stage_ids must return 0 without hitting the DB."""
         svc = self._svc(mock_session)
-        result = await svc.revenue_summary(self._JAN_1, self._FEB_1, frozenset())
+        result = await svc.revenue_summary(self._JAN_1, self._FEB_1, frozenset(), workspace_id=_WS_ANALYTICS)
         assert result == 0
         mock_session.execute.assert_not_called()
 
@@ -1342,7 +1534,7 @@ class TestDealAnalytics:
         scalar_result.scalar_one = MagicMock(return_value=50_000)
         mock_session.execute = AsyncMock(return_value=scalar_result)
 
-        result = await svc.revenue_summary(self._JAN_1, self._FEB_1, frozenset({win_id}))
+        result = await svc.revenue_summary(self._JAN_1, self._FEB_1, frozenset({win_id}), workspace_id=_WS_ANALYTICS)
         # lost_id not in win_stage_ids — the SQL already filters it out;
         # we verify the returned value is what the repo produced.
         assert result == 50_000
@@ -1355,7 +1547,7 @@ class TestDealAnalytics:
         scalar_result2.scalar_one = MagicMock(return_value=0)
         mock_session.execute = AsyncMock(return_value=scalar_result2)
 
-        result2 = await svc.revenue_summary(self._JAN_1, self._FEB_1, frozenset({lost_id}))
+        result2 = await svc.revenue_summary(self._JAN_1, self._FEB_1, frozenset({lost_id}), workspace_id=_WS_ANALYTICS)
         assert result2 == 0
 
     @pytest.mark.asyncio
@@ -1370,7 +1562,7 @@ class TestDealAnalytics:
         scalar_result.scalar_one = MagicMock(return_value=0)
         mock_session.execute = AsyncMock(return_value=scalar_result)
 
-        result = await svc.revenue_summary(self._JAN_1, self._FEB_1, frozenset({win_id}))
+        result = await svc.revenue_summary(self._JAN_1, self._FEB_1, frozenset({win_id}), workspace_id=_WS_ANALYTICS)
         assert result == 0
 
     @pytest.mark.asyncio
@@ -1396,7 +1588,7 @@ class TestDealAnalytics:
         scalar_result.scalar_one = MagicMock(return_value=10_000)
         mock_session.execute = AsyncMock(return_value=scalar_result)
 
-        result = await svc.revenue_summary(dst_start, dst_end, frozenset({win_id}))
+        result = await svc.revenue_summary(dst_start, dst_end, frozenset({win_id}), workspace_id=_WS_ANALYTICS)
         assert result == 10_000
         # Verify that execute was called (not short-circuited)
         mock_session.execute.assert_awaited_once()
@@ -1419,14 +1611,14 @@ class TestDealAnalytics:
         scalar_current = MagicMock()
         scalar_current.scalar_one = MagicMock(return_value=current_rev)
         mock_session.execute = AsyncMock(return_value=scalar_current)
-        r_current = await svc.revenue_summary(self._FEB_1, self._MAR_1, frozenset({win_id}))
+        r_current = await svc.revenue_summary(self._FEB_1, self._MAR_1, frozenset({win_id}), workspace_id=_WS_ANALYTICS)
         assert r_current == current_rev
 
         # Second call → prior period
         scalar_prior = MagicMock()
         scalar_prior.scalar_one = MagicMock(return_value=prior_rev)
         mock_session.execute = AsyncMock(return_value=scalar_prior)
-        r_prior = await svc.revenue_summary(self._JAN_1, self._FEB_1, frozenset({win_id}))
+        r_prior = await svc.revenue_summary(self._JAN_1, self._FEB_1, frozenset({win_id}), workspace_id=_WS_ANALYTICS)
         assert r_prior == prior_rev
 
         delta = r_current - r_prior
@@ -1441,7 +1633,7 @@ class TestDealAnalytics:
         self, mock_session: AsyncMock
     ) -> None:
         svc = self._svc(mock_session)
-        result = await svc.won_count(self._JAN_1, self._FEB_1, frozenset())
+        result = await svc.won_count(self._JAN_1, self._FEB_1, frozenset(), workspace_id=_WS_ANALYTICS)
         assert result == 0
         mock_session.execute.assert_not_called()
 
@@ -1459,7 +1651,7 @@ class TestDealAnalytics:
         scalar_result.scalar_one = MagicMock(return_value=3)
         mock_session.execute = AsyncMock(return_value=scalar_result)
 
-        result = await svc.won_count(self._JAN_1, self._FEB_1, frozenset({win_id}))
+        result = await svc.won_count(self._JAN_1, self._FEB_1, frozenset({win_id}), workspace_id=_WS_ANALYTICS)
         assert result == 3
 
     @pytest.mark.asyncio
@@ -1475,7 +1667,7 @@ class TestDealAnalytics:
         scalar_result.scalar_one = MagicMock(return_value=2)
         mock_session.execute = AsyncMock(return_value=scalar_result)
 
-        result = await svc.won_count(dst_start, dst_end, frozenset({win_id}))
+        result = await svc.won_count(dst_start, dst_end, frozenset({win_id}), workspace_id=_WS_ANALYTICS)
         assert result == 2
         mock_session.execute.assert_awaited_once()
 
@@ -1487,12 +1679,12 @@ class TestDealAnalytics:
         scalar_current = MagicMock()
         scalar_current.scalar_one = MagicMock(return_value=10)
         mock_session.execute = AsyncMock(return_value=scalar_current)
-        current = await svc.won_count(self._FEB_1, self._MAR_1, frozenset({win_id}))
+        current = await svc.won_count(self._FEB_1, self._MAR_1, frozenset({win_id}), workspace_id=_WS_ANALYTICS)
 
         scalar_prior = MagicMock()
         scalar_prior.scalar_one = MagicMock(return_value=7)
         mock_session.execute = AsyncMock(return_value=scalar_prior)
-        prior = await svc.won_count(self._JAN_1, self._FEB_1, frozenset({win_id}))
+        prior = await svc.won_count(self._JAN_1, self._FEB_1, frozenset({win_id}), workspace_id=_WS_ANALYTICS)
 
         assert current - prior == 3
 
@@ -1515,7 +1707,7 @@ class TestDealAnalytics:
         mock_session.execute = AsyncMock(return_value=rows_result)
 
         # No period args — snapshot query takes no bounds.
-        result = await svc.deals_by_stage()
+        result = await svc.deals_by_stage(workspace_id=_WS_ANALYTICS)
         assert result == []
 
     @pytest.mark.asyncio
@@ -1542,7 +1734,7 @@ class TestDealAnalytics:
         mock_session.execute = AsyncMock(return_value=rows_result)
 
         # No period args — snapshot query.
-        result = await svc.deals_by_stage()
+        result = await svc.deals_by_stage(workspace_id=_WS_ANALYTICS)
         assert len(result) == 2
         counts = {r.stage_id: r.count for r in result}
         assert counts[s1] == 5
@@ -1569,7 +1761,7 @@ class TestDealAnalytics:
         rows_result.all = MagicMock(return_value=[row])
         mock_session.execute = AsyncMock(return_value=rows_result)
 
-        result = await svc.deals_by_stage()
+        result = await svc.deals_by_stage(workspace_id=_WS_ANALYTICS)
         assert len(result) == 1
         assert result[0].stage_id == open_stage_id
         assert result[0].count == 7
@@ -1594,7 +1786,7 @@ class TestDealAnalytics:
         rows_result.all = MagicMock(return_value=[row])
         mock_session.execute = AsyncMock(return_value=rows_result)
 
-        result = await svc.deals_by_stage()
+        result = await svc.deals_by_stage(workspace_id=_WS_ANALYTICS)
         assert len(result) == 1
         assert result[0].stage_id == surviving_stage_id
         assert result[0].count == 2
@@ -1608,7 +1800,7 @@ class TestDealAnalytics:
         self, mock_session: AsyncMock
     ) -> None:
         svc = self._svc(mock_session)
-        result = await svc.converted_lead_count(frozenset())
+        result = await svc.converted_lead_count(frozenset(), workspace_id=_WS_ANALYTICS)
         assert result == 0
         mock_session.execute.assert_not_called()
 
@@ -1627,7 +1819,7 @@ class TestDealAnalytics:
         mock_session.execute = AsyncMock(return_value=scalar_result)
 
         # lead_a has 2 associated deals but only counts once
-        result = await svc.converted_lead_count(frozenset({lead_a, lead_b}))
+        result = await svc.converted_lead_count(frozenset({lead_a, lead_b}), workspace_id=_WS_ANALYTICS)
         assert result == 2
 
     @pytest.mark.asyncio
@@ -1643,7 +1835,7 @@ class TestDealAnalytics:
         scalar_result.scalar_one = MagicMock(return_value=1)
         mock_session.execute = AsyncMock(return_value=scalar_result)
 
-        result = await svc.converted_lead_count(frozenset({lead_a}))
+        result = await svc.converted_lead_count(frozenset({lead_a}), workspace_id=_WS_ANALYTICS)
         assert result == 1
 
     @pytest.mark.asyncio
@@ -1659,13 +1851,13 @@ class TestDealAnalytics:
         scalar_current = MagicMock()
         scalar_current.scalar_one = MagicMock(return_value=3)
         mock_session.execute = AsyncMock(return_value=scalar_current)
-        current = await svc.converted_lead_count(current_leads)
+        current = await svc.converted_lead_count(current_leads, workspace_id=_WS_ANALYTICS)
         assert current == 3
 
         scalar_prior = MagicMock()
         scalar_prior.scalar_one = MagicMock(return_value=2)
         mock_session.execute = AsyncMock(return_value=scalar_prior)
-        prior = await svc.converted_lead_count(prior_leads)
+        prior = await svc.converted_lead_count(prior_leads, workspace_id=_WS_ANALYTICS)
         assert prior == 2
 
         assert current - prior == 1
@@ -1690,6 +1882,7 @@ class TestDealAnalytics:
             frozenset(),
             granularity="daily",
             tz_name="UTC",
+            workspace_id=_WS_ANALYTICS,
         )
         # 7-day range → 7 daily buckets, all zero
         assert len(points) == 7
@@ -1716,6 +1909,7 @@ class TestDealAnalytics:
             frozenset({win_id}),
             granularity="daily",
             tz_name="UTC",
+            workspace_id=_WS_ANALYTICS,
         )
         assert len(points) == 7
         # All zero (no deals in DB result)
@@ -1743,6 +1937,7 @@ class TestDealAnalytics:
             frozenset({win_id}),
             granularity="monthly",
             tz_name="UTC",
+            workspace_id=_WS_ANALYTICS,
         )
         assert len(points) == 3
         assert points[0].bucket_start == "2026-01-01"
@@ -1778,6 +1973,7 @@ class TestDealAnalytics:
             frozenset({win_id}),
             granularity="daily",
             tz_name="UTC",
+            workspace_id=_WS_ANALYTICS,
         )
         # Find the bucket for 2026-06-19
         by_date = {p.bucket_start: p.amount_cents for p in points}
@@ -1816,6 +2012,7 @@ class TestDealAnalytics:
             frozenset({win_id}),
             granularity="daily",
             tz_name="America/New_York",
+            workspace_id=_WS_ANALYTICS,
         )
         # Should yield exactly 7 local-date buckets (no gaps or extra due to DST).
         assert len(points) == 7
@@ -1848,6 +2045,7 @@ class TestDealAnalytics:
             frozenset({win_id}),
             granularity="daily",
             tz_name="UTC",
+            workspace_id=_WS_ANALYTICS,
         )
         # The repository must have used the injected session
         mock_session.execute.assert_awaited_once()

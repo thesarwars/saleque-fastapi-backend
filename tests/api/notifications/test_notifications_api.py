@@ -496,6 +496,276 @@ class TestMentionInNoteNotification:
         assert str(activity_id) in call_kwargs["dedup_key"]
 
 
+class TestDealStageChangedNotification:
+    """Unit tests for the deal.stage_changed producer (mirrors TestTaskAssignmentNotification).
+
+    _notify_deal_stage_changed lives in app/modules/deal/service.py — it is
+    the deal-stage-change counterpart to _notify_task_assigned.
+    """
+
+    @pytest.mark.asyncio
+    async def test_stage_change_notifies_owner(self) -> None:
+        """A stage change by someone other than the owner notifies the owner."""
+        from app.modules.deal.service import _notify_deal_stage_changed
+
+        ws_id = uuid.uuid7()
+        owner_id = uuid.uuid7()
+        actor_id = uuid.uuid7()
+        deal = SimpleNamespace(
+            id=uuid.uuid7(), name="Acme Deal", stage_id=uuid.uuid7(), owner_user_id=owner_id
+        )
+
+        session = AsyncMock()
+        new_id = uuid.uuid7()
+
+        # NotificationService is imported lazily inside _notify_deal_stage_changed;
+        # patch at its source module.
+        with patch(
+            "app.modules.notification.service.NotificationService"
+        ) as MockNotifSvc:
+            inst = AsyncMock()
+            inst.create = AsyncMock(return_value=[new_id])
+            MockNotifSvc.return_value = inst
+
+            ids = await _notify_deal_stage_changed(
+                session, deal=deal, actor_id=actor_id, workspace_id=ws_id
+            )
+
+        assert ids == [new_id]
+        inst.create.assert_awaited_once()
+        call_kwargs = inst.create.await_args.kwargs
+        assert call_kwargs["event_kind"] == "deal.stage_changed"
+        assert call_kwargs["recipients"] == [owner_id]
+        assert call_kwargs["workspace_id"] == ws_id
+        assert str(deal.id) in call_kwargs["dedup_key"]
+        assert str(deal.stage_id) in call_kwargs["dedup_key"]
+
+    @pytest.mark.asyncio
+    async def test_actor_is_owner_creates_no_notif(self) -> None:
+        """When the actor IS the deal owner, no self-notification fires."""
+        from app.modules.deal.service import _notify_deal_stage_changed
+
+        ws_id = uuid.uuid7()
+        owner_id = uuid.uuid7()
+        deal = SimpleNamespace(
+            id=uuid.uuid7(), name="My Deal", stage_id=uuid.uuid7(), owner_user_id=owner_id
+        )
+
+        session = AsyncMock()
+
+        with patch("app.modules.notification.service.NotificationService") as MockNotifSvc:
+            ids = await _notify_deal_stage_changed(
+                session, deal=deal, actor_id=owner_id, workspace_id=ws_id
+            )
+            MockNotifSvc.assert_not_called()
+
+        assert ids == []
+
+    @pytest.mark.asyncio
+    async def test_no_owner_creates_no_notif(self) -> None:
+        """Defensive guard: a deal with no owner produces no notification.
+
+        deals.owner_user_id is NOT NULL in the schema — this only guards
+        against a malformed stand-in object, mirroring _notify_task_assigned's
+        ``assignee is None`` check.
+        """
+        from app.modules.deal.service import _notify_deal_stage_changed
+
+        ws_id = uuid.uuid7()
+        actor_id = uuid.uuid7()
+        deal = SimpleNamespace(
+            id=uuid.uuid7(), name="Orphan Deal", stage_id=uuid.uuid7(), owner_user_id=None
+        )
+
+        session = AsyncMock()
+
+        with patch("app.modules.notification.service.NotificationService") as MockNotifSvc:
+            ids = await _notify_deal_stage_changed(
+                session, deal=deal, actor_id=actor_id, workspace_id=ws_id
+            )
+            MockNotifSvc.assert_not_called()
+
+        assert ids == []
+
+    @pytest.mark.asyncio
+    async def test_dedup_key_includes_deal_and_stage(self) -> None:
+        """dedup_key carries deal id + new stage id (per-recipient grain is
+        appended by NotificationService.create itself, same as task.assigned)."""
+        from app.modules.deal.service import _notify_deal_stage_changed
+
+        ws_id = uuid.uuid7()
+        owner_id = uuid.uuid7()
+        actor_id = uuid.uuid7()
+        deal_id = uuid.uuid7()
+        stage_id = uuid.uuid7()
+        deal = SimpleNamespace(id=deal_id, name="Deal", stage_id=stage_id, owner_user_id=owner_id)
+
+        session = AsyncMock()
+
+        with patch("app.modules.notification.service.NotificationService") as MockNotifSvc:
+            inst = AsyncMock()
+            inst.create = AsyncMock(return_value=[])
+            MockNotifSvc.return_value = inst
+
+            await _notify_deal_stage_changed(
+                session, deal=deal, actor_id=actor_id, workspace_id=ws_id
+            )
+
+        call_kwargs = inst.create.await_args.kwargs
+        dedup_key = call_kwargs["dedup_key"]
+        assert str(deal_id) in dedup_key
+        assert str(stage_id) in dedup_key
+
+
+class TestBillingPaymentFailedNotification:
+    """Unit tests for the billing.payment_failed producer.
+
+    _notify_billing_payment_failed lives in app/modules/subscription/service.py.
+    It is a SYSTEM notification (Stripe webhook context — no acting user to
+    exclude); recipient is the org owner, resolved via ``org.owner_user_id``.
+    Unlike the other producers it also lazily resolves a workspace to scope
+    the notification to (billing is org-level; notifications are workspace-
+    scoped) via a lazily-imported OrganizationService.
+    """
+
+    @pytest.mark.asyncio
+    async def test_payment_failed_notifies_owner(self) -> None:
+        from app.modules.subscription.service import _notify_billing_payment_failed
+
+        org_id = uuid.uuid7()
+        owner_id = uuid.uuid7()
+        ws_id = uuid.uuid7()
+        org = SimpleNamespace(id=org_id, owner_user_id=owner_id)
+        workspace = SimpleNamespace(id=ws_id, is_default=True)
+
+        session = AsyncMock()
+        new_id = uuid.uuid7()
+
+        with (
+            patch("app.modules.organization.service.OrganizationService") as MockOrgSvc,
+            patch("app.modules.notification.service.NotificationService") as MockNotifSvc,
+        ):
+            org_inst = AsyncMock()
+            org_inst.list_workspaces_for_org = AsyncMock(return_value=[workspace])
+            MockOrgSvc.return_value = org_inst
+
+            notif_inst = AsyncMock()
+            notif_inst.create = AsyncMock(return_value=[new_id])
+            MockNotifSvc.return_value = notif_inst
+
+            ids = await _notify_billing_payment_failed(session, org=org, invoice_id="in_1")
+
+        assert ids == [new_id]
+        notif_inst.create.assert_awaited_once()
+        call_kwargs = notif_inst.create.await_args.kwargs
+        assert call_kwargs["event_kind"] == "billing.payment_failed"
+        assert call_kwargs["recipients"] == [owner_id]
+        assert call_kwargs["workspace_id"] == ws_id
+        assert call_kwargs["dedup_key"] == "billing.payment_failed:in_1"
+
+    @pytest.mark.asyncio
+    async def test_no_owner_creates_no_notif(self) -> None:
+        """Defensive guard: an org with no owner produces no notification."""
+        from app.modules.subscription.service import _notify_billing_payment_failed
+
+        org = SimpleNamespace(id=uuid.uuid7(), owner_user_id=None)
+        session = AsyncMock()
+
+        with patch("app.modules.notification.service.NotificationService") as MockNotifSvc:
+            ids = await _notify_billing_payment_failed(session, org=org, invoice_id="in_2")
+            MockNotifSvc.assert_not_called()
+
+        assert ids == []
+
+    @pytest.mark.asyncio
+    async def test_no_workspace_creates_no_notif(self) -> None:
+        """Defensive guard: an org with no workspace produces no notification."""
+        from app.modules.subscription.service import _notify_billing_payment_failed
+
+        org = SimpleNamespace(id=uuid.uuid7(), owner_user_id=uuid.uuid7())
+        session = AsyncMock()
+
+        with (
+            patch("app.modules.organization.service.OrganizationService") as MockOrgSvc,
+            patch("app.modules.notification.service.NotificationService") as MockNotifSvc,
+        ):
+            org_inst = AsyncMock()
+            org_inst.list_workspaces_for_org = AsyncMock(return_value=[])
+            MockOrgSvc.return_value = org_inst
+
+            ids = await _notify_billing_payment_failed(session, org=org, invoice_id="in_3")
+            MockNotifSvc.assert_not_called()
+
+        assert ids == []
+
+    @pytest.mark.asyncio
+    async def test_picks_default_workspace_when_multiple(self) -> None:
+        """The org's default workspace is chosen when it has more than one."""
+        from app.modules.subscription.service import _notify_billing_payment_failed
+
+        org_id = uuid.uuid7()
+        owner_id = uuid.uuid7()
+        default_ws_id = uuid.uuid7()
+        other_ws_id = uuid.uuid7()
+        org = SimpleNamespace(id=org_id, owner_user_id=owner_id)
+        other_ws = SimpleNamespace(id=other_ws_id, is_default=False)
+        default_ws = SimpleNamespace(id=default_ws_id, is_default=True)
+        session = AsyncMock()
+
+        with (
+            patch("app.modules.organization.service.OrganizationService") as MockOrgSvc,
+            patch("app.modules.notification.service.NotificationService") as MockNotifSvc,
+        ):
+            org_inst = AsyncMock()
+            org_inst.list_workspaces_for_org = AsyncMock(return_value=[other_ws, default_ws])
+            MockOrgSvc.return_value = org_inst
+
+            notif_inst = AsyncMock()
+            notif_inst.create = AsyncMock(return_value=[])
+            MockNotifSvc.return_value = notif_inst
+
+            await _notify_billing_payment_failed(session, org=org, invoice_id="in_5")
+
+        call_kwargs = notif_inst.create.await_args.kwargs
+        assert call_kwargs["workspace_id"] == default_ws_id
+
+    @pytest.mark.asyncio
+    async def test_dedup_key_idempotent_on_invoice_id(self) -> None:
+        """A retried webhook for the SAME invoice reuses the same dedup_key —
+        NotificationRepository.bulk_insert_dedup then no-ops on the retry
+        (ON CONFLICT DO NOTHING), so no duplicate notification is created."""
+        from app.modules.subscription.service import _notify_billing_payment_failed
+
+        org_id = uuid.uuid7()
+        owner_id = uuid.uuid7()
+        ws_id = uuid.uuid7()
+        org = SimpleNamespace(id=org_id, owner_user_id=owner_id)
+        workspace = SimpleNamespace(id=ws_id, is_default=True)
+
+        dedup_keys: list[str] = []
+
+        for _ in range(2):
+            session = AsyncMock()
+            with (
+                patch("app.modules.organization.service.OrganizationService") as MockOrgSvc,
+                patch("app.modules.notification.service.NotificationService") as MockNotifSvc,
+            ):
+                org_inst = AsyncMock()
+                org_inst.list_workspaces_for_org = AsyncMock(return_value=[workspace])
+                MockOrgSvc.return_value = org_inst
+
+                notif_inst = AsyncMock()
+                notif_inst.create = AsyncMock(return_value=[])
+                MockNotifSvc.return_value = notif_inst
+
+                await _notify_billing_payment_failed(
+                    session, org=org, invoice_id="in_retry_1"
+                )
+                dedup_keys.append(notif_inst.create.await_args.kwargs["dedup_key"])
+
+        assert dedup_keys[0] == dedup_keys[1]
+
+
 # ---------------------------------------------------------------------------
 # STORY-046: GET /notifications (paginated feed)
 # ---------------------------------------------------------------------------

@@ -35,7 +35,7 @@ EVENT_KINDS: dict[str, dict] = {
     },
     "deal.stage_changed": {
         "label": "Deal stage changed",
-        "produces_notifications": False,
+        "produces_notifications": True,
         "category": "system",
     },
     "mention_in_note": {
@@ -45,7 +45,7 @@ EVENT_KINDS: dict[str, dict] = {
     },
     "billing.payment_failed": {
         "label": "Payment failed",
-        "produces_notifications": False,
+        "produces_notifications": True,
         "category": "system",
     },
     "ai.credits_low": {

@@ -10,7 +10,8 @@ import uuid
 from app.modules.csvio.validation import PipelineInfo, StageInfo, validate_rows
 
 _MAPPINGS = [
-    {"column": "full_name", "target": "full_name"},
+    {"column": "first", "target": "first_name"},
+    {"column": "last", "target": "last_name"},
     {"column": "email", "target": "email"},
     {"column": "potential", "target": "deal_potential_cents"},
     {"column": "status", "target": "status"},
@@ -26,8 +27,8 @@ def test_clean_rows_have_no_issues() -> None:
     result = validate_rows(
         "lead",
         _rows(
-            {"full_name": "Ada", "email": "ada@x.io", "potential": "$1,200", "status": "Hot"},
-            {"full_name": "Bob", "email": "", "potential": "", "status": ""},
+            {"first": "Ada", "last": "Lovelace", "email": "ada@x.io", "potential": "$1,200", "status": "Hot"},
+            {"first": "Bob", "last": "Ross", "email": "bob@x.io", "potential": "", "status": ""},
         ),
         _MAPPINGS,
         {},
@@ -42,7 +43,7 @@ def test_clean_rows_have_no_issues() -> None:
 def test_missing_required_value_is_error() -> None:
     result = validate_rows(
         "lead",
-        _rows({"full_name": "  ", "email": "a@b.co", "potential": "", "status": ""}),
+        _rows({"first": "  ", "last": "Lovelace", "email": "a@b.co", "potential": "", "status": ""}),
         _MAPPINGS,
         {},
     )
@@ -50,13 +51,13 @@ def test_missing_required_value_is_error() -> None:
     issue = result["issues"][0]
     assert issue["row"] == 1
     kinds = {(e["field"], e["severity"]) for e in issue["errors"]}
-    assert ("full_name", "error") in kinds
+    assert ("first_name", "error") in kinds
 
 
 def test_bad_email_amount_and_enum_are_warnings() -> None:
     result = validate_rows(
         "lead",
-        _rows({"full_name": "Ada", "email": "not-an-email", "potential": "abc", "status": "Sizzling"}),
+        _rows({"first": "Ada", "last": "Lovelace", "email": "not-an-email", "potential": "abc", "status": "Sizzling"}),
         _MAPPINGS,
         {},
     )
@@ -68,13 +69,13 @@ def test_bad_email_amount_and_enum_are_warnings() -> None:
         "status": "warning",
     }
     # Values echo the mapped columns only (the unmapped column is absent).
-    assert set(issue["values"].keys()) == {"full_name", "email", "potential", "status"}
+    assert set(issue["values"].keys()) == {"first", "last", "email", "potential", "status"}
 
 
 def test_unmapped_columns_are_not_validated() -> None:
     result = validate_rows(
         "lead",
-        _rows({"full_name": "Ada", "email": "", "potential": "", "status": "", "ignored": "garbage!!"}),
+        _rows({"first": "Ada", "last": "Lovelace", "email": "ada@x.io", "potential": "", "status": "", "ignored": "garbage!!"}),
         _MAPPINGS,
         {},
     )
@@ -88,14 +89,14 @@ def test_required_field_not_mapped_reported_globally() -> None:
         [{"column": "email", "target": "email"}],
         {},
     )
-    assert result["missing_required"] == ["full_name"]
+    assert result["missing_required"] == ["first_name", "last_name"]
     # No per-row noise for the unmapped required field.
     assert result["issue_rows"] == 0
+    # email IS mapped here, so the contact rule is satisfied globally.
 
 
 # ---------------------------------------------------------------------------
-# Leads: explicit first_name/last_name columns satisfy the name requirement
-# in place of a single full_name column.
+# Leads: both name parts are required — full_name is derived, never imported.
 # ---------------------------------------------------------------------------
 
 _NAME_PARTS_MAPPINGS = [
@@ -105,7 +106,7 @@ _NAME_PARTS_MAPPINGS = [
 ]
 
 
-def test_first_last_name_columns_satisfy_required_instead_of_full_name() -> None:
+def test_first_last_name_columns_satisfy_required() -> None:
     result = validate_rows(
         "lead",
         _rows({"first": "Ada", "last": "Lovelace", "email": "ada@x.io"}),
@@ -126,20 +127,19 @@ def test_first_last_name_columns_blank_last_name_is_error() -> None:
     assert result["issue_rows"] == 1
     kinds = {(e["field"], e["severity"]) for e in result["issues"][0]["errors"]}
     assert ("last_name", "error") in kinds
-    # full_name isn't mapped at all, so it must not be flagged.
+    # full_name is not an importable target at all.
     assert not any(e["field"] == "full_name" for e in result["issues"][0]["errors"])
 
 
-def test_first_name_only_without_last_name_falls_back_to_full_name_required() -> None:
-    """Only first_name mapped (no last_name, no full_name) — the fallback
-    requirement is still full_name, which is reported missing."""
+def test_first_name_only_reports_last_name_missing() -> None:
+    """Only first_name mapped — last_name and a contact channel are both reported."""
     result = validate_rows(
         "lead",
         _rows({"first": "Ada"}),
         [{"column": "first", "target": "first_name"}],
         {},
     )
-    assert result["missing_required"] == ["full_name"]
+    assert result["missing_required"] == ["last_name", "email or phone"]
 
 
 def test_custom_field_types_checked() -> None:
@@ -182,11 +182,11 @@ def test_deal_close_date_formats_accepted() -> None:
 
 
 def test_issue_list_truncates_but_counts_all() -> None:
-    rows = _rows(*[{"full_name": ""} for _ in range(7)])
+    rows = _rows(*[{"first": "", "last": ""} for _ in range(7)])
     result = validate_rows(
         "lead",
         rows,
-        [{"column": "full_name", "target": "full_name"}],
+        [{"column": "first", "target": "first_name"}, {"column": "last", "target": "last_name"}],
         {},
         max_issue_rows=5,
     )

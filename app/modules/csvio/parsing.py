@@ -1,21 +1,30 @@
-"""CSV/XLSX parsing helpers for the csvio module — EPIC-18.
+"""CSV/XLSX parsing helpers for the csvio module.
 
 Pure utilities — no DB access, no cross-module imports. Used by the import
 preview endpoint and the import worker.
 
-Currency-lenient numeric coercion is the key feature: spreadsheet exports
-routinely contain values like ``$1,200``, ``1,200.50``, ``(500)`` (accounting
-negative), or trailing whitespace. ``parse_amount_to_cents`` accepts all of
-these and returns an integer number of cents, or None when the cell is blank
-or unparseable.
+Real-world spreadsheets are messy, and every accommodation here exists because
+the alternative is silent corruption rather than a clean failure:
 
-Both .csv and .xlsx uploads are supported. The caller passes raw bytes plus an
-``is_xlsx`` flag; the correct reader is chosen automatically.
+* the delimiter is sniffed, so a semicolon-separated export does not parse as a
+  single giant column;
+* the encoding is detected from the BOM, so a UTF-16 export from Excel does not
+  arrive as mojibake;
+* the header row is found rather than assumed, so a title row above the data
+  does not become the column names;
+* duplicate headers are suffixed instead of shadowing one another;
+* ``'0171...`` keeps its leading zero, because Excel's text-marker apostrophe is
+  stripped;
+* ``NULL`` / ``N/A`` / ``-`` become empty, in cells as well as in headers.
+
+Both reads walk the same ``_parse`` so a fix cannot land in the preview and miss
+the import.
 """
 
 from __future__ import annotations
 
 import csv
+import datetime as dt
 import io
 
 import openpyxl
@@ -24,23 +33,34 @@ import openpyxl
 from app.core.csv_coerce import parse_amount_to_cents, parse_int
 
 __all__ = [
+    "clean_cell",
     "decode_csv_bytes",
-    "read_header_and_sample",
+    "first_data_sheet",
+    "is_xlsx_content",
     "iter_rows",
+    "list_sheets",
     "parse_amount_to_cents",
     "parse_int",
-    "is_xlsx_content",
+    "read_header_and_sample",
+    "sniff_delimiter",
 ]
 
 # XLSX magic bytes (PK\x03\x04)
 _XLSX_MAGIC = b"PK\x03\x04"
 
-# Column headers that carry no meaning and should be silently dropped.
-_BLANK_HEADERS: frozenset[str] = frozenset({"", "na", "n/a", "none", "null", "-"})
+# Values that carry no meaning, in a header or in a cell.
+_BLANK_VALUES: frozenset[str] = frozenset({"", "na", "n/a", "none", "null", "-", "--"})
 
+# Zero-width joiners/marks and the BOM, built from code points so no invisible
+# characters live in this source file.
+_ZERO_WIDTH = str.maketrans(
+    {c: None for c in (0x200B, 0x200C, 0x200D, 0x200E, 0x200F, 0xFEFF)}
+)
 
-def _is_blank_header(col: str) -> bool:
-    return col.strip().lower() in _BLANK_HEADERS
+_DELIMITERS = ",;\t|"
+
+# How far to look for the header row before giving up and using the first row.
+_HEADER_SCAN_ROWS = 10
 
 
 def is_xlsx_content(content: bytes) -> bool:
@@ -48,45 +68,86 @@ def is_xlsx_content(content: bytes) -> bool:
     return content[:4] == _XLSX_MAGIC
 
 
-def decode_csv_bytes(content: bytes) -> str:
-    """Decode raw upload bytes to text, tolerating Excel BOM and latin-1."""
-    try:
-        return content.decode("utf-8-sig")  # handles BOM from Excel exports
-    except UnicodeDecodeError:
-        return content.decode("latin-1")
+def clean_cell(value: object) -> str:
+    """Normalise one spreadsheet cell to a plain string.
 
-
-def _xlsx_to_rows(content: bytes) -> tuple[list[str], list[dict[str, str]], list[dict[str, str]]]:
-    """Parse XLSX bytes → (columns, all_rows_as_dicts, same).
-
-    Returns every data row as a {column: str} dict so callers can slice
-    for sample vs. full iteration without re-reading the file.
+    Strips whitespace and zero-width characters, drops the leading apostrophe
+    Excel uses to force text (``'01712`` -> ``01712``, keeping the zero), turns
+    placeholder nulls into the empty string, and renders dates as ISO rather
+    than ``2024-05-12 00:00:00``.
     """
-    wb = openpyxl.load_workbook(io.BytesIO(content), read_only=True, data_only=True)
-    ws = wb.active
-    rows_iter = ws.iter_rows(values_only=True)
+    if value is None:
+        return ""
 
-    header_row = next(rows_iter, None)
-    if header_row is None:
-        return [], [], []
+    if isinstance(value, dt.datetime):
+        # Midnight almost always means "a date", not "a timestamp".
+        if value.time() == dt.time(0, 0):
+            return value.date().isoformat()
+        return value.isoformat(sep=" ")
+    if isinstance(value, dt.date):
+        return value.isoformat()
 
-    raw_columns = [str(c).strip() if c is not None else "" for c in header_row]
-    # Keep only columns with meaningful headers; track original indices for data rows.
-    kept = [(i, col) for i, col in enumerate(raw_columns) if not _is_blank_header(col)]
-    columns = [col for _, col in kept]
-    kept_indices = [i for i, _ in kept]
+    # A spreadsheet holds every number as a float, so a phone number arrives as
+    # 2603565735.0 and a headcount as 42.0. Render a whole number as one.
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
 
-    all_rows: list[dict[str, str]] = []
-    for raw in rows_iter:
-        raw_list = list(raw)
-        row: dict[str, str] = {}
-        for i, col in zip(kept_indices, columns):
-            val = raw_list[i] if i < len(raw_list) else None
-            row[col] = str(val).strip() if val is not None else ""
-        all_rows.append(row)
+    text = value if isinstance(value, str) else str(value)
+    text = text.translate(_ZERO_WIDTH).strip()
+    if text.startswith("'"):
+        text = text[1:].strip()
+    if text.lower() in _BLANK_VALUES:
+        return ""
+    return text
 
-    wb.close()
-    return columns, all_rows, all_rows
+
+def _is_blank_header(col: str) -> bool:
+    return clean_cell(col).lower() in _BLANK_VALUES or clean_cell(col) == ""
+
+
+def decode_csv_bytes(content: bytes) -> str:
+    """Decode raw upload bytes to text.
+
+    The BOM is authoritative when present — a UTF-16 file happens to decode
+    "successfully" as latin-1, into mojibake, so sniffing must come first.
+    """
+    if content[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        return content.decode("utf-16")
+    for encoding in ("utf-8-sig", "utf-8"):
+        try:
+            return content.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+    return content.decode("latin-1")
+
+
+def sniff_delimiter(text: str) -> str:
+    """Detect the field separator among , ; tab and pipe.
+
+    Scored over several lines rather than one: a file may open with a title row
+    that contains no separator at all, which fools both csv.Sniffer and a
+    naive count of the first line. The winner is the candidate appearing on the
+    most lines, then the one splitting them into the most fields.
+
+    A single-column file has no separator to find and falls back to a comma,
+    which parses it identically.
+    """
+    lines = [line for line in text.splitlines()[:10] if line.strip()]
+    if not lines:
+        return ","
+
+    def score(delimiter: str) -> tuple[int, int]:
+        counts = [line.count(delimiter) for line in lines]
+        return (sum(1 for c in counts if c), sum(counts))
+
+    best = max(_DELIMITERS, key=score)
+    if score(best)[0]:
+        return best
+
+    try:
+        return csv.Sniffer().sniff("\n".join(lines), delimiters=_DELIMITERS).delimiter
+    except csv.Error:
+        return ","
 
 
 def _col_letter(n: int) -> str:
@@ -111,114 +172,192 @@ def _is_xlsx(content: bytes, *, xlsx: bool | None) -> bool:
     return is_xlsx_content(content)
 
 
+def _find_header_index(rows: list[list[str]]) -> int:
+    """Index of the header row, which is not always the first one.
+
+    Exports often open with a title or a blank spacer, and those rows have one
+    populated cell or none. The header is the first row within the scan window
+    carrying at least two labelled cells, with data under it.
+    """
+    for index, row in enumerate(rows[:_HEADER_SCAN_ROWS]):
+        filled = sum(1 for cell in row if clean_cell(cell))
+        if filled < 2:
+            continue
+        if index + 1 < len(rows):
+            return index
+    return 0
+
+
+def _dedupe_headers(columns: list[str]) -> list[str]:
+    """Suffix repeated headers so one cannot shadow the other.
+
+    ``Phone, Phone`` becomes ``Phone (1), Phone (2)``. Both still normalise to
+    ``phone`` for the mapping engine, which drops parenthetical suffixes — so
+    they compete for the field and the leftmost wins, rather than one silently
+    overwriting the other's values.
+    """
+    seen: dict[str, int] = {}
+    for col in columns:
+        seen[col] = seen.get(col, 0) + 1
+    duplicated = {col for col, count in seen.items() if count > 1}
+    if not duplicated:
+        return columns
+
+    running: dict[str, int] = {}
+    out: list[str] = []
+    for col in columns:
+        if col in duplicated:
+            running[col] = running.get(col, 0) + 1
+            out.append(f"{col} ({running[col]})")
+        else:
+            out.append(col)
+    return out
+
+
+def _rows_to_dicts(
+    header: list[str], data_rows: list[list[str]]
+) -> tuple[list[str], list[dict[str, str]]]:
+    """Build {column: value} rows, dropping unlabelled columns and empty rows."""
+    kept = [(i, clean_cell(col)) for i, col in enumerate(header) if not _is_blank_header(col)]
+    columns = _dedupe_headers([col for _, col in kept])
+    indices = [i for i, _ in kept]
+
+    rows: list[dict[str, str]] = []
+    for raw in data_rows:
+        row = {
+            columns[position]: clean_cell(raw[i]) if i < len(raw) else ""
+            for position, i in enumerate(indices)
+        }
+        if any(row.values()):  # a wholly empty row carries nothing
+            rows.append(row)
+    return columns, rows
+
+
+def _headerless_to_dicts(data_rows: list[list[str]]) -> tuple[list[str], list[dict[str, str]]]:
+    width = max((len(r) for r in data_rows), default=0)
+    columns = [_col_letter(i) for i in range(width)]
+    rows: list[dict[str, str]] = []
+    for raw in data_rows:
+        row = {
+            columns[i]: clean_cell(raw[i]) if i < len(raw) else "" for i in range(width)
+        }
+        if any(row.values()):
+            rows.append(row)
+    return columns, rows
+
+
+def _load_workbook(content: bytes):  # noqa: ANN202
+    try:
+        return openpyxl.load_workbook(io.BytesIO(content), read_only=True, data_only=True)
+    except Exception as exc:  # noqa: BLE001
+        raise ValueError(
+            f"Could not read the XLSX file: {exc}. "
+            "Make sure it is a valid .xlsx file (not .xls or a password-protected file)."
+        ) from exc
+
+
+def _sheet_has_data(ws) -> bool:  # noqa: ANN001
+    return any(
+        any(cell is not None for cell in row) for row in ws.iter_rows(values_only=True)
+    )
+
+
+def list_sheets(content: bytes) -> list[str]:
+    """Every worksheet name in the workbook, in tab order."""
+    wb = _load_workbook(content)
+    try:
+        return [ws.title for ws in wb.worksheets]
+    finally:
+        wb.close()
+
+
+def first_data_sheet(content: bytes) -> str | None:
+    """The sheet the parser reads when the caller does not name one.
+
+    ``wb.active`` points at whichever tab the author last had selected, which is
+    often an instructions or cover sheet, so the first sheet with any data wins.
+    """
+    wb = _load_workbook(content)
+    try:
+        for ws in wb.worksheets:
+            if _sheet_has_data(ws):
+                return ws.title
+        return None
+    finally:
+        wb.close()
+
+
+def _xlsx_rows(content: bytes, sheet: str | None = None) -> list[list[str]]:
+    """Every cell of the chosen sheet — or the first with data — as raw values."""
+    wb = _load_workbook(content)
+    try:
+        if sheet is not None:
+            if sheet not in wb.sheetnames:
+                raise ValueError(
+                    f"The file has no sheet named {sheet!r}. "
+                    f"Available sheets: {', '.join(wb.sheetnames)}."
+                )
+            return [list(r) for r in wb[sheet].iter_rows(values_only=True)]
+
+        for ws in wb.worksheets:
+            rows = [list(r) for r in ws.iter_rows(values_only=True)]
+            if any(any(cell is not None for cell in row) for row in rows):
+                return rows
+        return []
+    finally:
+        wb.close()
+
+
+def _csv_rows(content: bytes) -> list[list[str]]:
+    text = decode_csv_bytes(content)
+    if not text.strip():
+        return []
+    delimiter = sniff_delimiter(text)
+    return [list(r) for r in csv.reader(io.StringIO(text), delimiter=delimiter)]
+
+
+def _parse(
+    content: bytes, *, xlsx: bool | None, no_header: bool, sheet: str | None = None
+) -> tuple[list[str], list[dict[str, str]]]:
+    """The single parse both readers share."""
+    is_excel = _is_xlsx(content, xlsx=xlsx)
+    raw_rows = _xlsx_rows(content, sheet) if is_excel else _csv_rows(content)
+    if not raw_rows:
+        return [], []
+
+    if no_header:
+        return _headerless_to_dicts(raw_rows)
+
+    header_index = _find_header_index(raw_rows)
+    return _rows_to_dicts(raw_rows[header_index], raw_rows[header_index + 1 :])
+
+
 def read_header_and_sample(
     content: bytes,
     *,
     sample_rows: int = 50,
     xlsx: bool | None = None,
     no_header: bool = False,
+    sheet: str | None = None,
 ) -> tuple[list[str], list[dict[str, str]]]:
     """Return (columns, sampleRows) reading at most ``sample_rows`` data rows.
 
     Pass ``xlsx=True`` when the caller knows the upload is an Excel file.
     Pass ``no_header=True`` when the file has no header row; column labels are
-    generated as A, B, C … and every row (including the first) is treated as data.
+    generated as A, B, C … and every row is treated as data.
+    Pass ``sheet`` to read a named worksheet instead of the first with data.
     """
-    if _is_xlsx(content, xlsx=xlsx):
-        try:
-            columns, all_rows, _ = _xlsx_to_rows(content)
-        except Exception as exc:
-            raise ValueError(
-                f"Could not read the XLSX file: {exc}. "
-                "Make sure it is a valid .xlsx file (not .xls or a password-protected file)."
-            ) from exc
-        if no_header and columns:
-            # `columns` are the first-row DATA values (openpyxl read them as headers).
-            # `all_rows` is keyed by those data values — remap everything to A/B/C labels.
-            num_cols = len(columns)
-            synthetic_cols = [_col_letter(i) for i in range(num_cols)]
-            first_row = dict(zip(synthetic_cols, columns))
-            remapped = [
-                {synthetic_cols[j]: row.get(columns[j], "") for j in range(num_cols)}
-                for row in all_rows
-            ]
-            return synthetic_cols, ([first_row] + remapped)[:sample_rows]
-        return columns, all_rows[:sample_rows]
-
-    text = decode_csv_bytes(content)
-    if no_header:
-        # Peek at the first line to count columns, then re-read all as data.
-        lines = text.splitlines()
-        if not lines:
-            return [], []
-        first_vals = next(csv.reader([lines[0]]))
-        num_cols = len(first_vals)
-        synthetic_cols = [_col_letter(i) for i in range(num_cols)]
-        sample: list[dict[str, str]] = []
-        for i, row_vals in enumerate(csv.reader(lines)):
-            if i >= sample_rows:
-                break
-            sample.append({
-                _col_letter(j): (v.strip() if v else "")
-                for j, v in enumerate(row_vals)
-            })
-        return synthetic_cols, sample
-
-    reader = csv.DictReader(io.StringIO(text))
-    columns = [c.strip() for c in (reader.fieldnames or []) if not _is_blank_header(c.strip())]
-    sample = []
-    for i, raw in enumerate(reader):
-        if i >= sample_rows:
-            break
-        sample.append({
-            k.strip(): (v.strip() if v else "")
-            for k, v in raw.items()
-            if k is not None and not _is_blank_header(k.strip())
-        })
-    return columns, sample
+    columns, rows = _parse(content, xlsx=xlsx, no_header=no_header, sheet=sheet)
+    return columns, rows[:sample_rows]
 
 
-def iter_rows(content: bytes, *, xlsx: bool | None = None, no_header: bool = False):
-    """Yield (line_number, row_dict) for every data row.
-
-    Pass ``xlsx=True`` when the caller knows the upload is an Excel file.
-    Pass ``no_header=True`` when the file has no header row.
-    """
-    if _is_xlsx(content, xlsx=xlsx):
-        try:
-            columns, all_rows, _ = _xlsx_to_rows(content)
-        except Exception as exc:
-            raise ValueError(
-                f"Could not read the XLSX file: {exc}. "
-                "Make sure it is a valid .xlsx file (not .xls or a password-protected file)."
-            ) from exc
-        if no_header and columns:
-            num_cols = len(columns)
-            synthetic_cols = [_col_letter(i) for i in range(num_cols)]
-            first_row = dict(zip(synthetic_cols, columns))
-            remapped = [
-                {synthetic_cols[j]: row.get(columns[j], "") for j in range(num_cols)}
-                for row in all_rows
-            ]
-            all_rows = [first_row] + remapped
-        for i, row in enumerate(all_rows, start=1):
-            yield i, row
-        return
-
-    text = decode_csv_bytes(content)
-    if no_header:
-        lines = text.splitlines()
-        for i, row_vals in enumerate(csv.reader(lines), start=1):
-            yield i, {
-                _col_letter(j): (v.strip() if v else "")
-                for j, v in enumerate(row_vals)
-            }
-        return
-
-    reader = csv.DictReader(io.StringIO(text))
-    for i, raw in enumerate(reader, start=1):
-        yield i, {
-            k.strip(): (v.strip() if v else "")
-            for k, v in raw.items()
-            if k is not None and not _is_blank_header(k.strip())
-        }
+def iter_rows(
+    content: bytes,
+    *,
+    xlsx: bool | None = None,
+    no_header: bool = False,
+    sheet: str | None = None,
+):
+    """Yield (line_number, row_dict) for every data row, numbered from 1."""
+    _columns, rows = _parse(content, xlsx=xlsx, no_header=no_header, sheet=sheet)
+    yield from enumerate(rows, start=1)

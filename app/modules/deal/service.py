@@ -6,6 +6,7 @@ import uuid
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.csv_coerce import parse_amount_to_cents
+from app.core.csv_enums import DEAL_PRIORITY_SYNONYMS, coerce_enum
 from app.core.exceptions import AppError
 from app.core.schemas import AggregationSpec, AggRow, AggTotals
 from app.modules.deal.models import Deal
@@ -23,6 +24,44 @@ from app.modules.deal.schemas import (
 )
 from app.modules.tag.repository import TagRepository
 from app.modules.tag.schemas import TagOut
+
+
+async def _notify_deal_stage_changed(
+    session: AsyncSession,
+    *,
+    deal: Deal,
+    actor_id: uuid.UUID,
+    workspace_id: uuid.UUID,
+) -> list[uuid.UUID]:
+    """Create a deal.stage_changed notification for the deal owner.
+
+    Excludes the actor (no self-notification when the owner changes their
+    own deal's stage). Returns the list of newly-inserted notification ids
+    (may be empty). Uses NotificationService (service surface only — no
+    direct ORM/repo imports), mirroring the task.assigned producer in
+    app/modules/task/service.py.
+    """
+    owner = deal.owner_user_id
+    if owner is None or owner == actor_id:
+        return []
+
+    from app.modules.notification.service import NotificationService  # noqa: PLC0415
+
+    notif_svc = NotificationService(session)
+    return await notif_svc.create(
+        event_kind="deal.stage_changed",
+        payload={
+            "deal_id": str(deal.id),
+            "name": deal.name,
+            "stage_id": str(deal.stage_id),
+            "changed_by": str(actor_id),
+        },
+        recipients=[owner],
+        channels=["in_app", "email"],
+        dedup_key=f"deal.stage_changed:{deal.id}:{deal.stage_id}",
+        workspace_id=workspace_id,
+        deep_link=f"/deals/{deal.id}",
+    )
 
 
 class DealService:
@@ -198,6 +237,7 @@ class DealService:
         defaults: dict[str, str] | None = None,
         custom_fields: dict[str, str] | None = None,
         tags: list[str] | None = None,
+        default_region: str | None = None,  # noqa: ARG002 — deals carry no phone
     ) -> tuple[str, uuid.UUID | None, str | None]:
         """Insert one deal row (never dedupes). Resolves pipeline/stage layered.
 
@@ -249,9 +289,12 @@ class DealService:
         if stage_obj is None:
             return ("error", None, "no stage available in the resolved pipeline")
 
-        priority = values.get("priority") or "Medium"
-        if priority not in VALID_PRIORITIES:
-            priority = "Medium"
+        priority, _known = coerce_enum(
+            values.get("priority"),
+            valid=VALID_PRIORITIES,
+            default="Medium",
+            synonyms=DEAL_PRIORITY_SYNONYMS,
+        )
 
         extra_errors: list[str] = []
 
@@ -335,6 +378,9 @@ class DealService:
         tag_id: uuid.UUID | None = None,
         close_date_from: datetime.date | None = None,
         close_date_to: datetime.date | None = None,
+        won_stage_ids: frozenset[uuid.UUID] | None = None,
+        won_from: datetime.datetime | None = None,
+        won_to: datetime.datetime | None = None,
         q: str | None = None,
         cursor: str | None = None,
         limit: int = 20,
@@ -350,6 +396,9 @@ class DealService:
             tag_id=tag_id,
             close_date_from=close_date_from,
             close_date_to=close_date_to,
+            won_stage_ids=won_stage_ids,
+            won_from=won_from,
+            won_to=won_to,
             q=q,
             cursor=cursor,
             limit=limit,
@@ -365,6 +414,9 @@ class DealService:
             tag_id=tag_id,
             close_date_from=close_date_from,
             close_date_to=close_date_to,
+            won_stage_ids=won_stage_ids,
+            won_from=won_from,
+            won_to=won_to,
             q=q,
         )
         items = []
@@ -382,7 +434,13 @@ class DealService:
         if_match: datetime.datetime | None = None,
         is_manager: bool = False,
         caller_user_id: uuid.UUID | None = None,
-    ) -> Deal:
+    ) -> tuple[Deal, list[uuid.UUID]]:
+        """Update a deal and, on a stage change, notify the deal owner.
+
+        Returns (deal, new_notification_ids). new_notification_ids may be
+        empty. Callers MUST enqueue fanout POST-COMMIT by calling
+        NotificationService.enqueue_fanout(new_notification_ids).
+        """
         deal = await self._get_or_404(deal_id, workspace_id)
 
         # HIGH-2: members may only mutate their own deals
@@ -406,7 +464,7 @@ class DealService:
 
         if not updates:
             await self._enrich_deal(deal, workspace_id)
-            return deal
+            return deal, []
 
         if if_match is not None:
             result = await self._repo.update_with_if_match(deal, if_match, **updates)
@@ -422,7 +480,20 @@ class DealService:
             deal = await self._repo.update(deal, **updates)
 
         await self._enrich_deal(deal, workspace_id)
-        return deal
+
+        # Produce a stage-change notification for the same criterion the
+        # deal endpoint already uses to audit/dispatch DEAL_STAGE_CHANGED —
+        # "stage_id" present in the patch (see app/modules/deal/api/internal.py).
+        new_notif_ids: list[uuid.UUID] = []
+        if "stage_id" in updates and caller_user_id is not None:
+            new_notif_ids = await _notify_deal_stage_changed(
+                self._session,
+                deal=deal,
+                actor_id=caller_user_id,
+                workspace_id=workspace_id,
+            )
+
+        return deal, new_notif_ids
 
     async def delete(
         self,
@@ -859,32 +930,45 @@ class DealService:
         period_start: datetime.datetime,
         period_end: datetime.datetime,
         win_stage_ids: frozenset[uuid.UUID],
+        *,
+        workspace_id: uuid.UUID,
     ) -> int:
         """SUM(amount_cents) of WON deals closed in [period_start, period_end).
 
         ``win_stage_ids`` must be the set of pipeline_stage ids where win=True
         for the workspace, obtained from PipelineService.win_stage_ids().
+        ``workspace_id`` scopes the query explicitly — analytics must not rely on
+        RLS alone, which a superuser DB connection would bypass.
 
         Returns 0 when win_stage_ids is empty or no deals match.
         No FX normalization (MVP rule — amounts are summed as-is).
         """
-        return await self._repo.revenue_summary(period_start, period_end, win_stage_ids)
+        return await self._repo.revenue_summary(
+            period_start, period_end, win_stage_ids, workspace_id=workspace_id
+        )
 
     async def won_count(
         self,
         period_start: datetime.datetime,
         period_end: datetime.datetime,
         win_stage_ids: frozenset[uuid.UUID],
+        *,
+        workspace_id: uuid.UUID,
     ) -> int:
         """COUNT of WON deals closed in [period_start, period_end).
 
         ``win_stage_ids`` must be the set of pipeline_stage ids where win=True
-        for the workspace.  Returns 0 when win_stage_ids is empty.
+        for the workspace.  ``workspace_id`` scopes the query explicitly (see
+        revenue_summary). Returns 0 when win_stage_ids is empty.
         """
-        return await self._repo.won_count(period_start, period_end, win_stage_ids)
+        return await self._repo.won_count(
+            period_start, period_end, win_stage_ids, workspace_id=workspace_id
+        )
 
     async def deals_by_stage(
         self,
+        *,
+        workspace_id: uuid.UUID,
     ) -> list[StageCount]:
         """Current pipeline snapshot: GROUP BY stage_id for ALL non-deleted deals.
 
@@ -900,11 +984,13 @@ class DealService:
 
         Returns a list of StageCount(stage_id, count); empty list when no deals exist.
         """
-        return await self._repo.deals_by_stage_counts()
+        return await self._repo.deals_by_stage_counts(workspace_id=workspace_id)
 
     async def converted_lead_count(
         self,
         lead_ids: frozenset[uuid.UUID],
+        *,
+        workspace_id: uuid.UUID,
     ) -> int:
         """COUNT(DISTINCT linked_lead_id) where linked_lead_id IN lead_ids.
 
@@ -917,7 +1003,7 @@ class DealService:
 
         Returns 0 when lead_ids is empty.
         """
-        return await self._repo.converted_lead_count(lead_ids)
+        return await self._repo.converted_lead_count(lead_ids, workspace_id=workspace_id)
 
     async def revenue_series(
         self,
@@ -927,6 +1013,7 @@ class DealService:
         *,
         granularity: str,
         tz_name: str,
+        workspace_id: uuid.UUID,
     ) -> list[RevenuePoint]:
         """Revenue time-series: SUM(amount_cents) of WON deals per time bucket.
 
@@ -953,6 +1040,7 @@ class DealService:
             win_stage_ids,
             granularity=granularity,
             tz_name=tz_name,
+            workspace_id=workspace_id,
         )
 
     # ------------------------------------------------------------------

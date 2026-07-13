@@ -45,6 +45,7 @@ GoogleAdapter
 from __future__ import annotations
 
 import uuid
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -72,7 +73,16 @@ _TEST_FERNET_KEY = Fernet.generate_key().decode()
 _ORG_ID = uuid.uuid7()
 _WS_ID = uuid.uuid7()
 _ORG_SVC = "app.modules.organization.service.OrganizationService"
+_SUB_SVC = "app.modules.subscription.service.SubscriptionService"
 _CAL_SVC = "app.modules.calendar.service.CalendarService"
+
+
+def _fake_billing_summary(*, plan_id, price_cents, cycle, invoices=()):
+    """Minimal stand-in for SubscriptionService.get_billing_summary()."""
+    return SimpleNamespace(
+        plan=SimpleNamespace(plan_id=plan_id, price_cents=price_cents, cycle=cycle),
+        invoices=list(invoices),
+    )
 
 
 def _make_settings(*, slack_enabled: bool = False) -> Settings:
@@ -412,30 +422,79 @@ class TestStripeAdapter:
         assert exc_info.value.status_code == 422
 
     @pytest.mark.asyncio
-    async def test_stripe_config_returns_free_plan_when_org_has_no_plan(self) -> None:
+    async def test_stripe_config_all_none_when_org_missing(self) -> None:
         adapter = StripeAdapter()
         ctx = _make_ctx(row=_make_row())
-        fake_org = SimpleNamespace(plan_id=None)
         with patch(_ORG_SVC) as MockOrgSvc:
             instance = AsyncMock()
-            instance.get_organization = AsyncMock(return_value=fake_org)
+            instance.get_organization = AsyncMock(return_value=None)
             MockOrgSvc.return_value = instance
             result = await adapter.config(ctx)
-        assert result["plan"] == "free"
-        assert "mrr" in result
-        assert result["mrr"] is None
+        assert result == {
+            "plan": "free",
+            "mrr": None,
+            "last_invoice": None,
+            "billing_portal_url": None,
+        }
 
     @pytest.mark.asyncio
-    async def test_stripe_config_returns_real_paid_plan(self) -> None:
+    async def test_stripe_config_free_plan_has_zero_mrr(self) -> None:
+        adapter = StripeAdapter()
+        ctx = _make_ctx(row=_make_row())
+        fake_org = SimpleNamespace(plan_id="free")
+        summary = _fake_billing_summary(plan_id="free", price_cents=0, cycle=None)
+        with patch(_ORG_SVC) as MockOrgSvc, patch(_SUB_SVC) as MockSubSvc:
+            org_inst = AsyncMock()
+            org_inst.get_organization = AsyncMock(return_value=fake_org)
+            MockOrgSvc.return_value = org_inst
+            sub_inst = AsyncMock()
+            sub_inst.get_billing_summary = AsyncMock(return_value=summary)
+            MockSubSvc.return_value = sub_inst
+            result = await adapter.config(ctx)
+        assert result["plan"] == "free"
+        assert result["mrr"] == 0.0
+        assert result["last_invoice"] is None
+
+    @pytest.mark.asyncio
+    async def test_stripe_config_returns_real_mrr_and_last_invoice(self) -> None:
         adapter = StripeAdapter()
         ctx = _make_ctx(row=_make_row())
         fake_org = SimpleNamespace(plan_id="gold")
-        with patch(_ORG_SVC) as MockOrgSvc:
-            instance = AsyncMock()
-            instance.get_organization = AsyncMock(return_value=fake_org)
-            MockOrgSvc.return_value = instance
+        invoice = SimpleNamespace(
+            amount_cents=4900, issued_at=datetime(2026, 7, 8, 12, 0, tzinfo=UTC)
+        )
+        summary = _fake_billing_summary(
+            plan_id="gold", price_cents=4900, cycle="monthly", invoices=[invoice]
+        )
+        with patch(_ORG_SVC) as MockOrgSvc, patch(_SUB_SVC) as MockSubSvc:
+            org_inst = AsyncMock()
+            org_inst.get_organization = AsyncMock(return_value=fake_org)
+            MockOrgSvc.return_value = org_inst
+            sub_inst = AsyncMock()
+            sub_inst.get_billing_summary = AsyncMock(return_value=summary)
+            MockSubSvc.return_value = sub_inst
             result = await adapter.config(ctx)
         assert result["plan"] == "gold"
+        assert result["mrr"] == 49.0
+        assert result["last_invoice"].startswith("$49.00")
+        assert "2026" in result["last_invoice"]
+
+    @pytest.mark.asyncio
+    async def test_stripe_config_yearly_plan_mrr_is_monthly_equivalent(self) -> None:
+        adapter = StripeAdapter()
+        ctx = _make_ctx(row=_make_row())
+        fake_org = SimpleNamespace(plan_id="gold")
+        # $588/yr -> $49/mo
+        summary = _fake_billing_summary(plan_id="gold", price_cents=58800, cycle="yearly")
+        with patch(_ORG_SVC) as MockOrgSvc, patch(_SUB_SVC) as MockSubSvc:
+            org_inst = AsyncMock()
+            org_inst.get_organization = AsyncMock(return_value=fake_org)
+            MockOrgSvc.return_value = org_inst
+            sub_inst = AsyncMock()
+            sub_inst.get_billing_summary = AsyncMock(return_value=summary)
+            MockSubSvc.return_value = sub_inst
+            result = await adapter.config(ctx)
+        assert result["mrr"] == 49.0
 
     @pytest.mark.asyncio
     async def test_stripe_notify_is_noop(self) -> None:

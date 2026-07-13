@@ -50,6 +50,7 @@ from app.db.rls import apply_session_rls, reset_rls_context, set_rls_bypass
 from app.db.session import async_session_factory
 from app.integrations import stripe as stripe_billing
 from app.modules.audit_log.service import AuditLogService
+from app.modules.notification.service import enqueue_fanout
 from app.modules.subscription.credit_service import CreditService
 from app.modules.subscription.schemas import CREDIT_PACK_SIZES
 from app.modules.subscription.service import SubscriptionService
@@ -102,7 +103,7 @@ async def stripe_webhook(request: Request) -> dict[str, bool]:
         token = set_rls_bypass(True)
         try:
             await apply_session_rls(session)
-            await _dispatch(session, event)
+            new_notif_ids = await _dispatch(session, event)
             await session.commit()
         except Exception:
             await redis.delete(idempotency_key)
@@ -110,16 +111,22 @@ async def stripe_webhook(request: Request) -> dict[str, bool]:
         finally:
             reset_rls_context(token)
 
+        # Enqueue fan-out AFTER commit so the worker sees the committed rows —
+        # mirrors the task/deal/activity endpoints' post-commit enqueue seam.
+        enqueue_fanout(new_notif_ids)
+
     logger.info("billing.webhook_processed event_type=%s event_id=%s", event.type, event.id)
     return {"received": True}
 
 
-async def _dispatch(session: AsyncSession, event: Any) -> None:
+async def _dispatch(session: AsyncSession, event: Any) -> list[uuid.UUID]:
     """Route *event* to the owning ``SubscriptionService`` handler.
 
     Subscription events additionally get a before/after plan_id comparison
     so a plan change coming off Stripe (rather than an in-app action) is
-    still audited.
+    still audited. Returns any newly-inserted notification ids (only
+    ``invoice.payment_failed`` currently produces any) for the caller to
+    fan out post-commit.
     """
     event_type: str = event.type
     svc = SubscriptionService(session)
@@ -143,14 +150,18 @@ async def _dispatch(session: AsyncSession, event: Any) -> None:
                     "stripe_event_id": event.id,
                 },
             )
+        return []
     elif event_type in _INVOICE_EVENT_TYPES:
-        await svc.apply_invoice_event(event)
+        return await svc.apply_invoice_event(event)
     elif event_type in _PAYMENT_METHOD_EVENT_TYPES:
         await svc.apply_payment_method_event(event)
+        return []
     elif event_type in _CHECKOUT_SESSION_EVENT_TYPES:
         await _handle_checkout_session_completed(session, event)
+        return []
     else:
         logger.info("billing.webhook_ignored event_type=%s event_id=%s", event_type, event.id)
+        return []
 
 
 async def _handle_checkout_session_completed(session: AsyncSession, event: Any) -> None:

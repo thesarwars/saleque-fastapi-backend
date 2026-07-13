@@ -97,6 +97,28 @@ async def test_signup_endpoint_duplicate_email(signup_app) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("weak_password", ["short1", "nodigitsatall", "1234567890"])
+async def test_signup_endpoint_weak_password_returns_422(signup_app, weak_password: str) -> None:
+    app, mock_service = signup_app
+    from httpx import ASGITransport
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        response = await client.post(
+            "/api/internal/auth/signup",
+            json={
+                "email": "test@example.com",
+                "password": weak_password,
+                "first_name": "Test",
+                "last_name": "User",
+            },
+        )
+
+    assert response.status_code == 422
+    mock_service.signup.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_resend_verification_returns_202(signup_app) -> None:
     app, mock_service = signup_app
     from httpx import ASGITransport

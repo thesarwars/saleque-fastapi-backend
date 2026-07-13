@@ -594,7 +594,7 @@ async def test_update_deal_returns_200() -> None:
 
     with patch("app.modules.deal.api.internal.DealService") as MockSvc:
         instance = AsyncMock()
-        instance.update.return_value = deal_out
+        instance.update.return_value = (deal_out, [])
         MockSvc.return_value = instance
 
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
@@ -615,7 +615,7 @@ async def test_update_deal_with_if_match_success() -> None:
 
     with patch("app.modules.deal.api.internal.DealService") as MockSvc:
         instance = AsyncMock()
-        instance.update.return_value = deal_out
+        instance.update.return_value = (deal_out, [])
         MockSvc.return_value = instance
 
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:

@@ -213,6 +213,12 @@ class AnalyticsOverviewOut(BaseModel):
     # The four KPI figures with their prior-period deltas.
     kpis: KpisOut
 
+    # Resolved [start, end) bounds of the selected range, in UTC. The KPI
+    # drill-downs pass these to the list endpoints (deals won_from/won_to,
+    # leads created_from/created_to) so the filtered list total equals the tile.
+    periodStart: datetime.datetime  # noqa: N815
+    periodEnd: datetime.datetime  # noqa: N815
+
     # Revenue over time — key matches EPIC-14 spec: "revenueSeries".
     revenueSeries: RevenueSeriesOut  # noqa: N815
 

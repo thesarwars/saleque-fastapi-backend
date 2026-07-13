@@ -30,6 +30,12 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 
 from app.core.csv_coerce import parse_amount_to_cents, parse_int
+from app.core.csv_enums import (
+    ACCOUNT_STATUS_SYNONYMS,
+    DEAL_PRIORITY_SYNONYMS,
+    LEAD_STATUS_SYNONYMS,
+    coerce_enum,
+)
 from app.core.name_utils import compose_full_name
 from app.modules.account.schemas import VALID_STATUSES as ACCOUNT_STATUSES
 from app.modules.csvio import mapping as csv_mapping
@@ -42,10 +48,14 @@ MAX_ISSUE_ROWS = 500
 
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
-_REQUIRED_FIELD = {"lead": "full_name", "account": "name", "deal": "name"}
-# Leads accept an explicit first_name + last_name mapping instead of a single
-# full_name column — see app.modules.lead.service.import_row.
+_REQUIRED_FIELD = {"account": "name", "deal": "name"}
+# Leads store the two name parts; full_name is derived, never imported.
+# See app.modules.lead.service.import_row.
 _LEAD_NAME_PARTS = ("first_name", "last_name")
+# A lead needs at least one way to be contacted. Unlike _LEAD_NAME_PARTS this is
+# an any-of rule, so it cannot go through _required_target_fields.
+_LEAD_CONTACT_FIELDS = ("email", "phone")
+_LEAD_CONTACT_LABEL = "email or phone"
 _EMAIL_FIELDS = {
     "lead": {"email"},
     "account": {"email"},
@@ -58,11 +68,13 @@ _AMOUNT_FIELDS = {
 }
 _INT_FIELDS = {"account": {"size_employees"}}
 _DATE_FIELDS = {"deal": {"close_date"}}
-# field -> (valid values, default the import falls back to)
-_ENUM_FIELDS: dict[str, dict[str, tuple[set[str], str]]] = {
-    "lead": {"status": (LEAD_STATUSES, "Natural")},
-    "account": {"status": (ACCOUNT_STATUSES, "Seed")},
-    "deal": {"priority": (VALID_PRIORITIES, "Medium")},
+# field -> (valid values, default the import falls back to, synonym table).
+# The same tables the write path uses, so the preview cannot promise a coercion
+# the import will not perform.
+_ENUM_FIELDS: dict[str, dict[str, tuple[set[str], str, dict[str, str]]]] = {
+    "lead": {"status": (LEAD_STATUSES, "Natural", LEAD_STATUS_SYNONYMS)},
+    "account": {"status": (ACCOUNT_STATUSES, "Seed", ACCOUNT_STATUS_SYNONYMS)},
+    "deal": {"priority": (VALID_PRIORITIES, "Medium", DEAL_PRIORITY_SYNONYMS)},
 }
 
 _DATE_FORMATS = ("%d/%m/%Y", "%m/%d/%Y", "%Y/%m/%d", "%d-%m-%Y")
@@ -209,15 +221,11 @@ def _resolve_deal_pipeline_stage(
 def _required_target_fields(record_type: str, builtin_map: dict[str, str]) -> list[str]:
     """Target field(s) that must be non-empty for a row of *record_type* to import.
 
-    Leads accept either a single ``full_name`` column, or explicit
-    ``first_name`` + ``last_name`` columns instead — mirrors the priority
-    ``lead.service.import_row`` applies.
+    Leads require both name parts — ``lead.service.import_row`` composes
+    ``full_name`` from them.
     """
     if record_type == "lead":
-        mapped_targets = set(builtin_map.values())
-        if "full_name" not in mapped_targets and set(_LEAD_NAME_PARTS) <= mapped_targets:
-            return list(_LEAD_NAME_PARTS)
-        return ["full_name"]
+        return list(_LEAD_NAME_PARTS)
     return [_REQUIRED_FIELD[record_type]]
 
 
@@ -256,8 +264,11 @@ def _check_builtin(
 
     enum = _ENUM_FIELDS.get(record_type, {}).get(field)
     if enum is not None:
-        valid, default = enum
-        if value not in valid:
+        valid, default, synonyms = enum
+        _coerced, recognised = coerce_enum(
+            value, valid=valid, default=default, synonyms=synonyms
+        )
+        if not recognised:
             return _issue(
                 column,
                 field,
@@ -422,6 +433,13 @@ def validate_rows(
     mapped_targets = set(builtin_map.values())
     missing_required = [f for f in required_fields if f not in mapped_targets]
 
+    # Leads need a contact channel. If neither column is mapped every row fails,
+    # so report it globally rather than once per row.
+    contact_columns = [c for c, f in builtin_map.items() if f in _LEAD_CONTACT_FIELDS]
+    lead_needs_contact = record_type == "lead"
+    if lead_needs_contact and not contact_columns:
+        missing_required.append(_LEAD_CONTACT_LABEL)
+
     mapped_columns = list(builtin_map.keys()) + list(custom_map.keys())
     # field -> source column, for attributing row-level (pipeline/stage) issues.
     field_columns = {f: c for c, f in builtin_map.items()}
@@ -446,6 +464,17 @@ def validate_rows(
             found = _check_custom(cf_id, cf_types.get(cf_id), column, row.get(column, ""))
             if found:
                 row_issues.append(found)
+
+        has_contact = any(row.get(c, "").strip() for c in contact_columns)
+        if lead_needs_contact and contact_columns and not has_contact:
+            row_issues.append(
+                _issue(
+                    contact_columns[0],
+                    _LEAD_CONTACT_LABEL,
+                    "a lead needs an email or a phone — the row will fail",
+                    "error",
+                )
+            )
 
         if record_type == "deal" and pipelines is not None:
             values = {f: row.get(c, "") for c, f in builtin_map.items()}

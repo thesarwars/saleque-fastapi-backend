@@ -15,6 +15,15 @@ Test inventory
 11.  test_run_report_csv_format          — POST /reports/{id}/run?format=csv → text/csv.
 12.  test_run_report_404                 — POST /reports/{id}/run non-existent → 404.
 13.  test_create_report_403_viewer       — viewer role (no create:report:own) → 403.
+13b. test_create_report_403_member_requests_workspace_visibility
+                                         — member (create:report:own only) requesting
+                                           visibility="workspace" on create → 403.
+13c. test_create_report_201_manager_requests_workspace_visibility
+                                         — manager (manage:report:workspace) may
+                                           create directly as workspace-visible → 201.
+13d. test_create_report_201_member_private_unaffected
+                                         — member creating a private report is unaffected
+                                           by the workspace-visibility guard → 201.
 14.  test_update_report_403_member       — member role (no manage:report:workspace) → 403.
 15.  test_delete_report_403_member       — member role (no manage:report:workspace) → 403.
 16.  test_list_reports_401_no_auth       — unauthenticated request → 401.
@@ -663,6 +672,107 @@ async def test_create_report_403_viewer() -> None:
         response = await client.post(_BASE_URL, json=payload)
 
     assert response.status_code == 403
+
+
+# ---------------------------------------------------------------------------
+# 13b. Permission model: create:report:own cannot publish workspace-visible
+#      reports (schemas/reports.md — "always starts as private"; publishing
+#      requires manage:report:workspace).
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_create_report_403_member_requests_workspace_visibility() -> None:
+    """member has create:report:own but not manage:report:workspace — an
+    explicit visibility="workspace" request on create must be rejected with
+    403, not silently persisted as workspace-visible."""
+    app = _make_app(roles=["member"])
+
+    payload = {
+        "name": "Member Report",
+        "definition": {
+            "kind": "deal",
+            "dimensions": ["owner"],
+            "measures": ["count"],
+        },
+        "visibility": "workspace",
+    }
+
+    with patch("app.modules.report.api.internal.ReportService") as MockSvc:
+        svc_instance = AsyncMock()
+        MockSvc.return_value = svc_instance
+
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.post(_BASE_URL, json=payload)
+
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "E_PERM_DENIED"
+    # The service must never be reached — the guard fires before create_report().
+    svc_instance.create_report.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_create_report_201_manager_requests_workspace_visibility() -> None:
+    """manager holds manage:report:workspace — creating directly with
+    visibility="workspace" is allowed (publish-on-create)."""
+    stub = _make_report_stub(name="Manager Report", visibility="workspace")
+    app = _make_app(roles=["manager"])
+
+    payload = {
+        "name": "Manager Report",
+        "definition": {
+            "kind": "deal",
+            "dimensions": ["owner"],
+            "measures": ["count"],
+        },
+        "visibility": "workspace",
+    }
+
+    with patch("app.modules.report.api.internal.ReportService") as MockSvc:
+        svc_instance = AsyncMock()
+        svc_instance.create_report = AsyncMock(return_value=stub)
+        MockSvc.return_value = svc_instance
+
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.post(_BASE_URL, json=payload)
+
+    assert response.status_code == 201
+    data = response.json()
+    assert data["visibility"] == "workspace"
+    _, call_kwargs = svc_instance.create_report.call_args
+    assert call_kwargs["visibility"] == "workspace"
+
+
+@pytest.mark.asyncio
+async def test_create_report_201_member_private_unaffected() -> None:
+    """member creating a private report (the default / own visibility) is
+    unaffected by the workspace-visibility guard."""
+    stub = _make_report_stub(name="Member Private Report", visibility="private")
+    app = _make_app(roles=["member"])
+
+    payload = {
+        "name": "Member Private Report",
+        "definition": {
+            "kind": "deal",
+            "dimensions": ["owner"],
+            "measures": ["count"],
+        },
+        "visibility": "private",
+    }
+
+    with patch("app.modules.report.api.internal.ReportService") as MockSvc:
+        svc_instance = AsyncMock()
+        svc_instance.create_report = AsyncMock(return_value=stub)
+        MockSvc.return_value = svc_instance
+
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.post(_BASE_URL, json=payload)
+
+    assert response.status_code == 201
+    data = response.json()
+    assert data["visibility"] == "private"
+    _, call_kwargs = svc_instance.create_report.call_args
+    assert call_kwargs["visibility"] == "private"
 
 
 # ---------------------------------------------------------------------------

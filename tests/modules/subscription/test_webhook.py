@@ -455,6 +455,9 @@ async def test_invoice_paid_dispatches_invoice_handler() -> None:
         patch(f"{_WEBHOOKS_MOD}.SubscriptionService") as MockSubSvc,
     ):
         sub_instance = AsyncMock()
+        # apply_invoice_event now returns new notification ids (EPIC-11) —
+        # empty here since this test only cares about the dispatch wiring.
+        sub_instance.apply_invoice_event = AsyncMock(return_value=[])
         MockSubSvc.return_value = sub_instance
 
         response = await _post_webhook(app)
@@ -479,6 +482,9 @@ async def test_invoice_payment_failed_dispatches_invoice_handler() -> None:
         patch(f"{_WEBHOOKS_MOD}.SubscriptionService") as MockSubSvc,
     ):
         sub_instance = AsyncMock()
+        # apply_invoice_event now returns new notification ids (EPIC-11) —
+        # empty here since this test only cares about the dispatch wiring.
+        sub_instance.apply_invoice_event = AsyncMock(return_value=[])
         MockSubSvc.return_value = sub_instance
 
         response = await _post_webhook(app)
@@ -754,6 +760,7 @@ async def test_replayed_event_is_a_noop() -> None:
         patch(f"{_WEBHOOKS_MOD}.SubscriptionService") as MockSubSvc,
     ):
         sub_instance = AsyncMock()
+        sub_instance.apply_invoice_event = AsyncMock(return_value=[])
         MockSubSvc.return_value = sub_instance
 
         first = await _post_webhook(app)

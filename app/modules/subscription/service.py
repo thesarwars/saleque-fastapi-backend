@@ -132,6 +132,49 @@ def _plan_display_name(plan_id: str) -> str:
     return _PLAN_DISPLAY_NAMES.get(plan_id, plan_id.title())
 
 
+async def _notify_billing_payment_failed(
+    session: AsyncSession,
+    *,
+    org: Any,
+    invoice_id: str,
+) -> list[uuid.UUID]:
+    """Create a billing.payment_failed notification for the org owner.
+
+    SYSTEM notification — this runs in the Stripe webhook (RLS-bypass, no
+    acting user to exclude). Recipient is ``org.owner_user_id``, the only
+    billing-responsible user cleanly reachable without new cross-module
+    plumbing (mirrors ``_notify_task_assigned`` in app/modules/task/service.py
+    and ``_notify_mention_in_note`` in app/modules/activity/service.py).
+    Returns the list of newly-inserted notification ids (may be empty).
+    """
+    owner_id = getattr(org, "owner_user_id", None)
+    if owner_id is None:
+        return []
+
+    from app.modules.organization.service import OrganizationService  # noqa: PLC0415
+
+    workspaces = await OrganizationService(session).list_workspaces_for_org(org.id)
+    if not workspaces:
+        return []
+    workspace = next((w for w in workspaces if w.is_default), workspaces[0])
+
+    from app.modules.notification.service import NotificationService  # noqa: PLC0415
+
+    notif_svc = NotificationService(session)
+    return await notif_svc.create(
+        event_kind="billing.payment_failed",
+        payload={
+            "invoice_id": invoice_id,
+            "organization_id": str(org.id),
+        },
+        recipients=[owner_id],
+        channels=["in_app", "email"],
+        dedup_key=f"billing.payment_failed:{invoice_id}",
+        workspace_id=workspace.id,
+        deep_link="/settings/billing",
+    )
+
+
 class SubscriptionService:
     def __init__(self, session: AsyncSession, settings: Settings | None = None) -> None:
         self._session = session
@@ -294,8 +337,14 @@ class SubscriptionService:
         # paused / resumed: status already reflects the mapped Stripe
         # status above; the org keeps its existing plan_id.
 
-    async def apply_invoice_event(self, event: Any) -> None:
-        """Handle ``invoice.paid`` / ``invoice.payment_failed``."""
+    async def apply_invoice_event(self, event: Any) -> list[uuid.UUID]:
+        """Handle ``invoice.paid`` / ``invoice.payment_failed``.
+
+        Returns the list of newly-inserted notification ids produced for a
+        ``invoice.payment_failed`` event (empty for ``invoice.paid`` / unknown
+        customer / no owner). Callers MUST enqueue fanout POST-COMMIT by
+        calling ``notification.service.enqueue_fanout(...)``.
+        """
         event_type: str = event.type
         invoice = event.data.object
         customer_id = _stripe_id(invoice.customer)
@@ -308,7 +357,7 @@ class SubscriptionService:
                 customer_id,
                 event_type,
             )
-            return
+            return []
 
         now = datetime.datetime.now(datetime.UTC)
         if event_type == "invoice.paid":
@@ -317,7 +366,7 @@ class SubscriptionService:
             status, paid_at = "failed", None
         else:
             logger.warning("billing.unhandled_invoice_event event_type=%s", event_type)
-            return
+            return []
 
         await self._invoices.upsert(
             organization_id=org.id,
@@ -332,10 +381,16 @@ class SubscriptionService:
             pdf_url=getattr(invoice, "invoice_pdf", None),
         )
 
-        if event_type == "invoice.payment_failed":
-            subscription_ref = getattr(invoice, "subscription", None)
-            if subscription_ref is not None:
-                await self._mark_subscription_past_due(_stripe_id(subscription_ref))
+        if event_type != "invoice.payment_failed":
+            return []
+
+        subscription_ref = getattr(invoice, "subscription", None)
+        if subscription_ref is not None:
+            await self._mark_subscription_past_due(_stripe_id(subscription_ref))
+
+        return await _notify_billing_payment_failed(
+            self._session, org=org, invoice_id=invoice.id
+        )
 
     async def _mark_subscription_past_due(self, stripe_subscription_id: str) -> None:
         existing = await self._subscriptions.get_by_stripe_id(stripe_subscription_id)

@@ -9,6 +9,8 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.csv_coerce import parse_amount_to_cents
+from app.core.csv_enums import LEAD_STATUS_SYNONYMS, coerce_enum
+from app.core.csv_normalize import normalize_linkedin_url, normalize_phone
 from app.core.exceptions import AppError
 from app.core.name_utils import compose_full_name, split_full_name
 from app.core.schemas import AggregationSpec, AggRow, AggTotals
@@ -71,7 +73,10 @@ class LeadService:
         owner_user_id: uuid.UUID | None = None,
         account_id: uuid.UUID | None = None,
         tag_id: uuid.UUID | None = None,
+        created_from: datetime.datetime | None = None,
+        created_to: datetime.datetime | None = None,
         q: str | None = None,
+        sort: str = "updated_at",
         cursor: str | None = None,
         limit: int = 20,
     ) -> LeadListOut:
@@ -82,7 +87,10 @@ class LeadService:
             owner_user_id=owner_user_id,
             account_id=account_id,
             tag_id=tag_id,
+            created_from=created_from,
+            created_to=created_to,
             q=q,
+            sort=sort,
             cursor=cursor,
             limit=limit,
         )
@@ -93,6 +101,8 @@ class LeadService:
             owner_user_id=owner_user_id,
             account_id=account_id,
             tag_id=tag_id,
+            created_from=created_from,
+            created_to=created_to,
             q=q,
         )
         items = []
@@ -354,45 +364,50 @@ class LeadService:
         self,
         period_start: datetime.datetime,
         period_end: datetime.datetime,
+        *,
+        workspace_id: uuid.UUID,
     ) -> int:
         """Return COUNT of non-deleted leads created in [period_start, period_end).
 
-        Both bounds are UTC datetimes; period_start is inclusive,
-        period_end is exclusive.  Pass current-period or prior-period
-        bounds as needed — no timezone computation is done here.
+        Both bounds are UTC datetimes; period_start is inclusive, period_end is
+        exclusive.  ``workspace_id`` scopes the query explicitly — analytics must
+        not rely on RLS alone, which a superuser DB connection would bypass.
         """
-        return await self._repo.count_new(period_start, period_end)
+        return await self._repo.count_new(period_start, period_end, workspace_id=workspace_id)
 
     async def leads_by_source(
         self,
         period_start: datetime.datetime,
         period_end: datetime.datetime,
+        *,
+        workspace_id: uuid.UUID,
     ) -> list[LeadSourceBucket]:
         """Return per-source lead counts for [period_start, period_end).
 
         NULL source is normalised to the string "Unknown".
         Returns list of (source_label, count) ordered by count DESC.
-        Pass current-period or prior-period bounds as needed.
+        Explicitly workspace-scoped (see new_lead_count).
         """
-        return await self._repo.count_by_source(period_start, period_end)
+        return await self._repo.count_by_source(period_start, period_end, workspace_id=workspace_id)
 
     async def lead_ids_in_period(
         self,
         period_start: datetime.datetime,
         period_end: datetime.datetime,
+        *,
+        workspace_id: uuid.UUID,
     ) -> set[uuid.UUID]:
         """Return the set of non-deleted lead ids created in [period_start, period_end).
 
-        Workspace isolation is enforced via session-level RLS; callers must NOT
-        add workspace_id filters here.  The returned set is used by the analytics
-        orchestrator as the cohort for conversion-rate computation:
+        Explicitly workspace-scoped (see new_lead_count).  The returned set is the
+        analytics cohort for conversion-rate computation:
 
             conversion_rate = converted_lead_count(cohort) / len(cohort)
 
         where converted_lead_count counts how many cohort leads have at least one
         associated deal (via deals.linked_lead_id).
         """
-        return await self._repo.ids_in_period(period_start, period_end)
+        return await self._repo.ids_in_period(period_start, period_end, workspace_id=workspace_id)
 
     async def export_csv(
         self,
@@ -512,8 +527,12 @@ class LeadService:
         defaults: dict[str, str] | None = None,
         custom_fields: dict[str, str] | None = None,
         tags: list[str] | None = None,
+        default_region: str | None = None,
     ) -> tuple[str, uuid.UUID | None, str | None]:
         """Import one mapped lead row. Returns (status, record_id, error).
+
+        ``default_region`` is the workspace's country, used to give a bare,
+        local-format phone number a country code.
 
         Dedupe: by email (case-insensitive) else (full_name, account_id).
         on_match='skip' leaves the existing record untouched; 'update' refreshes
@@ -523,22 +542,25 @@ class LeadService:
         to the error message but the row stays created/updated.
         tags: list of tag names to apply — best-effort (auto-create if absent).
         """
-        # Explicit first_name/last_name columns take priority over a mapped
-        # full_name column (see csvio/mapping.py BUILTIN_FIELDS["lead"]).
+        # Leads store first_name/last_name; full_name is derived. The importer
+        # maps the two parts separately (see csvio/mapping.py BUILTIN_FIELDS["lead"]).
         first_name = (values.get("first_name") or "").strip()
         last_name = (values.get("last_name") or "").strip()
-        if first_name and last_name:
-            full_name = compose_full_name(first_name, last_name)
-        else:
-            full_name = (values.get("full_name") or "").strip()
-            if not full_name:
-                return ("error", None, "full_name is required")
-            first_name, last_name = split_full_name(full_name)
+        if not (first_name and last_name):
+            return ("error", None, "first_name and last_name are required")
+        full_name = compose_full_name(first_name, last_name)
 
         email = (values.get("email") or "").strip().lower() or None
-        status = values.get("status") or "Natural"
-        if status not in VALID_STATUSES:
-            status = "Natural"
+        phone = normalize_phone(values.get("phone"), region=default_region) or None
+        if not (email or phone):
+            return ("error", None, "a lead needs an email or a phone")
+
+        status, _known = coerce_enum(
+            values.get("status"),
+            valid=VALID_STATUSES,
+            default="Natural",
+            synonyms=LEAD_STATUS_SYNONYMS,
+        )
         deal_potential_cents = parse_amount_to_cents(values.get("deal_potential_cents"))
 
         fields = dict(
@@ -548,8 +570,8 @@ class LeadService:
             company_name=values.get("company_name") or None,
             title=values.get("title") or None,
             email=email,
-            phone=values.get("phone") or None,
-            linkedin_url=values.get("linkedin_url") or None,
+            phone=phone,
+            linkedin_url=normalize_linkedin_url(values.get("linkedin_url")) or None,
             status=status,
             source=values.get("source") or None,
             deal_potential_cents=deal_potential_cents,

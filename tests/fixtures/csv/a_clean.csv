@@ -1,0 +1,4 @@
+first_name,last_name,email,phone,company_name,title,status,source,deal_potential,tags,notes
+Ada,Lovelace,ada@analytical.io,+8801712345678,Analytical Engines,CTO,Hot,Referral,150000,vip;founder,Met at conference
+Grace,Hopper,grace@navy.mil,+16502530000,US Navy,Rear Admiral,Qualified,Website,90000,enterprise,Prefers email
+Alan,Turing,alan@bletchley.uk,+442071234567,Bletchley Park,Cryptanalyst,Warm,LinkedIn,45000,,Follow up in Q3

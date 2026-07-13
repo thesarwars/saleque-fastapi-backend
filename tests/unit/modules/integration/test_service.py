@@ -508,7 +508,7 @@ class TestCompleteSlackOauth:
         ):
             redirect = await svc.complete_slack_oauth(code="auth-code", state=state)
 
-        assert "integrations?connected=slack" in redirect
+        assert "settings/integrations?slack=connected" in redirect
         repo.create.assert_awaited_once()
         create_kwargs = repo.create.call_args.kwargs
         assert create_kwargs["status"] == "connected"
@@ -631,7 +631,7 @@ class TestCompleteSlackOauth:
         ):
             redirect = await svc.complete_slack_oauth(code="auth-code", state=state)
 
-        assert "integrations?connected=slack" in redirect
+        assert "settings/integrations?slack=connected" in redirect
         # create() must NOT be called; update() must be called on existing row
         repo.create.assert_not_awaited()
         repo.update.assert_awaited_once()

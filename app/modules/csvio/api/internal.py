@@ -54,7 +54,7 @@ from app.modules.csvio import mapping as csv_mapping
 from app.modules.csvio import parsing as csv_parsing
 from app.modules.csvio import validation as csv_validation
 from app.modules.csvio.schemas import (
-    ColumnMapping,
+    SuggestedMapping,
     CsvJobOut,
     ExportRunIn,
     ImportDiscardIn,
@@ -80,6 +80,9 @@ _VALID_RECORD_TYPES = {"leads", "accounts", "deals"}
 _PLURAL_TO_SINGULAR = {"leads": "lead", "accounts": "account", "deals": "deal"}
 
 _EXPORT_UPLOAD_SIZE_LIMIT = 10 * 1024 * 1024  # 10 MB
+# The upload UI promises "Max 10 MB · 10,000 rows"; a wide-but-short file can
+# sit under the byte cap and still carry far more rows than that.
+_MAX_IMPORT_ROWS = 10_000
 
 
 def _singular(record_type: str) -> str:
@@ -147,6 +150,16 @@ def _job_out(job) -> CsvJobOut:  # noqa: ANN001 — CsvJob ORM row
         public = storage.public_url(job.result_storage_key)
         download_url = public if public is not None else f"/api/internal/jobs/{job.id}/download"
 
+    # Imports from before migration 036 kept no settings, so they cannot be
+    # replayed. The source file is checked when the retry is actually requested;
+    # a stat call per row of the job list would be too expensive here.
+    can_retry = (
+        job.kind == "import"
+        and job.status == "failed"
+        and bool(job.upload_token)
+        and bool(job.import_config)
+    )
+
     return CsvJobOut(
         id=job.id,
         kind=job.kind,
@@ -161,6 +174,7 @@ def _job_out(job) -> CsvJobOut:  # noqa: ANN001 — CsvJob ORM row
         error=job.error,
         download_url=download_url,
         error_message=job.error_message,
+        can_retry=can_retry,
         created_at=job.created_at,
         updated_at=job.updated_at,
     )
@@ -378,6 +392,7 @@ async def import_preview(
     claims: Annotated[AccessClaims, Depends(get_access_claims)],
     session: Annotated[AsyncSession, Depends(get_db)],
     no_header: Annotated[bool, Form()] = False,
+    sheet: Annotated[str | None, Form()] = None,
 ) -> ImportPreviewOut:
     """Parse an uploaded CSV and return columns, sample rows, suggested mappings.
 
@@ -400,27 +415,43 @@ async def import_preview(
             status_code=400,
         )
 
-    # Accept .csv and .xlsx; reject anything else.
+    # Accept .csv, .tsv and .xlsx; reject anything else. A .tsv needs no special
+    # handling — the parser sniffs the delimiter.
     # Use filename extension as primary signal; magic bytes as fallback.
     fname = (file.filename or "").lower()
     is_xlsx = fname.endswith(".xlsx") or csv_parsing.is_xlsx_content(content)
-    is_csv = fname.endswith(".csv")
+    is_csv = fname.endswith((".csv", ".tsv"))
     if not is_xlsx and not is_csv:
         raise AppError(
             "E_VALIDATION",
-            "Only .csv and .xlsx files are supported.",
+            "Only .csv, .tsv and .xlsx files are supported.",
             status_code=400,
         )
 
     try:
+        # Only XLSX has sheets; a CSV ignores the parameter entirely.
+        sheets = csv_parsing.list_sheets(content) if is_xlsx else []
+        active_sheet = (sheet or csv_parsing.first_data_sheet(content)) if is_xlsx else None
+
         columns, sample = csv_parsing.read_header_and_sample(
-            content, sample_rows=50, xlsx=is_xlsx, no_header=no_header
+            content, sample_rows=50, xlsx=is_xlsx, no_header=no_header, sheet=active_sheet
         )
         total_rows = sum(
-            1 for _ in csv_parsing.iter_rows(content, xlsx=is_xlsx, no_header=no_header)
+            1
+            for _ in csv_parsing.iter_rows(
+                content, xlsx=is_xlsx, no_header=no_header, sheet=active_sheet
+            )
         )
     except ValueError as exc:
         raise AppError("E_VALIDATION", str(exc), status_code=400) from exc
+
+    if total_rows > _MAX_IMPORT_ROWS:
+        raise AppError(
+            "E_VALIDATION",
+            f"File has {total_rows:,} rows; the limit is {_MAX_IMPORT_ROWS:,}. "
+            "Split it into smaller files and import them one at a time.",
+            status_code=400,
+        )
 
     # Build custom-field label map for suggestions.
     cf_svc = CustomFieldService(session)
@@ -431,8 +462,10 @@ async def import_preview(
         str(f.id): (f.name or "") for f in cf_list.items
     }
 
-    raw_suggestions = csv_mapping.suggest_mappings(singular, columns, cf_labels, sample_rows=sample)
-    suggested_mappings = [ColumnMapping(**m) for m in raw_suggestions]
+    raw_suggestions = csv_mapping.suggest_mappings(
+        singular, columns, cf_labels, sample_rows=sample, no_header=no_header
+    )
+    suggested_mappings = [SuggestedMapping(**m) for m in raw_suggestions]
 
     # Persist uploaded bytes so /import/run can stream from storage.  The
     # upload is registered as a (temporary) workspace file via the attachment
@@ -460,6 +493,8 @@ async def import_preview(
         suggested_mappings=suggested_mappings,
         upload_token=upload_token,
         total_rows=total_rows,
+        sheets=sheets,
+        sheet=active_sheet,
     )
 
 
@@ -494,6 +529,19 @@ async def import_run(
     token = body.upload_token
     _guard_upload_token(token, ws_id)
 
+    # Everything the task needs, kept on the job so a failed run can be retried
+    # without re-uploading and remapping. Row numbers are dict keys, so they go
+    # over JSON as strings — exactly as they reach the Celery task.
+    import_config = {
+        "mappings": [m.model_dump() for m in body.mappings],
+        "dedupe_on_match": body.dedupe.on_match,
+        "defaults": body.defaults,
+        "no_header": body.no_header,
+        "sheet": body.sheet,
+        "row_edits": {str(k): v for k, v in body.row_edits.items()},
+        "deleted_rows": body.deleted_rows,
+    }
+
     svc = CsvJobService(session)
     job = await svc.create_job(
         kind="import",
@@ -502,6 +550,8 @@ async def import_run(
         workspace_id=ws_id,
         created_by=user_id,
         name=(body.name or "").strip() or None,
+        upload_token=token,
+        import_config=import_config,
     )
     # The uploaded CSV is now in use: make its file-library entry permanent
     # (it was registered temporary at /import/preview) and give it the
@@ -522,12 +572,57 @@ async def import_run(
         user_id=str(user_id),
         record_type=singular,
         upload_token=token,
-        mappings=[m.model_dump() for m in body.mappings],
-        dedupe_on_match=body.dedupe.on_match,
-        defaults=body.defaults,
-        no_header=body.no_header,
-        row_edits={str(k): v for k, v in body.row_edits.items()},
-        deleted_rows=body.deleted_rows,
+        **import_config,
+    )
+
+    return JobEnqueueOut(job_id=job.id, status="pending")
+
+
+@record_router.post(
+    "/{record_type}/import/jobs/{job_id}/retry",
+    status_code=202,
+    response_model=JobEnqueueOut,
+)
+async def import_retry(
+    record_type: str,
+    job_id: uuid.UUID,
+    user: Annotated[User, Depends(get_current_user)],  # noqa: ARG001
+    claims: Annotated[AccessClaims, Depends(get_access_claims)],
+    session: Annotated[AsyncSession, Depends(get_db)],
+) -> JobEnqueueOut:
+    """Run a failed import again, reusing its stored file and column mapping.
+
+    The worker resumes after the rows an earlier attempt committed, so a retry
+    of a partially-imported job does not duplicate them.
+    """
+    _guard_record_type(record_type)
+    singular = _singular(record_type)
+    _require_perm(claims, f"create:{singular}")
+
+    ws_id = uuid.UUID(claims.workspace_id)
+    svc = CsvJobService(session)
+
+    # Validate before touching the row: a mapping is worthless without the file
+    # it was mapped against, and a rejected retry must leave the job failed.
+    job = await svc.load_retryable_import(job_id, ws_id)
+    if not get_storage().exists(job.upload_token):
+        raise AppError(
+            "E_VALIDATION",
+            "The uploaded file is no longer available — please upload it again",
+            status_code=422,
+        )
+
+    job = await svc.requeue_import(job_id, ws_id)
+    await session.commit()
+
+    import_run_task.delay(
+        job_id=str(job.id),
+        organization_id=str(job.organization_id),
+        workspace_id=str(job.workspace_id),
+        user_id=str(job.created_by),
+        record_type=job.record_type,
+        upload_token=job.upload_token,
+        **job.import_config,
     )
 
     return JobEnqueueOut(job_id=job.id, status="pending")
@@ -578,7 +673,7 @@ async def import_validate(
     rows: list[tuple[int, dict[str, str]]] = []
     try:
         for line_no, row in csv_parsing.iter_rows(
-            content, xlsx=is_xlsx, no_header=body.no_header
+            content, xlsx=is_xlsx, no_header=body.no_header, sheet=body.sheet
         ):
             if line_no in deleted:
                 continue
