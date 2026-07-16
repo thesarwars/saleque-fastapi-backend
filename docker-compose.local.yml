@@ -1,5 +1,6 @@
 # Local development — Postgres, Redis, Mailhog, API, Celery worker, LocalStack S3.
-# Email: set RESEND_API_KEY + EMAIL_FROM in .env (see .env.example). Mailhog kept for later.
+# Email: RESEND_API_KEY set in .env → real delivery via Resend. Unset/blank → Mailhog
+# SMTP (inbox at http://localhost:8025). See .env.example.
 # Attachments are stored in LocalStack S3 (bucket `saleque-attachments`, created lazily).
 #
 #   docker compose up -d --build          # full stack (recommended)
@@ -20,6 +21,12 @@ x-postgres-env: &postgres-env
 # restarts — persistence is a Pro feature — so uploaded files were lost on every
 # restart while the DB rows survived, producing broken previews. Local FS avoids
 # that. To switch back to S3, set STORAGE_BACKEND=s3 (LocalStack vars kept below).
+# Mailhog is only reachable as `mailhog` on the compose network — the app default
+# (localhost) resolves to the container itself. Only used when RESEND_API_KEY is blank.
+x-smtp-env: &smtp-env
+  SMTP_HOST: mailhog
+  SMTP_PORT: "1025"
+
 x-s3-env: &s3-env
   STORAGE_BACKEND: local
   ATTACHMENT_STORAGE_DIR: /app/attachment_data
@@ -74,7 +81,7 @@ services:
     ports:
       - "8000:8000"
     environment:
-      <<: [*postgres-env, *s3-env]
+      <<: [*postgres-env, *s3-env, *smtp-env]
       # Clear DATABASE_URL from .env so Settings assembles the URL from POSTGRES_* above.
       DATABASE_URL: ""
       APP_ENV: local
@@ -101,7 +108,7 @@ services:
     env_file:
       - .env
     environment:
-      <<: [*postgres-env, *s3-env]
+      <<: [*postgres-env, *s3-env, *smtp-env]
       DATABASE_URL: ""
       APP_ENV: local
       REDIS_URL: redis://redis:6379/0
@@ -125,7 +132,7 @@ services:
     env_file:
       - .env
     environment:
-      <<: [*postgres-env, *s3-env]
+      <<: [*postgres-env, *s3-env, *smtp-env]
       DATABASE_URL: ""
       APP_ENV: local
       REDIS_URL: redis://redis:6379/0
@@ -156,9 +163,11 @@ services:
       - localstack_data:/var/lib/localstack
     healthcheck:
       test: ["CMD-SHELL", "awslocal s3 ls || exit 1"]
-      interval: 5s
+      interval: 30s
       timeout: 5s
       retries: 12
+      start_period: 60s
+      start_interval: 5s
 
 volumes:
   pgdata:

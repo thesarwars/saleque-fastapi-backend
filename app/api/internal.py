@@ -11,6 +11,7 @@ from app.modules.csvio.api.internal import record_router as csvio_record_router
 from app.modules.csvio.api.internal import router as csvio_router
 from app.modules.custom_field.api.internal import cf_router, cf_value_router
 from app.modules.deal.api.internal import router as deal_router
+from app.modules.email_setup.api.internal import router as email_setup_router
 from app.modules.get_started.api.internal import router as get_started_router
 from app.modules.integration.api.internal import router as integration_router
 from app.modules.invite.api.internal import router as invite_router
@@ -63,3 +64,4 @@ router.include_router(csvio_router)
 router.include_router(csvio_record_router)
 router.include_router(calendar_router)
 router.include_router(billing_router)
+router.include_router(email_setup_router)
