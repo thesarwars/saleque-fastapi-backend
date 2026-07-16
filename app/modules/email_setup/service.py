@@ -1,8 +1,8 @@
-"""EmailSetupService — per-user SMTP (outbound) + IMAP (inbound) mailbox setup.
+"""EmailSetupService — per-user SMTP (outbound) + IMAP/POP3 (inbound) mailbox setup.
 
 Owns the CRUD surface for a user's ``inoutbound_email_setup`` row, the
-SMTP/IMAP connection test, and the send/fetch primitives that a follow-up
-story wires into the Mailbox composer / an IMAP poll worker.
+SMTP/IMAP/POP3 connection test, and the send/fetch primitives that a
+follow-up story wires into the Mailbox composer / an inbound poll worker.
 
 Fernet encryption
 ------------------
@@ -14,19 +14,22 @@ call — never logged, never returned on a response schema.
 
 Blocking I/O
 -------------
-``smtplib`` / ``imaplib`` are synchronous stdlib clients (mirrors
-``app/integrations/email.py``'s ``_send_via_smtp``). Every network call in
-this module runs via ``asyncio.to_thread(...)`` so it never blocks the
-event loop.
+``smtplib`` / ``imaplib`` / ``poplib`` are synchronous stdlib clients
+(mirrors ``app/integrations/email.py``'s ``_send_via_smtp``). Every network
+call in this module runs via ``asyncio.to_thread(...)`` so it never blocks
+the event loop.
 
-SMTP and IMAP are INDEPENDENTLY OPTIONAL (change request)
-------------------------------------------------------------
-A user may save only SMTP, only IMAP, or both — at least one section must
-be configured. A section is "configured" when its ``*_host`` is non-blank
-(see :func:`_normalized`). ``upsert`` enforces this per-section (including
-clearing a section's columns back to ``None`` when it is omitted on a
-re-save) and ``test_connection`` skips whichever section was not supplied
-on the request entirely, rather than treating it as a failure.
+SMTP, IMAP and POP3 are INDEPENDENTLY OPTIONAL (change request)
+------------------------------------------------------------------
+A user may save any non-empty combination of sections — at least one must
+be configured (POP3 was added by migration 038 as a second, independently
+optional inbound protocol alongside IMAP). A section is "configured" when
+its ``*_host`` is non-blank (see :func:`_normalized`). ``upsert`` enforces
+this per-section (including clearing a section's columns back to ``None``
+when it is omitted on a re-save) and ``test_connection`` skips whichever
+section was not supplied on the request entirely, rather than treating it
+as a failure. ``fetch_recent`` prefers IMAP and falls back to POP3 when
+only POP3 is configured.
 """
 
 from __future__ import annotations
@@ -35,6 +38,7 @@ import asyncio
 import contextlib
 import email.message
 import imaplib
+import poplib
 import smtplib
 import uuid
 from email.header import decode_header
@@ -63,15 +67,16 @@ def _to_read(row: InOutBoundEmailSetup) -> EmailSetupRead:
     out = EmailSetupRead.model_validate(row)
     out.has_smtp_password = bool(row.smtp_password_encrypted)
     out.has_imap_password = bool(row.imap_password_encrypted)
+    out.has_pop3_password = bool(row.pop3_password_encrypted)
     return out
 
 
 def _normalized(value: str | None) -> str | None:
     """Blank/whitespace-only strings are treated as "not provided".
 
-    A section (SMTP or IMAP) is "configured" exactly when its ``*_host`` is
-    non-blank after this normalization — see the module docstring's
-    "INDEPENDENTLY OPTIONAL" note.
+    A section (SMTP, IMAP or POP3) is "configured" exactly when its
+    ``*_host`` is non-blank after this normalization — see the module
+    docstring's "INDEPENDENTLY OPTIONAL" note.
     """
     if value is None:
         return None
@@ -135,7 +140,7 @@ class EmailSetupService:
     ) -> EmailSetupRead:
         """Create or update the caller's single email setup row.
 
-        SMTP and IMAP are each INDEPENDENTLY OPTIONAL — a section is
+        SMTP, IMAP and POP3 are each INDEPENDENTLY OPTIONAL — a section is
         "configured" when its ``*_host`` is non-blank. At least one section
         must be configured (``E_VALIDATION`` 422 otherwise). Within a
         configured section, ``*_port`` / ``*_username`` / ``*_security`` are
@@ -150,12 +155,14 @@ class EmailSetupService:
 
         smtp_host = _normalized(payload.smtp_host)
         imap_host = _normalized(payload.imap_host)
+        pop3_host = _normalized(payload.pop3_host)
         smtp_provided = smtp_host is not None
         imap_provided = imap_host is not None
+        pop3_provided = pop3_host is not None
 
-        if not smtp_provided and not imap_provided:
+        if not smtp_provided and not imap_provided and not pop3_provided:
             raise AppError(
-                "E_VALIDATION", "Configure at least SMTP or IMAP", status_code=422
+                "E_VALIDATION", "Configure at least SMTP, IMAP or POP3", status_code=422
             )
 
         values: dict[str, Any] = {
@@ -268,6 +275,58 @@ class EmailSetupService:
                 }
             )
 
+        if pop3_provided:
+            if payload.pop3_port is None:
+                raise AppError(
+                    "E_VALIDATION",
+                    "pop3_port is required when configuring POP3",
+                    status_code=422,
+                )
+            pop3_username = _normalized(payload.pop3_username)
+            if pop3_username is None:
+                raise AppError(
+                    "E_VALIDATION",
+                    "pop3_username is required when configuring POP3",
+                    status_code=422,
+                )
+            if payload.pop3_security is None:
+                raise AppError(
+                    "E_VALIDATION",
+                    "pop3_security is required when configuring POP3",
+                    status_code=422,
+                )
+            if payload.pop3_password is not None:
+                pop3_password_encrypted: str | None = self._crypto.encrypt(
+                    payload.pop3_password
+                )
+            elif existing is not None and existing.pop3_password_encrypted:
+                pop3_password_encrypted = existing.pop3_password_encrypted
+            else:
+                raise AppError(
+                    "E_VALIDATION",
+                    "pop3_password is required when configuring POP3 for the first time",
+                    status_code=422,
+                )
+            values.update(
+                {
+                    "pop3_host": pop3_host,
+                    "pop3_port": payload.pop3_port,
+                    "pop3_username": pop3_username,
+                    "pop3_password_encrypted": pop3_password_encrypted,
+                    "pop3_security": payload.pop3_security,
+                }
+            )
+        else:
+            values.update(
+                {
+                    "pop3_host": None,
+                    "pop3_port": None,
+                    "pop3_username": None,
+                    "pop3_password_encrypted": None,
+                    "pop3_security": None,
+                }
+            )
+
         row = await self._repo.upsert(user_id=user_id, values=values)
         return _to_read(row)
 
@@ -289,11 +348,11 @@ class EmailSetupService:
     async def test_connection(
         self, *, user_id: uuid.UUID, payload: EmailSetupUpsert
     ) -> EmailSetupTestResult:
-        """Test whichever of SMTP / IMAP is configured on *payload*.
+        """Test whichever of SMTP / IMAP / POP3 is configured on *payload*.
 
-        SMTP and IMAP are each INDEPENDENTLY OPTIONAL: a section is "tested"
-        exactly when its ``*_host`` is non-blank — an unconfigured section is
-        skipped entirely (``*_tested=False``, ``*_ok=False``,
+        SMTP, IMAP and POP3 are each INDEPENDENTLY OPTIONAL: a section is
+        "tested" exactly when its ``*_host`` is non-blank — an unconfigured
+        section is skipped entirely (``*_tested=False``, ``*_ok=False``,
         ``*_error=None``), never treated as a failure. For a TESTED section,
         credentials are resolved the same way :meth:`upsert` does — a
         password supplied on the payload wins, otherwise the previously
@@ -310,8 +369,10 @@ class EmailSetupService:
 
         smtp_host = _normalized(payload.smtp_host)
         imap_host = _normalized(payload.imap_host)
+        pop3_host = _normalized(payload.pop3_host)
         smtp_tested = smtp_host is not None
         imap_tested = imap_host is not None
+        pop3_tested = pop3_host is not None
 
         smtp_ok = False
         smtp_error: str | None = None
@@ -357,10 +418,33 @@ class EmailSetupService:
                     security=payload.imap_security,
                 )
 
+        pop3_ok = False
+        pop3_error: str | None = None
+        if pop3_host is not None:
+            if payload.pop3_password is not None:
+                pop3_password: str | None = payload.pop3_password
+            elif existing is not None and existing.pop3_password_encrypted:
+                pop3_password = self._crypto.decrypt(existing.pop3_password_encrypted)
+            else:
+                pop3_password = None
+
+            if pop3_password is None:
+                pop3_error = "No POP3 password provided and none is saved"
+            else:
+                pop3_ok, pop3_error = await asyncio.to_thread(
+                    self._test_pop3,
+                    host=pop3_host,
+                    port=payload.pop3_port,
+                    username=payload.pop3_username,
+                    password=pop3_password,
+                    security=payload.pop3_security,
+                )
+
         ok = (
-            (smtp_tested or imap_tested)
+            (smtp_tested or imap_tested or pop3_tested)
             and (not smtp_tested or smtp_ok)
             and (not imap_tested or imap_ok)
+            and (not pop3_tested or pop3_ok)
         )
 
         result = EmailSetupTestResult(
@@ -371,13 +455,20 @@ class EmailSetupService:
             imap_tested=imap_tested,
             imap_ok=imap_ok,
             imap_error=imap_error,
+            pop3_tested=pop3_tested,
+            pop3_ok=pop3_ok,
+            pop3_error=pop3_error,
         )
 
         if existing is not None:
             status = "success" if result.ok else "failure"
             tested_errors = [
                 e
-                for tested, e in ((smtp_tested, smtp_error), (imap_tested, imap_error))
+                for tested, e in (
+                    (smtp_tested, smtp_error),
+                    (imap_tested, imap_error),
+                    (pop3_tested, pop3_error),
+                )
                 if tested and e
             ]
             error = "; ".join(tested_errors) or None
@@ -446,6 +537,39 @@ class EmailSetupService:
         conn = imaplib.IMAP4(host, port, timeout=_SOCKET_TIMEOUT_SECONDS)
         if security == "starttls":
             conn.starttls()
+        return conn
+
+    @staticmethod
+    def _test_pop3(
+        *,
+        host: str,
+        port: int | None,
+        username: str | None,
+        password: str,
+        security: str | None,
+    ) -> tuple[bool, str | None]:
+        if port is None or not username or not security:
+            return False, "pop3_port, pop3_username and pop3_security are required to test POP3"
+        try:
+            conn = EmailSetupService._open_pop3(host=host, port=port, security=security)
+            try:
+                conn.user(username)
+                conn.pass_(password)
+                conn.stat()
+            finally:
+                with contextlib.suppress(Exception):
+                    conn.quit()
+            return True, None
+        except Exception as exc:  # noqa: BLE001 — surfaced as a test-result string, never raised
+            return False, str(exc)
+
+    @staticmethod
+    def _open_pop3(*, host: str, port: int, security: str) -> poplib.POP3:
+        if security == "ssl":
+            return poplib.POP3_SSL(host, port, timeout=_SOCKET_TIMEOUT_SECONDS)
+        conn = poplib.POP3(host, port, timeout=_SOCKET_TIMEOUT_SECONDS)
+        if security == "starttls":
+            conn.stls()
         return conn
 
     # ------------------------------------------------------------------
@@ -538,42 +662,65 @@ class EmailSetupService:
                 smtp.send_message(msg)
 
     # ------------------------------------------------------------------
-    # Inbound fetch — wired into the IMAP poll worker / Mailbox in a follow-up.
+    # Inbound fetch — wired into the inbound poll worker / Mailbox in a follow-up.
     # ------------------------------------------------------------------
 
     async def fetch_recent(
         self, *, user_id: uuid.UUID, limit: int = 20
     ) -> list[dict[str, Any]]:
-        """Fetch the most recent INBOX messages via the caller's saved IMAP setup.
+        """Fetch the most recent inbox messages via the caller's saved inbound setup.
 
-        Raises ``E_VALIDATION`` (422) when there is no active/enabled setup
-        or its IMAP section is not configured (SMTP/IMAP are independently
-        optional). This is the inbound service; no endpoint calls it yet —
-        it is wired into the IMAP poll worker / Mailbox in a follow-up
-        story.
+        IMAP is preferred when both inbound sections are configured; POP3 is
+        the fallback (IMAP is non-destructive and folder-aware, POP3 is
+        neither). Raises ``E_VALIDATION`` (422) when there is no
+        active/enabled setup or neither inbound section is configured
+        (SMTP/IMAP/POP3 are independently optional). This is the inbound
+        service; no endpoint calls it yet — it is wired into the inbound
+        poll worker / Mailbox in a follow-up story.
         """
         row = await self._repo.get_active(user_id=user_id)
         imap_host = row.imap_host if row is not None else None
-        if row is None or not row.is_enabled or not imap_host:
+        pop3_host = row.pop3_host if row is not None else None
+        if row is None or not row.is_enabled or not (imap_host or pop3_host):
             raise AppError(
-                "E_VALIDATION", "No active IMAP setup is configured", status_code=422
+                "E_VALIDATION",
+                "No active IMAP or POP3 setup is configured",
+                status_code=422,
             )
         # Invariant from upsert(): a configured section always has every one
         # of its columns populated together — assert (not re-validate) so
         # mypy narrows these from `str | None` to `str` below.
-        assert row.imap_port is not None
-        assert row.imap_username is not None
-        assert row.imap_security is not None
-        assert row.imap_password_encrypted is not None
+        if imap_host:
+            assert row.imap_port is not None
+            assert row.imap_username is not None
+            assert row.imap_security is not None
+            assert row.imap_password_encrypted is not None
 
-        password = self._crypto.decrypt(row.imap_password_encrypted)
+            password = self._crypto.decrypt(row.imap_password_encrypted)
+            return await asyncio.to_thread(
+                self._fetch_imap,
+                host=imap_host,
+                port=row.imap_port,
+                username=row.imap_username,
+                password=password,
+                security=row.imap_security,
+                limit=limit,
+            )
+
+        assert pop3_host is not None
+        assert row.pop3_port is not None
+        assert row.pop3_username is not None
+        assert row.pop3_security is not None
+        assert row.pop3_password_encrypted is not None
+
+        password = self._crypto.decrypt(row.pop3_password_encrypted)
         return await asyncio.to_thread(
-            self._fetch_imap,
-            host=imap_host,
-            port=row.imap_port,
-            username=row.imap_username,
+            self._fetch_pop3,
+            host=pop3_host,
+            port=row.pop3_port,
+            username=row.pop3_username,
             password=password,
-            security=row.imap_security,
+            security=row.pop3_security,
             limit=limit,
         )
 
@@ -612,4 +759,40 @@ class EmailSetupService:
         finally:
             with contextlib.suppress(Exception):
                 conn.logout()
+        return messages
+
+    @staticmethod
+    def _fetch_pop3(
+        *, host: str, port: int, username: str, password: str, security: str, limit: int
+    ) -> list[dict[str, Any]]:
+        """Fetch the most recent messages via POP3 (newest first, mirrors _fetch_imap).
+
+        POP3 message numbers run 1..count with count = newest. RETR only —
+        DELE is never issued, so messages are left on the server (POP3's
+        destructive delete-on-download mode is deliberately not used).
+        """
+        conn = EmailSetupService._open_pop3(host=host, port=port, security=security)
+        messages: list[dict[str, Any]] = []
+        try:
+            conn.user(username)
+            conn.pass_(password)
+            count, _octets = conn.stat()
+            if count <= 0 or limit <= 0:
+                return messages
+
+            first = max(1, count - limit + 1)
+            for num in range(count, first - 1, -1):
+                _resp, lines, _size = conn.retr(num)
+                parsed = email.message_from_bytes(b"\r\n".join(lines))
+                messages.append(
+                    {
+                        "from": _decode_header_value(parsed.get("From")),
+                        "subject": _decode_header_value(parsed.get("Subject")),
+                        "date": parsed.get("Date"),
+                        "snippet": _extract_snippet(parsed),
+                    }
+                )
+        finally:
+            with contextlib.suppress(Exception):
+                conn.quit()
         return messages

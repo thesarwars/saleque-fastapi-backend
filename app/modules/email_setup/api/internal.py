@@ -5,7 +5,7 @@ Routes
 GET    /api/internal/email-setup         current user's setup (or null)  (JWT)
 PUT    /api/internal/email-setup         create/update the setup         (JWT)
 PATCH  /api/internal/email-setup         toggle is_enabled                (JWT)
-POST   /api/internal/email-setup/test    test SMTP + IMAP connectivity   (JWT)
+POST   /api/internal/email-setup/test    test SMTP/IMAP/POP3 connectivity (JWT)
 DELETE /api/internal/email-setup         soft-delete the setup            (JWT)
 
 Every route is guarded by ``get_current_user`` ONLY — this is a per-user,
@@ -88,7 +88,7 @@ async def test_email_setup(
     user: Annotated[User, Depends(get_current_user)],
     session: Annotated[AsyncSession, Depends(get_db)],
 ) -> EmailSetupTestResult:
-    """Test SMTP + IMAP connectivity for the given configuration.
+    """Test SMTP/IMAP/POP3 connectivity for the given configuration.
 
     Never raises on a connection failure — see
     ``EmailSetupService.test_connection``. When a saved setup already

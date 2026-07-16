@@ -18,6 +18,9 @@ Test inventory
  7b. PUT   "" — an SMTP-only body (IMAP fields all omitted/null) is accepted
     by the schema and forwarded to the service — SMTP/IMAP are independently
     optional at the request-validation layer too.
+ 7c. PUT   "" — a POP3-only body (SMTP + IMAP fields all omitted/null) is
+    accepted by the schema and forwarded to the service — POP3 is a third
+    independently optional section (migration 038).
  8. PATCH  "" — 401 without auth.
  9. PATCH  "" — 200 + EmailSetupRead body; service.set_enabled awaited.
 10. POST   "/test" — 401 without auth.
@@ -88,9 +91,14 @@ def _make_read(**overrides: Any) -> EmailSetupRead:
         imap_port=993,
         imap_username="user@example.com",
         imap_security="ssl",
+        pop3_host=None,
+        pop3_port=None,
+        pop3_username=None,
+        pop3_security=None,
         is_enabled=True,
         has_smtp_password=True,
         has_imap_password=True,
+        has_pop3_password=False,
         last_tested_at=None,
         last_test_status=None,
         last_test_error=None,
@@ -191,10 +199,13 @@ async def test_get_returns_setup_without_password_fields() -> None:
     assert data["email_address"] == "user@example.com"
     assert data["has_smtp_password"] is True
     assert data["has_imap_password"] is True
+    assert data["has_pop3_password"] is False
     assert "smtp_password" not in data
     assert "imap_password" not in data
+    assert "pop3_password" not in data
     assert "smtp_password_encrypted" not in data
     assert "imap_password_encrypted" not in data
+    assert "pop3_password_encrypted" not in data
 
 
 # ---------------------------------------------------------------------------
@@ -269,6 +280,69 @@ async def test_put_smtp_only_body_is_forwarded_to_service() -> None:
     _, call_kwargs = svc_instance.upsert.call_args
     assert call_kwargs["payload"].imap_host is None
     assert call_kwargs["payload"].smtp_host == "smtp.example.com"
+
+
+@pytest.mark.asyncio
+async def test_put_pop3_only_body_is_forwarded_to_service() -> None:
+    """A POP3-only request (all SMTP + IMAP fields omitted) is valid at the
+    schema layer and reaches the service — POP3 is a third independently
+    optional section (migration 038)."""
+    app = _make_app()
+    read = _make_read(
+        smtp_host=None,
+        smtp_port=None,
+        smtp_username=None,
+        smtp_security=None,
+        has_smtp_password=False,
+        imap_host=None,
+        imap_port=None,
+        imap_username=None,
+        imap_security=None,
+        has_imap_password=False,
+        pop3_host="pop.example.com",
+        pop3_port=995,
+        pop3_username="user@example.com",
+        pop3_security="ssl",
+        has_pop3_password=True,
+    )
+    with patch(_SVC_PATH) as MockSvc:
+        svc_instance = AsyncMock()
+        svc_instance.upsert = AsyncMock(return_value=read)
+        MockSvc.return_value = svc_instance
+
+        body = _upsert_body(
+            smtp_host=None,
+            smtp_port=None,
+            smtp_username=None,
+            smtp_password=None,
+            smtp_security=None,
+            imap_host=None,
+            imap_port=None,
+            imap_username=None,
+            imap_password=None,
+            imap_security=None,
+            pop3_host="pop.example.com",
+            pop3_port=995,
+            pop3_username="user@example.com",
+            pop3_password="pop3-secret",
+            pop3_security="ssl",
+        )
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.put(_BASE_URL, json=body)
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["pop3_host"] == "pop.example.com"
+    assert data["has_pop3_password"] is True
+    assert data["smtp_host"] is None
+    assert data["imap_host"] is None
+    assert "pop3_password" not in data
+
+    svc_instance.upsert.assert_awaited_once()
+    _, call_kwargs = svc_instance.upsert.call_args
+    assert call_kwargs["payload"].pop3_host == "pop.example.com"
+    assert call_kwargs["payload"].smtp_host is None
+    assert call_kwargs["payload"].imap_host is None
 
 
 @pytest.mark.asyncio
@@ -348,6 +422,9 @@ async def test_test_connection_returns_result_200() -> None:
         imap_tested=True,
         imap_ok=True,
         imap_error=None,
+        pop3_tested=False,
+        pop3_ok=False,
+        pop3_error=None,
     )
     with patch(_SVC_PATH) as MockSvc:
         svc_instance = AsyncMock()
@@ -364,6 +441,7 @@ async def test_test_connection_returns_result_200() -> None:
     assert data["smtp_ok"] is True
     assert data["imap_tested"] is True
     assert data["imap_ok"] is True
+    assert data["pop3_tested"] is False
     svc_instance.test_connection.assert_awaited_once()
     _, call_kwargs = svc_instance.test_connection.call_args
     assert call_kwargs["user_id"] == _USER_ID
@@ -382,6 +460,9 @@ async def test_test_connection_smtp_only_result_shape() -> None:
         imap_tested=False,
         imap_ok=False,
         imap_error=None,
+        pop3_tested=False,
+        pop3_ok=False,
+        pop3_error=None,
     )
     with patch(_SVC_PATH) as MockSvc:
         svc_instance = AsyncMock()

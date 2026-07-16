@@ -6,9 +6,10 @@ All DB/network calls are mocked — no real DB, no real SMTP/IMAP server
 instance's ``_repo`` attribute. All ids use ``uuid.uuid7()`` per project
 convention.
 
-SMTP and IMAP are INDEPENDENTLY OPTIONAL (change request): a user may save
-only SMTP, only IMAP, or both — at least one section must be configured. A
-section is "configured" when its ``*_host`` is non-blank.
+SMTP, IMAP and POP3 are INDEPENDENTLY OPTIONAL (change request; POP3 added
+by migration 038): a user may save any non-empty combination of sections —
+at least one must be configured. A section is "configured" when its
+``*_host`` is non-blank.
 
 Test inventory
 ---------------
@@ -29,6 +30,10 @@ Upsert
     previously-saved ciphertext).
  9. Re-save that CLEARS a previously-configured section (its host sent
     blank) nulls every one of that section's columns on the existing row.
+ 9b. POP3-only create succeeds (smtp_*/imap_* all None, password encrypted);
+    POP3 without a password on first configure -> 422; a previously-saved
+    POP3 section omitted on re-save is cleared (mirrors #2/#5/#9 for the
+    third section).
 
 Get
 10. No active row -> returns None.
@@ -53,6 +58,12 @@ test_connection (smtplib/imaplib fully mocked — no real network)
 19. SMTP-only payload (IMAP host blank) -> imap_tested=False, imap_ok=False,
     imap_error=None, and ok mirrors smtp_ok alone; only the SMTP leg is
     exercised (imaplib is never called).
+20. POP3-only payload -> only the POP3 leg is exercised ('ssl' uses
+    POP3_SSL; smtplib/imaplib never called) and ok mirrors pop3_ok alone.
+
+fetch_recent
+21. Falls back to POP3 (newest-first via poplib) when only POP3 is
+    configured; still 422 when NO inbound section is configured.
 """
 
 from __future__ import annotations
@@ -118,6 +129,12 @@ def _row(**overrides) -> SimpleNamespace:
         imap_username="user@example.com",
         imap_password_encrypted="enc-imap",
         imap_security="ssl",
+        # POP3 is unconfigured by default — the pre-038 "both sections" shape.
+        pop3_host=None,
+        pop3_port=None,
+        pop3_username=None,
+        pop3_password_encrypted=None,
+        pop3_security=None,
         is_enabled=True,
         last_tested_at=None,
         last_test_status=None,
@@ -170,6 +187,28 @@ def _imap_only_payload(**overrides) -> EmailSetupUpsert:
         smtp_username=None,
         smtp_password=None,
         smtp_security=None,
+    )
+    defaults.update(overrides)
+    return _upsert_payload(**defaults)
+
+
+def _pop3_only_payload(**overrides) -> EmailSetupUpsert:
+    defaults = dict(
+        smtp_host=None,
+        smtp_port=None,
+        smtp_username=None,
+        smtp_password=None,
+        smtp_security=None,
+        imap_host=None,
+        imap_port=None,
+        imap_username=None,
+        imap_password=None,
+        imap_security=None,
+        pop3_host="pop.example.com",
+        pop3_port=995,
+        pop3_username="user@example.com",
+        pop3_password="POP3-PLAINTEXT",
+        pop3_security="ssl",
     )
     defaults.update(overrides)
     return _upsert_payload(**defaults)
@@ -415,6 +454,90 @@ class TestUpsert:
         assert values["smtp_username"] is None
         assert values["smtp_password_encrypted"] is None
         assert values["smtp_security"] is None
+        assert values["imap_host"] == "imap.example.com"
+
+    async def test_pop3_only_create_leaves_other_sections_null(
+        self, mock_session: AsyncMock, settings: Settings
+    ) -> None:
+        svc = _make_service(mock_session, settings)
+        svc._repo.get_active = AsyncMock(return_value=None)
+        created_row = _row(
+            smtp_host=None,
+            smtp_port=None,
+            smtp_username=None,
+            smtp_password_encrypted=None,
+            smtp_security=None,
+            imap_host=None,
+            imap_port=None,
+            imap_username=None,
+            imap_password_encrypted=None,
+            imap_security=None,
+            pop3_host="pop.example.com",
+            pop3_port=995,
+            pop3_username="user@example.com",
+            pop3_password_encrypted="enc-pop3",
+            pop3_security="ssl",
+        )
+        svc._repo.upsert = AsyncMock(return_value=created_row)
+
+        result = await svc.upsert(user_id=created_row.user_id, payload=_pop3_only_payload())
+
+        _, call_kwargs = svc._repo.upsert.call_args
+        values = call_kwargs["values"]
+
+        assert values["pop3_host"] == "pop.example.com"
+        assert values["smtp_host"] is None
+        assert values["imap_host"] is None
+
+        crypto = TokenCrypto(settings.token_encryption_key)
+        assert values["pop3_password_encrypted"] != "POP3-PLAINTEXT"
+        assert crypto.decrypt(values["pop3_password_encrypted"]) == "POP3-PLAINTEXT"
+
+        assert result.has_pop3_password is True
+        assert result.has_smtp_password is False
+        assert result.has_imap_password is False
+
+    async def test_pop3_configured_without_password_and_none_saved_raises_422(
+        self, mock_session: AsyncMock, settings: Settings
+    ) -> None:
+        svc = _make_service(mock_session, settings)
+        svc._repo.get_active = AsyncMock(return_value=None)
+
+        payload = _pop3_only_payload(pop3_password=None)
+        with pytest.raises(AppError) as exc_info:
+            await svc.upsert(user_id=uuid.uuid7(), payload=payload)
+        assert exc_info.value.status_code == 422
+        assert exc_info.value.code == "E_VALIDATION"
+        assert "first time" in exc_info.value.message
+
+    async def test_resave_clearing_pop3_section_nulls_its_columns(
+        self, mock_session: AsyncMock, settings: Settings
+    ) -> None:
+        """A previously-configured POP3 section omitted (blank host) on a
+        re-save is CLEARED — every pop3_* column goes to None."""
+        svc = _make_service(mock_session, settings)
+        existing = _row(
+            pop3_host="pop.example.com",
+            pop3_port=995,
+            pop3_username="user@example.com",
+            pop3_password_encrypted="enc-pop3",
+            pop3_security="ssl",
+        )  # all three sections configured
+        svc._repo.get_active = AsyncMock(return_value=existing)
+        svc._repo.upsert = AsyncMock(return_value=existing)
+
+        payload = _upsert_payload()  # pop3_host omitted -> clears POP3
+        await svc.upsert(user_id=existing.user_id, payload=payload)
+
+        _, call_kwargs = svc._repo.upsert.call_args
+        values = call_kwargs["values"]
+        assert values["pop3_host"] is None
+        assert values["pop3_port"] is None
+        assert values["pop3_username"] is None
+        assert values["pop3_password_encrypted"] is None
+        assert values["pop3_security"] is None
+        # SMTP + IMAP untouched.
+        assert values["smtp_host"] == "smtp.example.com"
         assert values["imap_host"] == "imap.example.com"
 
 
@@ -708,6 +831,78 @@ class TestTestConnection:
         smtp_ssl_cls.assert_not_called()
         smtp_plain_cls.assert_not_called()
 
+    async def test_pop3_only_payload_skips_other_sections_entirely(
+        self, mock_session: AsyncMock, settings: Settings
+    ) -> None:
+        """POP3-only payload -> only the POP3 leg runs ('ssl' uses POP3_SSL);
+        smtplib/imaplib are never touched and ok mirrors pop3_ok alone."""
+        svc = _make_service(mock_session, settings)
+        svc._repo.get_active = AsyncMock(return_value=None)
+
+        mock_pop3 = MagicMock()
+        mock_pop3.stat.return_value = (0, 0)
+
+        with (
+            patch(f"{_SERVICE_MODULE}.poplib.POP3_SSL", return_value=mock_pop3) as pop3_ssl_cls,
+            patch(f"{_SERVICE_MODULE}.poplib.POP3") as pop3_plain_cls,
+            patch(f"{_SERVICE_MODULE}.smtplib.SMTP_SSL") as smtp_ssl_cls,
+            patch(f"{_SERVICE_MODULE}.smtplib.SMTP") as smtp_plain_cls,
+            patch(f"{_SERVICE_MODULE}.imaplib.IMAP4_SSL") as imap_ssl_cls,
+            patch(f"{_SERVICE_MODULE}.imaplib.IMAP4") as imap_plain_cls,
+        ):
+            payload = _pop3_only_payload()
+            result = await svc.test_connection(user_id=uuid.uuid7(), payload=payload)
+
+        assert result.pop3_tested is True
+        assert result.pop3_ok is True
+        assert result.pop3_error is None
+        assert result.smtp_tested is False
+        assert result.imap_tested is False
+        assert result.ok == result.pop3_ok
+
+        pop3_ssl_cls.assert_called_once()
+        mock_pop3.user.assert_called_once_with("user@example.com")
+        mock_pop3.pass_.assert_called_once_with("POP3-PLAINTEXT")
+        mock_pop3.stat.assert_called_once()
+        pop3_plain_cls.assert_not_called()
+        smtp_ssl_cls.assert_not_called()
+        smtp_plain_cls.assert_not_called()
+        imap_ssl_cls.assert_not_called()
+        imap_plain_cls.assert_not_called()
+
+    async def test_pop3_failure_reports_error_and_persists_failure(
+        self, mock_session: AsyncMock, settings: Settings
+    ) -> None:
+        svc = _make_service(mock_session, settings)
+        existing = _row_with_real_ciphertext(
+            settings,
+            pop3_host="pop.example.com",
+            pop3_port=995,
+            pop3_username="user@example.com",
+            pop3_security="ssl",
+        )
+        crypto = TokenCrypto(settings.token_encryption_key)
+        existing.pop3_password_encrypted = crypto.encrypt("SAVED-POP3-PASSWORD")
+        svc._repo.get_active = AsyncMock(return_value=existing)
+        svc._repo.update_test_result = AsyncMock(return_value=existing)
+
+        with patch(
+            f"{_SERVICE_MODULE}.poplib.POP3_SSL",
+            side_effect=OSError("pop3 connection refused"),
+        ):
+            payload = _pop3_only_payload(pop3_password=None)
+            result = await svc.test_connection(user_id=existing.user_id, payload=payload)
+
+        assert result.ok is False
+        assert result.pop3_tested is True
+        assert result.pop3_ok is False
+        assert "pop3 connection refused" in (result.pop3_error or "")
+
+        svc._repo.update_test_result.assert_awaited_once()
+        _, kwargs = svc._repo.update_test_result.call_args
+        assert kwargs["status"] == "failure"
+        assert "pop3 connection refused" in kwargs["error"]
+
 
 # ===========================================================================
 # send_email / fetch_recent guards
@@ -751,14 +946,64 @@ class TestFetchRecentGuard:
         assert exc_info.value.status_code == 422
         assert "IMAP" in exc_info.value.message
 
-    async def test_raises_when_imap_not_configured(
+    async def test_raises_when_no_inbound_section_configured(
         self, mock_session: AsyncMock, settings: Settings
     ) -> None:
-        """SMTP-only row (imap_host is None) -> fetch_recent must still 422."""
+        """SMTP-only row (imap_host AND pop3_host None) -> fetch_recent must still 422."""
         svc = _make_service(mock_session, settings)
-        row = _row(imap_host=None, is_enabled=True)
+        row = _row(imap_host=None, is_enabled=True)  # pop3 is None by default
         svc._repo.get_active = AsyncMock(return_value=row)
 
         with pytest.raises(AppError) as exc_info:
             await svc.fetch_recent(user_id=uuid.uuid7())
         assert exc_info.value.status_code == 422
+
+    async def test_falls_back_to_pop3_when_only_pop3_configured(
+        self, mock_session: AsyncMock, settings: Settings
+    ) -> None:
+        """IMAP unconfigured + POP3 configured -> fetch_recent fetches via
+        poplib, newest first (RETR only — no DELE), imaplib never touched."""
+        svc = _make_service(mock_session, settings)
+        crypto = TokenCrypto(settings.token_encryption_key)
+        row = _row(
+            imap_host=None,
+            imap_port=None,
+            imap_username=None,
+            imap_password_encrypted=None,
+            imap_security=None,
+            pop3_host="pop.example.com",
+            pop3_port=995,
+            pop3_username="user@example.com",
+            pop3_password_encrypted=crypto.encrypt("SAVED-POP3-PASSWORD"),
+            pop3_security="ssl",
+        )
+        svc._repo.get_active = AsyncMock(return_value=row)
+
+        mock_pop3 = MagicMock()
+        mock_pop3.stat.return_value = (2, 2048)
+        mock_pop3.retr.side_effect = lambda num: (
+            b"+OK",
+            [
+                f"From: sender{num}@example.com".encode(),
+                f"Subject: Message {num}".encode(),
+                b"Date: Wed, 16 Jul 2026 12:00:00 +0600",
+                b"",
+                f"Body of message {num}".encode(),
+            ],
+            100,
+        )
+
+        with (
+            patch(f"{_SERVICE_MODULE}.poplib.POP3_SSL", return_value=mock_pop3),
+            patch(f"{_SERVICE_MODULE}.imaplib.IMAP4_SSL") as imap_ssl_cls,
+            patch(f"{_SERVICE_MODULE}.imaplib.IMAP4") as imap_plain_cls,
+        ):
+            messages = await svc.fetch_recent(user_id=row.user_id, limit=20)
+
+        assert [m["subject"] for m in messages] == ["Message 2", "Message 1"]  # newest first
+        assert messages[0]["from"] == "sender2@example.com"
+        assert "Body of message 2" in messages[0]["snippet"]
+        mock_pop3.pass_.assert_called_once_with("SAVED-POP3-PASSWORD")
+        mock_pop3.dele.assert_not_called()  # never delete-on-download
+        imap_ssl_cls.assert_not_called()
+        imap_plain_cls.assert_not_called()

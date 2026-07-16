@@ -2,9 +2,9 @@
 
 ``InOutBoundEmailSetup`` (``inoutbound_email_setup``) is USER-scoped-global,
 mirroring ``CalendarConnection`` (``app.modules.calendar.models``) and, one
-level further back, ``web_push_subscriptions`` — a user's personal SMTP/IMAP
-mailbox credentials span every workspace/organization they belong to, so
-there is no ``organization_id`` / ``workspace_id`` column here.
+level further back, ``web_push_subscriptions`` — a user's personal
+SMTP/IMAP/POP3 mailbox credentials span every workspace/organization they
+belong to, so there is no ``organization_id`` / ``workspace_id`` column here.
 
 RLS itself is NOT declared here (SQLAlchemy has no first-class RLS
 construct) — it lives entirely in migration 037_email_account_setup, keyed
@@ -37,7 +37,7 @@ from app.db.mixins import UUIDPrimaryKey
 
 
 class InOutBoundEmailSetup(Base, UUIDPrimaryKey):
-    """A user's personal SMTP (outbound) + IMAP (inbound) mailbox configuration.
+    """A user's personal SMTP (outbound) + IMAP/POP3 (inbound) mailbox configuration.
 
     Columns
     -------
@@ -59,6 +59,14 @@ class InOutBoundEmailSetup(Base, UUIDPrimaryKey):
                                 secrecy rules as smtp_password_encrypted
                                 (nullable)
     imap_security               'ssl' | 'starttls' | 'none' (nullable)
+    pop3_host / pop3_port       inbound POP3 server (nullable — POP3 is an
+                                independently optional section, added by
+                                migration 038; see below)
+    pop3_username                POP3 auth username (nullable)
+    pop3_password_encrypted     Fernet ciphertext of the POP3 password — same
+                                secrecy rules as smtp_password_encrypted
+                                (nullable)
+    pop3_security               'ssl' | 'starttls' | 'none' (nullable)
     is_enabled                  toggles whether this setup is used for
                                 send/fetch without discarding the saved
                                 credentials
@@ -79,9 +87,10 @@ class InOutBoundEmailSetup(Base, UUIDPrimaryKey):
     ``updated_at`` are declared explicitly instead, matching the exact
     migration 037 column set (mirrors ``CalendarConnection``).
 
-    SMTP and IMAP are INDEPENDENTLY OPTIONAL (change request): a user may
-    save only SMTP, only IMAP, or both — every ``smtp_*`` / ``imap_*`` column
-    is nullable. "At least one section configured" is enforced by
+    SMTP, IMAP and POP3 are INDEPENDENTLY OPTIONAL (change request; POP3
+    added by migration 038): a user may save any non-empty combination of
+    sections — every ``smtp_*`` / ``imap_*`` / ``pop3_*`` column is nullable.
+    "At least one section configured" is enforced by
     ``EmailSetupService.upsert``, not a DB CHECK constraint.
     """
 
@@ -94,6 +103,10 @@ class InOutBoundEmailSetup(Base, UUIDPrimaryKey):
         CheckConstraint(
             "imap_security IN ('ssl', 'starttls', 'none')",
             name="ck_inoutbound_email_setup_imap_security",
+        ),
+        CheckConstraint(
+            "pop3_security IN ('ssl', 'starttls', 'none')",
+            name="ck_inoutbound_email_setup_pop3_security",
         ),
         CheckConstraint(
             "last_test_status IN ('success', 'failure')",
@@ -127,6 +140,12 @@ class InOutBoundEmailSetup(Base, UUIDPrimaryKey):
     imap_username: Mapped[str | None] = mapped_column(Text, nullable=True)
     imap_password_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
     imap_security: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    pop3_host: Mapped[str | None] = mapped_column(Text, nullable=True)
+    pop3_port: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    pop3_username: Mapped[str | None] = mapped_column(Text, nullable=True)
+    pop3_password_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
+    pop3_security: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     is_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
 
