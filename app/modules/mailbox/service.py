@@ -28,7 +28,7 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import AppError
-from app.modules.attachment.schemas import AttachmentOut
+from app.modules.attachment.schemas import AttachIn, AttachmentOut
 from app.modules.attachment.service import AttachmentService
 from app.modules.mailbox.models import MailMessage, MailRecipient
 from app.modules.mailbox.repository import ALL_FOLDERS, MailboxRepository
@@ -232,10 +232,9 @@ class MailboxService:
         return out
 
     async def _attachment_descriptors(self, message: MailMessage) -> list[AttachmentOut]:
-        """Attachment descriptors linked to *message* — attachment_links wiring
-        lands in a later story (STORY-080); this trivially returns whatever
-        the attachment service finds for ``parent_kind='mail_message'`` today
-        (empty until STORY-080 ships)."""
+        """Attachment descriptors linked to *message* (STORY-080) — each carries
+        a download ``url`` populated by ``AttachmentService`` (presigned object
+        URL, or the ``/attachments/{id}/download`` route as a fallback)."""
         result = await self._attachments.list(
             workspace_id=message.workspace_id,
             parent_kind="mail_message",
@@ -327,6 +326,13 @@ class MailboxService:
             thread_id=existing.thread_id if existing is not None else payload.thread_id,
         )
 
+        # Files the client already attached to this draft (POST /attachments
+        # + POST /attachments/attach with parent_id=existing draft id, before
+        # this call) travel with it into the send — STORY-080.
+        attachment_ids: list[uuid.UUID] = []
+        if existing is not None:
+            attachment_ids = [a.id for a in await self._attachment_descriptors(existing)]
+
         return await self._finalize_outbound(
             message_id=existing.id if existing is not None else None,
             thread_id=thread.id,
@@ -346,6 +352,7 @@ class MailboxService:
             setup=setup,
             from_email=from_email,
             from_name=from_name,
+            attachment_ids=attachment_ids,
         )
 
     # ------------------------------------------------------------------
@@ -452,13 +459,20 @@ class MailboxService:
         ``counterpart_email=None`` on the thread resolution call skips both
         the header-match and subject+counterpart fallback steps, so a
         forward is guaranteed to land in a NEW thread, never the source's.
-        Attachment re-linking is explicitly out of scope here (T7b).
+
+        The source message's own attachments (if any) travel with the
+        forward: their descriptors are re-linked to the new forwarded
+        message (new ``attachment_links`` rows pointing at the SAME stored
+        ``Attachment`` — no re-upload) and included in the outbound send
+        (STORY-080).
         """
         source = await self._repo.get_message_for_owner(
             message_id=message_id, owner_user_id=owner_user_id
         )
         if source is None:
             raise AppError("E_NOT_FOUND", "Message not found", status_code=404)
+
+        source_attachments = await self._attachment_descriptors(source)
 
         _validate_addresses("to", payload.to)
         _validate_addresses("cc", payload.cc)
@@ -509,6 +523,7 @@ class MailboxService:
             setup=setup,
             from_email=from_email,
             from_name=from_name,
+            attachment_ids=[a.id for a in source_attachments],
         )
 
     # ------------------------------------------------------------------
@@ -557,11 +572,20 @@ class MailboxService:
         setup: Any | None,
         from_email: str,
         from_name: str | None,
+        attachment_ids: Sequence[uuid.UUID] = (),
     ) -> MailMessageOut:
         """Persist as Drafts/Scheduled, or send now via ``EmailSetupService`` and
         persist as Sent. An SMTP send failure persists the row to Drafts with
         ``send_error`` set and returns it normally — the message is never
         lost and the caller always gets a saved row back (STORY-079).
+
+        *attachment_ids* (STORY-080) are the files this outbound message
+        carries — a compose draft's own previously-attached files, or a
+        forward's re-linked source-message files. On every branch below the
+        persisted row is (re)linked to them (idempotent — no-op if already
+        linked, e.g. an unchanged draft id) and ``has_attachments`` is kept
+        in sync; on the send path their bytes are fetched and handed to
+        ``EmailSetupService.send_email``.
         """
         recipients = _recipient_rows(to=to, cc=cc, bcc=bcc)
         snippet = _plain_snippet(body_text, body_html)
@@ -590,6 +614,9 @@ class MailboxService:
                 send_error=None,
                 recipients=recipients,
             )
+            await self._link_attachments(
+                message, attachment_ids, workspace_id=workspace_id
+            )
             return await self._to_saved_out(message)
 
         if setup is None or not setup.is_enabled or not setup.smtp_host:
@@ -602,6 +629,9 @@ class MailboxService:
         from app.modules.email_setup.service import EmailSetupService
 
         try:
+            send_attachments = await self._fetch_send_attachments(
+                attachment_ids, workspace_id=workspace_id
+            )
             rfc_message_id = await EmailSetupService(self._session).send_email(
                 user_id=owner_user_id,
                 to=to,
@@ -612,6 +642,7 @@ class MailboxService:
                 text_body=body_text,
                 in_reply_to=in_reply_to,
                 references=_msgid_chain(references_header) or None,
+                attachments=send_attachments or None,
             )
         except Exception as exc:  # noqa: BLE001 — persisted as send_error, message never lost
             message = await self._repo.save_outbound_message(
@@ -635,6 +666,9 @@ class MailboxService:
                 scheduled_at=None,
                 send_error=str(exc),
                 recipients=recipients,
+            )
+            await self._link_attachments(
+                message, attachment_ids, workspace_id=workspace_id
             )
             return await self._to_saved_out(message)
 
@@ -660,7 +694,51 @@ class MailboxService:
             send_error=None,
             recipients=recipients,
         )
+        await self._link_attachments(message, attachment_ids, workspace_id=workspace_id)
         return await self._to_saved_out(message)
+
+    async def _fetch_send_attachments(
+        self, attachment_ids: Sequence[uuid.UUID], *, workspace_id: uuid.UUID
+    ) -> list[tuple[str, str, bytes]]:
+        """Resolve *attachment_ids* to ``(filename, mime_type, bytes)`` tuples
+        for ``EmailSetupService.send_email`` (STORY-080). Consumes
+        ``AttachmentService`` only — never touches storage directly."""
+        tuples: list[tuple[str, str, bytes]] = []
+        for attachment_id in attachment_ids:
+            att, data = await self._attachments.get_bytes(
+                attachment_id, workspace_id=workspace_id
+            )
+            tuples.append((att.name, att.mime_type, data))
+        return tuples
+
+    async def _link_attachments(
+        self,
+        message: MailMessage | None,
+        attachment_ids: Sequence[uuid.UUID],
+        *,
+        workspace_id: uuid.UUID,
+    ) -> None:
+        """(Re-)link *attachment_ids* to *message* and sync ``has_attachments``.
+
+        Uses ``AttachmentService.attach`` — the same upload+attach path every
+        other module uses — so a compose draft's already-linked files stay
+        linked (idempotent upsert, same parent id) and a forward's
+        source-message files get NEW ``attachment_links`` rows pointing at
+        the SAME stored ``Attachment`` (no re-upload, STORY-080).
+        """
+        if message is None:
+            return
+        message.has_attachments = bool(attachment_ids)
+        if attachment_ids:
+            await self._attachments.attach(
+                AttachIn(
+                    attachment_ids=list(attachment_ids),
+                    parent_kind="mail_message",
+                    parent_id=message.id,
+                ),
+                workspace_id=workspace_id,
+            )
+        await self._session.flush()
 
     async def _to_saved_out(self, message: MailMessage | None) -> MailMessageOut:
         if message is None:

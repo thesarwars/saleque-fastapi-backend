@@ -6,7 +6,7 @@ from typing import Optional
 
 from pydantic import BaseModel, Field
 
-VALID_PARENT_KINDS: set[str] = {"lead", "account", "deal", "task", "activity"}
+VALID_PARENT_KINDS: set[str] = {"lead", "account", "deal", "task", "activity", "mail_message"}
 
 
 class AttachmentOut(BaseModel):

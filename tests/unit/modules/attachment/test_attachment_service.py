@@ -680,6 +680,72 @@ class TestAttach:
         assert ei.value.status_code == 404
         assert ei.value.code == "E_NOT_FOUND"
 
+    @pytest.mark.asyncio
+    async def test_attach_mail_message_owned_succeeds(self, mock_session) -> None:
+        """parent_kind='mail_message' for a message visible to the caller (RLS-scoped
+        SELECT returns a row) attaches normally, same as any other parent kind."""
+        ws_id, org_id, user_id, message_id = _ids(4)
+        svc = AttachmentService(mock_session)
+        _wire(svc)
+
+        att = _make_attachment(ws_id=ws_id, org_id=org_id, uploaded_by=user_id, is_temporary=True)
+        svc._repo.get = AsyncMock(return_value=att)
+
+        exec_result = MagicMock()
+        exec_result.first.return_value = (1,)  # row visible under RLS
+        mock_session.execute = AsyncMock(return_value=exec_result)
+
+        link = SimpleNamespace(
+            id=uuid.uuid7(),
+            attachment_id=att.id,
+            parent_kind="mail_message",
+            parent_id=message_id,
+            usage="",
+            workspace_id=ws_id,
+            created_at=datetime.datetime.now(datetime.timezone.utc),
+        )
+        svc._link_repo.upsert = AsyncMock(return_value=link)
+        svc._repo.mark_permanent = AsyncMock(
+            side_effect=lambda a, attached_at: setattr(a, "is_temporary", False) or a
+        )
+
+        payload = AttachIn(
+            attachment_ids=[att.id],
+            parent_kind="mail_message",
+            parent_id=message_id,
+        )
+        out = await svc.attach(payload, workspace_id=ws_id)
+
+        mock_session.execute.assert_awaited_once()
+        svc._link_repo.upsert.assert_awaited_once()
+        assert len(out.links) == 1
+        assert out.links[0].parent_kind == "mail_message"
+
+    @pytest.mark.asyncio
+    async def test_attach_mail_message_foreign_owner_404(self, mock_session) -> None:
+        """A message that exists but belongs to another user is invisible under
+        that message's owner-scoped RLS policy — the SELECT returns no row, and
+        attach() must 404 rather than silently link it."""
+        ws_id, message_id = _ids(2)
+        svc = AttachmentService(mock_session)
+        _wire(svc)
+
+        exec_result = MagicMock()
+        exec_result.first.return_value = None  # RLS filtered it out
+        mock_session.execute = AsyncMock(return_value=exec_result)
+
+        payload = AttachIn(
+            attachment_ids=[uuid.uuid7()],
+            parent_kind="mail_message",
+            parent_id=message_id,
+        )
+        with pytest.raises(AppError) as ei:
+            await svc.attach(payload, workspace_id=ws_id)
+        assert ei.value.status_code == 404
+        assert ei.value.code == "E_NOT_FOUND"
+        # Never reaches attachment resolution — the parent check runs first.
+        svc._repo.get.assert_not_awaited()
+
 
 # ---------------------------------------------------------------------------
 # Delete (soft) tests

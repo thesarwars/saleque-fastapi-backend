@@ -65,12 +65,14 @@ class Attachment(Base, UUIDPrimaryKey, Timestamped):
 
 
 class AttachmentLink(Base, UUIDPrimaryKey):
-    """Maps one attachment to a parent record (lead / account / deal / task / activity)."""
+    """Maps one attachment to a parent record (lead / account / deal / task /
+    activity / mail_message — the last added by migration
+    040_attachment_mail_message, STORY-080)."""
 
     __tablename__ = "attachment_links"
     __table_args__ = (
         CheckConstraint(
-            "parent_kind IN ('lead', 'account', 'deal', 'task', 'activity')",
+            "parent_kind IN ('lead', 'account', 'deal', 'task', 'activity', 'mail_message')",
             name="ck_attachment_links_parent_kind",
         ),
         Index(

@@ -4,6 +4,7 @@ import datetime
 import uuid
 from typing import BinaryIO
 
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
@@ -104,6 +105,27 @@ class AttachmentService:
         if att is None:
             raise AppError("E_NOT_FOUND", "Attachment not found", status_code=404)
         return att
+
+    async def _assert_mail_message_visible(
+        self, message_id: uuid.UUID, workspace_id: uuid.UUID
+    ) -> None:
+        """Confirm *message_id* is a ``mail_messages`` row the caller may attach to.
+
+        No cross-module ORM import here (ADR-0001 modular monolith — mailbox
+        already imports this module, so the reverse would be a cycle). This
+        is a plain single-table lookup by table name; it never joins or
+        imports ``app.modules.mailbox.models``. Visibility comes entirely
+        from that table's own owner-scoped RLS policy (migration
+        039_mailbox: ``owner_user_id = current_setting('app.user_id')``),
+        which the request's session already carries — a foreign owner's
+        message is simply invisible here, same as an unknown id.
+        """
+        result = await self._session.execute(
+            text("SELECT 1 FROM mail_messages WHERE id = :id AND workspace_id = :ws"),
+            {"id": message_id, "ws": workspace_id},
+        )
+        if result.first() is None:
+            raise AppError("E_NOT_FOUND", "Mail message not found", status_code=404)
 
     def _storage_for(self, att: Attachment) -> StorageService:
         """Resolve the storage driver that actually holds *att*'s bytes.
@@ -292,8 +314,14 @@ class AttachmentService:
                 status_code=422,
             )
 
-        # SEAM: full existence-check of parent_id is deferred — we enforce
-        # parent_kind validity and workspace isolation only.
+        # SEAM: full existence-check of parent_id is deferred for the record
+        # kinds (lead/account/deal/task/activity) — we enforce parent_kind
+        # validity and workspace isolation only. mail_message is the one
+        # exception (STORY-080 acceptance criteria): its RLS is owner-keyed,
+        # not workspace-keyed, so a foreign owner's message must be rejected
+        # explicitly rather than silently linked.
+        if payload.parent_kind == "mail_message":
+            await self._assert_mail_message_visible(payload.parent_id, workspace_id)
 
         links: list[AttachmentLinkOut] = []
         now = _utcnow()
