@@ -31,6 +31,7 @@ import datetime
 import email
 import email.policy
 import html as _html
+import logging
 import re
 import uuid
 from collections.abc import Sequence
@@ -57,7 +58,16 @@ from app.modules.mailbox.schemas import (
     MailThreadListOut,
 )
 
+logger = logging.getLogger(__name__)
+
 _EMPTY_COUNT = {"total": 0, "unread": 0}
+
+# Per-file AttachmentService.upload validation errors — these mean THIS ONE
+# file is unstorable (bad MIME / too large), never that the message itself
+# is invalid, so the file is skipped rather than aborting the whole ingest
+# (BLOCKER fix — a single disallowed-MIME or oversize attachment part must
+# never drop an entire inbound email).
+_INBOUND_ATTACHMENT_SKIP_CODES = frozenset({"E_INVALID_MIME", "E_FILE_TOO_LARGE"})
 
 # Basic RFC-ish address shape — good enough to catch typos server-side
 # without pulling in a full RFC 5322 parser (STORY-079 acceptance criteria).
@@ -509,6 +519,28 @@ class MailboxService:
         attachment_ids: list[uuid.UUID] = []
         if existing is not None:
             attachment_ids = [a.id for a in await self._attachment_descriptors(existing)]
+
+            # Race guard (MINOR-4): reload *existing*'s CURRENT folder/
+            # scheduled_at right before the update below — a plain re-SELECT
+            # would return the identity-mapped (potentially stale) object,
+            # so a real refresh is needed to see a commit made in the
+            # meantime by the scheduled-send sweep (``fire_scheduled_send``,
+            # which row-locks and sends independently of this request). A
+            # message already sent, or already due and about to fire, must
+            # be rejected here rather than silently reverted back to
+            # Drafts/Scheduled by this interactive re-save.
+            await self._session.refresh(existing)
+            if existing.folder == "sent" or (
+                existing.folder == "scheduled"
+                and existing.scheduled_at is not None
+                and _ensure_aware(existing.scheduled_at)
+                <= datetime.datetime.now(datetime.UTC)
+            ):
+                raise AppError(
+                    "E_VALIDATION",
+                    "This scheduled message is already being sent",
+                    status_code=422,
+                )
 
         return await self._finalize_outbound(
             message_id=existing.id if existing is not None else None,
@@ -1129,8 +1161,14 @@ class MailboxService:
         If persisting a file would exceed the workspace's storage quota, the
         message itself is still kept (already inserted by the caller) and
         every remaining file is skipped rather than raised — one over-quota
-        mailbox must never lose an otherwise-valid message. Returns whether
-        any file was skipped (``mail_messages.attachments_truncated``).
+        mailbox must never lose an otherwise-valid message. Same for a file
+        that fails ``AttachmentService.upload``'s own validation (disallowed
+        MIME type, or over the max size) — that part alone is skipped;
+        ``upload`` validates MIME/size BEFORE the quota check, so those
+        errors can arrive for any part regardless of quota (BLOCKER fix:
+        previously any non-quota ``AppError`` re-raised here and rolled back
+        the whole message via the worker's per-message savepoint). Returns
+        whether any file was skipped (``mail_messages.attachments_truncated``).
         """
         attachment_ids: list[uuid.UUID] = []
         truncated = False
@@ -1147,9 +1185,23 @@ class MailboxService:
                 )
             except AppError as exc:
                 if exc.code == "E_STORAGE_QUOTA_EXCEEDED":
+                    logger.warning(
+                        "Inbound attachment skipped (storage quota exceeded): %s",
+                        part.filename,
+                        extra={"workspace_id": str(workspace_id)},
+                    )
                     truncated = True
-                    break
-                raise
+                    break  # subsequent files will also exceed quota
+                if exc.code in _INBOUND_ATTACHMENT_SKIP_CODES:
+                    logger.warning(
+                        "Inbound attachment skipped (%s): %s",
+                        exc.code,
+                        part.filename,
+                        extra={"workspace_id": str(workspace_id)},
+                    )
+                    truncated = True
+                    continue  # skip THIS file, keep the message + remaining files
+                raise  # only truly unexpected errors abort the message
             attachment_ids.append(uploaded.id)
 
         await self._link_attachments(message, attachment_ids, workspace_id=workspace_id)

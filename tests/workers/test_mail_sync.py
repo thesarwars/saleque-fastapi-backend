@@ -332,7 +332,12 @@ async def test_imap_watermark_advances_after_successful_sync() -> None:
                 email_setup_id=str(fx.setup_id), user_id=str(fx.user_id)
             )
 
-        assert result == {"synced": True, "fetched": 1, "ingested": 1}
+        assert result == {
+            "synced": True,
+            "fetched": 1,
+            "ingested": 1,
+            "ingest_failed": 0,
+        }
 
         async with _new_session() as session, session.begin():
             await _set_bypass(session)
@@ -347,6 +352,151 @@ async def test_imap_watermark_advances_after_successful_sync() -> None:
             setup_row = await _fetch_setup_row(session, fx.setup_id)
             assert setup_row.last_synced_at is not None
 
+            assert await _count_messages(session, owner_user_id=fx.user_id) == 1
+            await session.rollback()
+
+
+# ===========================================================================
+# MAJOR fix: watermark must not advance past a message that failed to ingest
+# ===========================================================================
+
+
+@pytest.mark.asyncio
+@pytest.mark.integration
+async def test_imap_watermark_held_back_past_failed_ingest_and_retried_next_sweep() -> None:
+    """A message whose ``ingest_inbound`` call raises must not be marked
+    "seen" by the watermark — it is retried (and cleanly dedupes) on the
+    next sweep. An already-successfully-ingested message in the SAME batch
+    is not lost either, though it too is conservatively re-delivered next
+    sweep (a dedupe no-op) since the watermark holds back to before the
+    EARLIEST failure in the batch, per the fix's documented trade-off."""
+    from app.modules.mailbox.service import MailboxService
+    from app.workers.tasks.mail_sync import _sync_account_async
+
+    original_ingest_inbound = MailboxService.ingest_inbound
+    fail_raw = _raw("reply_thread.eml")  # uid=1 this sweep — will fail
+
+    async def _flaky_ingest_inbound(self, raw_bytes, account):
+        if raw_bytes == fail_raw:
+            raise RuntimeError("simulated ingest failure")
+        return await original_ingest_inbound(self, raw_bytes, account)
+
+    async with _seeded_account("watermark-ingest-failure") as fx:
+        fetch_result = ImapFetchSinceResult(
+            uid_validity=1,
+            uid_validity_changed=False,
+            messages=[(1, fail_raw), (2, _raw("fresh_thread.eml"))],
+        )
+        with (
+            patch(_FETCH_SINCE_TARGET, AsyncMock(return_value=fetch_result)),
+            patch.object(MailboxService, "ingest_inbound", _flaky_ingest_inbound),
+        ):
+            result = await _sync_account_async(
+                email_setup_id=str(fx.setup_id), user_id=str(fx.user_id)
+            )
+
+        assert result == {
+            "synced": True,
+            "fetched": 2,
+            "ingested": 1,
+            "ingest_failed": 1,
+        }
+
+        async with _new_session() as session, session.begin():
+            await _set_bypass(session)
+            state = await _fetch_sync_state(session, fx.setup_id)
+            assert state is not None
+            # Held back to right before the earliest failed uid (1) — NOT
+            # advanced to 2, even though uid=2's message ingested fine.
+            assert state.imap_last_uid == 0
+            assert state.consecutive_failures == 0, (
+                "a per-message ingest failure is distinct from the "
+                "fetch_since-level auth/connection backoff counter"
+            )
+            assert await _count_messages(session, owner_user_id=fx.user_id) == 1
+            await session.rollback()
+
+        # Next sweep: since the watermark never advanced past 0, the provider
+        # re-delivers BOTH messages. This time nothing fails: uid=1 is a
+        # genuinely new message; uid=2 dedupes cleanly against the row
+        # already ingested last sweep (same rfc_message_id).
+        fetch_result_2 = ImapFetchSinceResult(
+            uid_validity=1,
+            uid_validity_changed=False,
+            messages=[(1, fail_raw), (2, _raw("fresh_thread.eml"))],
+        )
+        with patch(_FETCH_SINCE_TARGET, AsyncMock(return_value=fetch_result_2)):
+            result_2 = await _sync_account_async(
+                email_setup_id=str(fx.setup_id), user_id=str(fx.user_id)
+            )
+
+        assert result_2 == {
+            "synced": True,
+            "fetched": 2,
+            "ingested": 1,
+            "ingest_failed": 0,
+        }
+
+        async with _new_session() as session, session.begin():
+            await _set_bypass(session)
+            state = await _fetch_sync_state(session, fx.setup_id)
+            assert state is not None
+            assert state.imap_last_uid == 2
+            assert await _count_messages(session, owner_user_id=fx.user_id) == 2, (
+                "the previously-failed message is now stored; the "
+                "already-ingested one deduped rather than duplicating"
+            )
+            await session.rollback()
+
+
+@pytest.mark.asyncio
+@pytest.mark.integration
+async def test_pop3_watermark_excludes_failed_uidl() -> None:
+    """POP3 leg of the same fix: a UIDL whose ingest fails must not be added
+    to ``pop3_seen_uidls`` — only the successfully-ingested UIDL is."""
+    from app.modules.mailbox.service import MailboxService
+    from app.workers.tasks.mail_sync import _sync_account_async
+
+    original_ingest_inbound = MailboxService.ingest_inbound
+    fail_raw = _raw("reply_thread.eml")
+
+    async def _flaky_ingest_inbound(self, raw_bytes, account):
+        if raw_bytes == fail_raw:
+            raise RuntimeError("simulated ingest failure")
+        return await original_ingest_inbound(self, raw_bytes, account)
+
+    async with _seeded_account(
+        "pop3-watermark-failure", imap_host=None, pop3_host="pop3.example.com"
+    ) as fx:
+        fetch_result = Pop3FetchSinceResult(
+            messages=[
+                ("uidl-fail", fail_raw),
+                ("uidl-ok", _raw("fresh_thread.eml")),
+            ]
+        )
+        with (
+            patch(_FETCH_SINCE_TARGET, AsyncMock(return_value=fetch_result)),
+            patch.object(MailboxService, "ingest_inbound", _flaky_ingest_inbound),
+        ):
+            result = await _sync_account_async(
+                email_setup_id=str(fx.setup_id), user_id=str(fx.user_id)
+            )
+
+        assert result == {
+            "synced": True,
+            "fetched": 2,
+            "ingested": 1,
+            "ingest_failed": 1,
+        }
+
+        async with _new_session() as session, session.begin():
+            await _set_bypass(session)
+            state = await _fetch_sync_state(session, fx.setup_id)
+            assert state is not None
+            assert set(state.pop3_seen_uidls) == {"uidl-ok"}, (
+                "the failed uidl must NOT be marked seen (must be retried "
+                "next sweep); the successful one still is"
+            )
             assert await _count_messages(session, owner_user_id=fx.user_id) == 1
             await session.rollback()
 
@@ -380,7 +530,12 @@ async def test_pop3_watermark_unions_seen_uidls() -> None:
                 email_setup_id=str(fx.setup_id), user_id=str(fx.user_id)
             )
 
-        assert result == {"synced": True, "fetched": 1, "ingested": 1}
+        assert result == {
+            "synced": True,
+            "fetched": 1,
+            "ingested": 1,
+            "ingest_failed": 0,
+        }
 
         async with _new_session() as session, session.begin():
             await _set_bypass(session)
@@ -446,7 +601,12 @@ async def test_uidvalidity_reset_triggers_rescan_and_dedupes() -> None:
             )
 
         # ingested=0 — the fetched message is a dedupe no-op, not a new row.
-        assert result == {"synced": True, "fetched": 1, "ingested": 0}
+        assert result == {
+            "synced": True,
+            "fetched": 1,
+            "ingested": 0,
+            "ingest_failed": 0,
+        }
 
         async with _new_session() as session, session.begin():
             await _set_bypass(session)
@@ -488,7 +648,12 @@ async def test_per_account_isolation_one_failure_does_not_block_others() -> None
             result_b = await _sync_account_async(
                 email_setup_id=str(fx_b.setup_id), user_id=str(fx_b.user_id)
             )
-        assert result_b == {"synced": True, "fetched": 1, "ingested": 1}
+        assert result_b == {
+            "synced": True,
+            "fetched": 1,
+            "ingested": 1,
+            "ingest_failed": 0,
+        }
 
         async with _new_session() as session, session.begin():
             await _set_bypass(session)

@@ -27,6 +27,12 @@ Test inventory
 5. test_quota_exceeded_stores_message_and_truncates_attachments — an
    artificially tiny quota -> the message is still stored, no attachment is
    linked, ``attachments_truncated`` is True.
+6. test_disallowed_mime_attachment_skipped_message_still_stored — one part
+   with a disallowed MIME type (``text/calendar``) alongside one valid part
+   -> the message (subject/body) is still stored, only the valid attachment
+   is linked, ``attachments_truncated`` is True (BLOCKER fix: previously
+   ``E_INVALID_MIME`` propagated out of ``ingest_inbound`` and the whole
+   message was lost).
 
 All ids use ``uuid.uuid7()`` per project convention (``uuid.uuid4()`` is
 used only for random string suffixes, never as an id).
@@ -397,5 +403,37 @@ async def test_quota_exceeded_stores_message_and_truncates_attachments() -> None
             workspace_id=ws_id, parent_kind="mail_message", parent_id=message.id
         )
         assert linked.items == []
+
+        await session.rollback()
+
+
+# ===========================================================================
+# 6. Disallowed-MIME inbound attachment — message kept, only that part skipped
+# ===========================================================================
+
+
+@pytest.mark.asyncio
+@pytest.mark.integration
+async def test_disallowed_mime_attachment_skipped_message_still_stored() -> None:
+    async with _new_session() as session, session.begin():
+        await _set_bypass(session)
+        _org_id, ws_id, account = await _make_account(session, label="badmime")
+        svc = MailboxService(session)
+        svc._attachments._storage = _FakeStorage()
+
+        message = await svc.ingest_inbound(_raw("with_disallowed_attachment.eml"), account)
+
+        assert message is not None, "One unstorable attachment must never drop the message"
+        assert message.subject == "Meeting invite plus notes"
+        assert message.body_text == "Please see the invite and my notes attached.\n"
+        assert message.attachments_truncated is True
+
+        linked = await svc._attachments.list(
+            workspace_id=ws_id, parent_kind="mail_message", parent_id=message.id
+        )
+        assert {a.name for a in linked.items} == {"notes.txt"}, (
+            "the valid attachment must still be linked; the disallowed-MIME "
+            "part (invite.ics) must be skipped, not linked"
+        )
 
         await session.rollback()

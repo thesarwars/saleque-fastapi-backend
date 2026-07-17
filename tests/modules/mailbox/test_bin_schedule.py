@@ -28,6 +28,9 @@ Test inventory
     ``scheduled_at`` (no duplicate).
 5.  test_cancel_schedule_converts_to_draft — re-composing a scheduled id
     with ``draft=true`` clears ``scheduled_at`` and moves it to Drafts.
+5b. test_recompose_rejects_when_concurrently_already_sent — MINOR-4: an
+    interactive re-save must not revert an already-sent message (fired by a
+    concurrent scheduled-send sweep) back to Drafts/Scheduled.
 6.  test_delete_bins_message_folder_and_read_state_preserved — first
     DELETE sets ``deleted_at``; ``folder``/``is_read`` untouched; thread
     denorms drop the message from the live count.
@@ -330,6 +333,72 @@ async def test_cancel_schedule_converts_to_draft() -> None:
         assert cancelled.id == scheduled.id
         assert cancelled.folder == "drafts"
         assert cancelled.scheduled_at is None
+
+        await session.rollback()
+
+
+# ===========================================================================
+# 5b. MINOR-4: re-save race with the scheduled-send sweep
+# ===========================================================================
+
+
+@pytest.mark.asyncio
+@pytest.mark.integration
+async def test_recompose_rejects_when_concurrently_already_sent() -> None:
+    """An interactive re-save of a scheduled message must not silently
+    revert it back to Drafts/Scheduled if a concurrent sweep has already
+    fired it. Simulates the race by pre-loading ``existing`` into the
+    session's identity map at 'scheduled' (mirroring ``compose()``'s own
+    initial read), then committing the "already sent" state via a raw-SQL
+    UPDATE that bypasses the ORM identity map entirely (mirrors a genuinely
+    separate transaction's commit landing between the two reads) — proving
+    the guard's ``session.refresh()`` picks up the CURRENT row rather than
+    trusting the now-stale identity-mapped object."""
+    async with _new_session() as session, session.begin():
+        await _set_bypass(session)
+        org_id, ws_id, user_id, user_email = await _insert_org_ws_user(session, label="race")
+        svc = MailboxService(session)
+
+        scheduled = await svc.compose(
+            _compose_payload(scheduled_at=_now() + datetime.timedelta(hours=1)),
+            owner_user_id=user_id,
+            organization_id=org_id,
+            workspace_id=ws_id,
+            fallback_email=user_email,
+            fallback_name=None,
+        )
+        assert scheduled.folder == "scheduled"
+
+        preloaded = await MailboxRepository(session).get_message_for_owner(
+            message_id=scheduled.id, owner_user_id=user_id
+        )
+        assert preloaded is not None
+        assert preloaded.folder == "scheduled"
+
+        await session.execute(
+            text(
+                "UPDATE mail_messages SET folder = 'sent', scheduled_at = NULL, "
+                "sent_at = now(), rfc_message_id = :mid WHERE id = :id"
+            ),
+            {"id": str(scheduled.id), "mid": f"<race-{scheduled.id}@example.com>"},
+        )
+
+        with pytest.raises(AppError) as exc_info:
+            await svc.compose(
+                _compose_payload(id=scheduled.id, subject="Edited after send"),
+                owner_user_id=user_id,
+                organization_id=org_id,
+                workspace_id=ws_id,
+                fallback_email=user_email,
+                fallback_name=None,
+            )
+        assert exc_info.value.code == "E_VALIDATION"
+        assert exc_info.value.status_code == 422
+
+        row = await session.get(MailMessage, scheduled.id, populate_existing=True)
+        assert row is not None
+        assert row.folder == "sent", "the already-sent row must remain sent, not reverted"
+        assert row.subject != "Edited after send"
 
         await session.rollback()
 

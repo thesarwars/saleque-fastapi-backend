@@ -1,0 +1,31 @@
+Message-ID: <with-disallowed-attachment-004@example.com>
+From: Prospect Person <prospect@example.com>
+To: me@ingest-test.example.com
+Subject: Meeting invite plus notes
+Date: Fri, 10 Jul 2026 12:00:00 +0000
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="===============7788990011223344=="
+
+--===============7788990011223344==
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+
+Please see the invite and my notes attached.
+
+--===============7788990011223344==
+Content-Type: text/plain
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename="notes.txt"
+MIME-Version: 1.0
+
+SEVMTE8=
+
+--===============7788990011223344==
+Content-Type: text/calendar
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename="invite.ics"
+MIME-Version: 1.0
+
+QkVHSU46VkNBTEVOREFS
+
+--===============7788990011223344==--

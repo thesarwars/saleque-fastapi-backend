@@ -351,26 +351,40 @@ async def _sync_account_async(
             fetched = 0
             fetched_uids: list[int] = []
             fetched_uidls: list[str] = []
+            # UIDs/UIDLs whose ingest_inbound call itself raised (its own
+            # begin_nested savepoint rolled back) — the watermark must not
+            # advance past these, or a failed message is marked "seen" and
+            # never re-fetched, permanently losing it (MAJOR fix).
+            failed_uids: list[int] = []
+            failed_uidls: list[str] = []
 
             if use_imap:
                 assert isinstance(fetch_result, ImapFetchSinceResult)
-                raw_messages: list[bytes] = [raw for _uid, raw in fetch_result.messages]
-                fetched_uids = [uid_ for uid_, _raw in fetch_result.messages]
+                fetched_messages: list[tuple[int, bytes]] = list(fetch_result.messages)
+                fetched_uids = [uid_ for uid_, _raw in fetched_messages]
             else:
                 assert isinstance(fetch_result, Pop3FetchSinceResult)
-                raw_messages = [raw for _uidl, raw in fetch_result.messages]
-                fetched_uidls = [uidl for uidl, _raw in fetch_result.messages]
+                fetched_messages = list(fetch_result.messages)
+                fetched_uidls = [uidl for uidl, _raw in fetched_messages]
 
-            for raw in raw_messages:
+            for identifier, raw in fetched_messages:
                 fetched += 1
                 try:
                     async with session.begin_nested():
                         message = await mailbox_svc.ingest_inbound(raw, account_ref)
                 except Exception:  # noqa: BLE001 — one malformed message must not lose the rest
-                    logger.exception(
-                        "mail.sync_account: ingest failed account=%s (message skipped)",
+                    logger.error(
+                        "mail.sync_account: ingest failed account=%s uid=%s "
+                        "(message skipped this sweep, watermark held back so it "
+                        "is retried next sweep)",
                         setup_uuid,
+                        identifier,
+                        exc_info=True,
                     )
+                    if use_imap:
+                        failed_uids.append(identifier)
+                    else:
+                        failed_uidls.append(identifier)
                     continue
                 if message is None:
                     continue  # duplicate (owner_user_id, rfc_message_id) — idempotent no-op
@@ -389,9 +403,17 @@ async def _sync_account_async(
                         message.id,
                     )
 
-            # Advance the watermark. On a UIDVALIDITY change the fetch already
+            # Advance the watermark — but never past a message that failed to
+            # ingest (MAJOR fix). On a UIDVALIDITY change the fetch already
             # covered the whole mailbox from UID 1 — the baseline resets to 0
             # rather than keeping the old (now-meaningless) last_uid.
+            #
+            # NOTE: consecutive_failures here tracks fetch_since (connection/
+            # auth/protocol) failures only, and is deliberately reset to 0 on
+            # ANY successful fetch — a per-message ingest failure is a
+            # distinct, already-logged-at-ERROR-above concern (surfaced via
+            # ingest_failed below) and must not feed the account-level
+            # auth/connection backoff counter.
             sync_values: dict[str, object] = {
                 "last_sync_started_at": started_at,
                 "last_sync_completed_at": _utcnow(),
@@ -406,14 +428,19 @@ async def _sync_account_async(
                     else (sync_state.imap_last_uid or 0)
                 )
                 sync_values["imap_uidvalidity"] = fetch_result.uid_validity
-                sync_values["imap_last_uid"] = max([*fetched_uids, baseline])
+                sync_values["imap_last_uid"] = (
+                    (min(failed_uids) - 1)
+                    if failed_uids
+                    else max([*fetched_uids, baseline])
+                )
             else:
                 previous_seen = (
                     set(sync_state.pop3_seen_uidls)
                     if sync_state and sync_state.pop3_seen_uidls
                     else set()
                 )
-                sync_values["pop3_seen_uidls"] = sorted(previous_seen | set(fetched_uidls))
+                successful_uidls = set(fetched_uidls) - set(failed_uidls)
+                sync_values["pop3_seen_uidls"] = sorted(previous_seen | successful_uidls)
 
             await mail_repo.upsert_sync_state(
                 email_setup_id=setup_uuid,
@@ -431,7 +458,13 @@ async def _sync_account_async(
                 {"id": str(setup_uuid)},
             )
 
-            result = {"synced": True, "fetched": fetched, "ingested": ingested}
+            ingest_failed = len(failed_uids) + len(failed_uidls)
+            result = {
+                "synced": True,
+                "fetched": fetched,
+                "ingested": ingested,
+                "ingest_failed": ingest_failed,
+            }
     except Exception as exc:
         logger.exception(
             "mail.sync_account: unexpected error account=%s: %s", setup_uuid, exc
