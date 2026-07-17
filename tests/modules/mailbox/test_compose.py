@@ -21,7 +21,8 @@ Test inventory
     source's thread_id; In-Reply-To == source rfc_message_id; References
     extended.
 4.  test_reply_vs_reply_all_recipients — single reply targets sender only;
-    reply_all adds original To (self excluded) and preserves Cc.
+    reply_all adds original To (self excluded) and preserves Cc, also
+    excluding self when the caller was Cc'd on the original (T14 review).
 5.  test_compose_draft_dedupe_on_resave — re-saving the same draft id twice
     updates the same row (no second row), latest content wins.
 6.  test_bcc_never_serialized_on_a_non_outbound_view — compose's own bcc is
@@ -400,6 +401,9 @@ async def test_reply_vs_reply_all_recipients() -> None:
                 {"kind": "to", "email": user_email},
                 {"kind": "to", "email": "colleague@example.com"},
                 {"kind": "cc", "email": "boss@example.com"},
+                # The caller was ALSO Cc'd on the original — reply-all must
+                # not re-add self via Cc either (T14 review).
+                {"kind": "cc", "email": user_email},
             ],
         )
         assert source is not None
@@ -433,7 +437,10 @@ async def test_reply_vs_reply_all_recipients() -> None:
         to_emails = {r.email for r in reply_all.to}
         assert to_emails == {"prospect@example.com", "colleague@example.com"}
         assert user_email not in to_emails, "Self must be excluded from reply-all's To"
-        assert [r.email for r in reply_all.cc] == ["boss@example.com"]
+
+        cc_emails = [r.email for r in reply_all.cc]
+        assert cc_emails == ["boss@example.com"]
+        assert user_email not in cc_emails, "Self must be excluded from reply-all's Cc too"
 
         await session.rollback()
 

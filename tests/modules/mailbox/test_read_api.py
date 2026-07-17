@@ -34,6 +34,12 @@ Test inventory
 10. test_get_thread_detail_bcc_only_on_outbound — BCC recipients are
     serialized on the owner's own outbound message but never on an inbound
     (received) one.
+11. test_list_threads_item_carries_latest_sender_and_attachment_flag — a
+    thread list row exposes the latest message's sender + paperclip flag
+    (T14 review, STORY-078).
+12. test_get_thread_detail_serializes_attachments_truncated — a message
+    with attachments skipped for quota serializes
+    ``attachments_truncated: true`` (T14 review, STORY-078).
 """
 
 from __future__ import annotations
@@ -108,6 +114,8 @@ class _FakeMessage:
     snippet: str = ""
     is_read: bool = False
     is_important: bool = False
+    has_attachments: bool = False
+    attachments_truncated: bool = False
     deleted_at: datetime.datetime | None = None
 
 
@@ -159,6 +167,8 @@ class _FakeMailboxService:
         snippet: str = "",
         is_read: bool = False,
         is_important: bool = False,
+        has_attachments: bool = False,
+        attachments_truncated: bool = False,
         deleted: bool = False,
     ) -> _FakeMessage:
         message = _FakeMessage(
@@ -173,6 +183,8 @@ class _FakeMailboxService:
             snippet=snippet,
             is_read=is_read,
             is_important=is_important,
+            has_attachments=has_attachments,
+            attachments_truncated=attachments_truncated,
             deleted_at=_now() if deleted else None,
         )
         self.messages[message.id] = message
@@ -195,6 +207,15 @@ class _FakeMailboxService:
 
     def _messages_for_thread(self, thread_id: uuid.UUID) -> list[_FakeMessage]:
         return [m for m in self.messages.values() if m.thread_id == thread_id]
+
+    def _latest_live_message(self, thread_id: uuid.UUID) -> _FakeMessage | None:
+        """Mirrors MailboxRepository.list_threads's lateral join: the newest
+        LIVE (``deleted_at IS NULL``) message for *thread_id*, if any. UUIDv7
+        ids sort chronologically, same trick ``get_thread`` already uses."""
+        live = [m for m in self._messages_for_thread(thread_id) if m.deleted_at is None]
+        if not live:
+            return None
+        return max(live, key=lambda m: m.id.hex)
 
     # -- MailboxService-shaped surface ------------------------------------
 
@@ -250,7 +271,19 @@ class _FakeMailboxService:
         total = len(matched)
         offset = (page - 1) * page_size
         page_rows = matched[offset : offset + page_size]
-        items = [MailThreadListItemOut.model_validate(t.__dict__) for t in page_rows]
+        items = []
+        for t in page_rows:
+            latest = self._latest_live_message(t.id)
+            items.append(
+                MailThreadListItemOut.model_validate(
+                    {
+                        **t.__dict__,
+                        "last_from_name": latest.from_name if latest else None,
+                        "last_from_email": latest.from_email if latest else None,
+                        "last_has_attachments": latest.has_attachments if latest else False,
+                    }
+                )
+            )
         return MailThreadListOut(items=items, total=total, page=page, page_size=page_size)
 
     async def get_thread(
@@ -287,7 +320,8 @@ class _FakeMailboxService:
             snippet=message.snippet,
             is_read=message.is_read,
             is_important=message.is_important,
-            has_attachments=False,
+            has_attachments=message.has_attachments,
+            attachments_truncated=message.attachments_truncated,
             created_at=_now(),
             to=[MailRecipientOut(email=message.from_email, name=message.from_name)],
             cc=[],
@@ -635,3 +669,75 @@ async def test_get_thread_detail_bcc_only_on_outbound() -> None:
     outbound_msg = next(m for m in messages if m["direction"] == "outbound")
     assert inbound_msg["bcc"] == []
     assert outbound_msg["bcc"] != []
+
+
+# ---------------------------------------------------------------------------
+# 11. Thread list rows carry the latest message's sender + paperclip flag
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_list_threads_item_carries_latest_sender_and_attachment_flag() -> None:
+    user_id = uuid.uuid7()
+    fake = _FakeMailboxService()
+    thread = fake.add_thread(owner_user_id=user_id, subject="Latest Sender Thread")
+    fake.add_message(
+        thread,
+        direction="inbound",
+        folder="inbox",
+        from_email="first@example.com",
+        from_name="First Sender",
+    )
+    latest = fake.add_message(
+        thread,
+        direction="inbound",
+        folder="inbox",
+        from_email="second@example.com",
+        from_name="Second Sender",
+        has_attachments=True,
+    )
+
+    app = _make_app(user_id)
+    with _patch_service(fake):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.get(f"{_BASE_URL}/threads", params={"folder": "inbox"})
+
+    assert response.status_code == 200
+    items = response.json()["items"]
+    assert len(items) == 1
+    item = items[0]
+    assert item["id"] == str(thread.id)
+    # The LATEST live message's sender/attachment flag, not the first one.
+    assert item["last_from_name"] == latest.from_name
+    assert item["last_from_email"] == latest.from_email
+    assert item["last_has_attachments"] is True
+
+
+# ---------------------------------------------------------------------------
+# 12. attachments_truncated serializes on a message read
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_get_thread_detail_serializes_attachments_truncated() -> None:
+    user_id = uuid.uuid7()
+    fake = _FakeMailboxService()
+    thread = fake.add_thread(owner_user_id=user_id, subject="Quota Truncated Inbound")
+    fake.add_message(
+        thread,
+        direction="inbound",
+        folder="inbox",
+        from_email="them@example.com",
+        has_attachments=True,
+        attachments_truncated=True,
+    )
+
+    app = _make_app(user_id)
+    with _patch_service(fake):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.get(f"{_BASE_URL}/threads/{thread.id}")
+
+    assert response.status_code == 200
+    messages = response.json()["messages"]
+    assert len(messages) == 1
+    assert messages[0]["attachments_truncated"] is True

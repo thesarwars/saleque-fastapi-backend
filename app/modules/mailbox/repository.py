@@ -18,7 +18,7 @@ import uuid
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from sqlalchemy import and_, delete, exists, func, or_, select, text
+from sqlalchemy import and_, delete, exists, func, or_, select, text, true
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql import ColumnElement
@@ -566,6 +566,16 @@ class MailboxRepository:
         the thread subject OR (within that same folder's messages) the
         sender name/address/snippet, all case-insensitive (ILIKE). ``read``
         filters on the thread's denormalized ``unread_count``.
+
+        Each returned ``MailThread`` additionally carries three transient
+        (non-column) attributes — ``last_from_name``, ``last_from_email``,
+        ``last_has_attachments`` — describing its latest LIVE message
+        (``deleted_at IS NULL AND purged_at IS NULL``), so the list can
+        render a sender + paperclip without a sender denorm column on
+        ``mail_threads`` itself (STORY-078 T14 review). Resolved via a
+        single ``LEFT JOIN LATERAL`` (one query, no N+1), leveraging the
+        same ``(thread_id, created_at)`` shape as
+        ``ix_mail_messages_thread_created``.
         """
         folder_cond = _folder_message_condition(folder)
         membership = select(MailMessage.id).where(
@@ -600,20 +610,47 @@ class MailboxRepository:
             )
         ).scalar_one()
 
-        rows = (
-            (
-                await self._session.execute(
-                    select(MailThread)
-                    .where(*conditions)
-                    .order_by(MailThread.last_message_at.desc())
-                    .offset(offset)
-                    .limit(limit)
-                )
+        latest_message = (
+            select(
+                MailMessage.from_name.label("last_from_name"),
+                MailMessage.from_email.label("last_from_email"),
+                MailMessage.has_attachments.label("last_has_attachments"),
             )
-            .scalars()
-            .all()
+            .where(
+                MailMessage.thread_id == MailThread.id,
+                MailMessage.deleted_at.is_(None),
+                MailMessage.purged_at.is_(None),
+            )
+            .order_by(MailMessage.created_at.desc())
+            .limit(1)
+            .correlate(MailThread)
+            .subquery()
+            .lateral("latest_message")
         )
-        return list(rows), total
+
+        rows = (
+            await self._session.execute(
+                select(
+                    MailThread,
+                    latest_message.c.last_from_name,
+                    latest_message.c.last_from_email,
+                    latest_message.c.last_has_attachments,
+                )
+                .join(latest_message, true(), isouter=True)
+                .where(*conditions)
+                .order_by(MailThread.last_message_at.desc())
+                .offset(offset)
+                .limit(limit)
+            )
+        ).all()
+
+        threads: list[MailThread] = []
+        for thread, last_from_name, last_from_email, last_has_attachments in rows:
+            thread.last_from_name = last_from_name
+            thread.last_from_email = last_from_email
+            thread.last_has_attachments = bool(last_has_attachments)
+            threads.append(thread)
+        return threads, total
 
     # ------------------------------------------------------------------
     # Thread detail — messages + recipients

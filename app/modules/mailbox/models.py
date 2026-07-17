@@ -59,7 +59,13 @@ class MailThread(Base, UUIDPrimaryKey, Timestamped):
 
     __tablename__ = "mail_threads"
     __table_args__ = (
-        Index("ix_mail_threads_owner_last_message", "owner_user_id", "last_message_at"),
+        # DESC matches migration 039 / the schema doc exactly — Postgres
+        # index column ordering is physical metadata, not just a hint.
+        Index(
+            "ix_mail_threads_owner_last_message",
+            "owner_user_id",
+            text("last_message_at DESC"),
+        ),
         Index("ix_mail_threads_owner_subject_norm", "owner_user_id", "subject_normalized"),
         Index("ix_mail_threads_workspace", "workspace_id"),
     )

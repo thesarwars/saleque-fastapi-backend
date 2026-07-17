@@ -345,6 +345,10 @@ class MailboxService:
         out.cc = cc
         out.bcc = bcc
         out.attachments = attachments
+        # Explicit for clarity, though from_attributes already covers plain
+        # scalar columns — the FE's "some attachments weren't saved" notice
+        # (STORY-080) depends on this being surfaced (T14 review).
+        out.attachments_truncated = message.attachments_truncated
         return out
 
     async def _attachment_descriptors(self, message: MailMessage) -> list[AttachmentOut]:
@@ -490,8 +494,10 @@ class MailboxService:
 
         Single reply targets the source's sender only; ``reply_all`` adds the
         source's original To (minus the caller's own resolved identity) and
-        preserves its Cc verbatim. ``In-Reply-To``/``References`` are derived
-        from the source message — never client-supplied.
+        preserves its Cc, minus that same identity — a caller who was Cc'd
+        on the original never gets re-added on reply-all (T14 review).
+        ``In-Reply-To``/``References`` are derived from the source message —
+        never client-supplied.
         """
         source = await self._repo.get_message_for_owner(
             message_id=message_id, owner_user_id=owner_user_id
@@ -519,7 +525,11 @@ class MailboxService:
                 if r.kind == "to" and r.email.lower() != from_email.lower()
             ]
             to_list = _dedup_preserve_order([source.from_email, *original_to])
-            cc_list = [r.email for r in source_recipients if r.kind == "cc"]
+            cc_list = [
+                r.email
+                for r in source_recipients
+                if r.kind == "cc" and r.email.lower() != from_email.lower()
+            ]
 
         subject = _ensure_prefix(source.subject, "Re")
         references_chain = _msgid_chain(source.references_header, source.rfc_message_id)

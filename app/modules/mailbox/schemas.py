@@ -43,6 +43,14 @@ class MailThreadListItemOut(BaseModel):
     unread_count: int
     created_at: datetime.datetime
     updated_at: datetime.datetime
+    # The thread's latest LIVE message's sender + paperclip flag (STORY-078
+    # T14 review) — populated by MailboxRepository.list_threads via a
+    # lateral join, never a stored column (no sender denorm on mail_threads
+    # — see mail_threads.md). None/False when the thread has no live
+    # message matching the visibility predicate.
+    last_from_name: str | None = None
+    last_from_email: str | None = None
+    last_has_attachments: bool = False
 
 
 class MailThreadListOut(BaseModel):
@@ -75,6 +83,7 @@ class MailMessageOut(BaseModel):
     is_read: bool
     is_important: bool
     has_attachments: bool
+    attachments_truncated: bool = False
     importance: str | None = None
     send_error: str | None = None
     scheduled_at: datetime.datetime | None = None
