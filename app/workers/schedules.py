@@ -70,4 +70,26 @@ celery_app.conf.beat_schedule = {
         "task": "mail.sync_sweep",
         "schedule": crontab(minute="*/3"),
     },
+    # EPIC-28 / STORY-082 (T12) — scheduled-send sweep: fire every due
+    # folder='scheduled' message (row-locked via FOR UPDATE SKIP LOCKED so
+    # two overlapping sweeps never double-send — see
+    # app/workers/tasks/mail_scheduled_send.py). Every minute — a due-send
+    # time is user-facing and expected to fire promptly; the query hits the
+    # partial ix_mail_messages_scheduled_sweep index and no-ops cheaply when
+    # nothing is due (architect-approved cadence).
+    "mail-scheduled-send-every-minute": {
+        "task": "mail.scheduled_send_sweep",
+        "schedule": crontab(minute="*"),
+    },
+    # EPIC-28 / STORY-082 (T12) — mail Bin purge: set purged_at on Bin rows
+    # (deleted_at) older than 30 days, mirroring trash_purge.py's retention
+    # rule but as a separate sweep (mail_messages is user-private RLS, not
+    # workspace-shaped like trash.purge's five entity tables — see
+    # app/workers/tasks/mail_bin_purge.py). Daily at 04:45 — distinct minute
+    # from every existing entry above (:00, :30, 03:00, 04:15, */15, */10,
+    # 02:30, */3, and this story's own every-minute scheduled-send entry).
+    "mail-bin-purge-daily": {
+        "task": "mail.bin_purge",
+        "schedule": crontab(hour=4, minute=45),
+    },
 }

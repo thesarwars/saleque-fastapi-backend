@@ -45,6 +45,7 @@ from app.modules.mailbox.models import MailMessage, MailRecipient
 from app.modules.mailbox.repository import ALL_FOLDERS, MailboxRepository
 from app.modules.mailbox.schemas import (
     FolderCountOut,
+    MailBinEmptyOut,
     MailComposeIn,
     MailFolderCountsOut,
     MailForwardIn,
@@ -74,6 +75,19 @@ def _validate_addresses(field: str, addresses: list[str]) -> None:
                 f"Invalid email address in {field!r}: {address!r}",
                 status_code=422,
             )
+
+
+def _require_future_schedule(scheduled_at: datetime.datetime) -> None:
+    """Raise ``E_VALIDATION`` (422) unless *scheduled_at* is strictly in the
+    future (STORY-082 acceptance criteria) — a naive datetime is treated as
+    UTC (mirrors :func:`_ensure_aware`, used for inbound parsing)."""
+    aware = scheduled_at if scheduled_at.tzinfo is not None else scheduled_at.replace(
+        tzinfo=datetime.UTC
+    )
+    if aware <= datetime.datetime.now(datetime.UTC):
+        raise AppError(
+            "E_VALIDATION", "scheduled_at must be in the future", status_code=422
+        )
 
 
 def _dedup_preserve_order(addresses: list[str]) -> list[str]:
@@ -388,6 +402,49 @@ class MailboxService:
             message_ids=[message.id], owner_user_id=owner_user_id
         )
         return await self._to_message_out(message, recipients_by_message.get(message.id, []))
+
+    # ------------------------------------------------------------------
+    # DELETE/RESTORE /mail/messages/{id}, POST /mail/bin/empty — STORY-082
+    # ------------------------------------------------------------------
+
+    async def delete_message(
+        self, message_id: uuid.UUID, *, owner_user_id: uuid.UUID
+    ) -> MailMessageOut:
+        """Not yet binned -> moves to Bin (``deleted_at`` set, ``folder``
+        preserved so restore knows where it came from). Already binned ->
+        "delete forever" (``purged_at`` set); idempotent — calling this
+        again on an already-purged row changes nothing but still returns
+        200 (STORY-082)."""
+        message = await self._repo.bin_or_purge_message(
+            message_id=message_id, owner_user_id=owner_user_id
+        )
+        if message is None:
+            raise AppError("E_NOT_FOUND", "Message not found", status_code=404)
+        await self._repo.recompute_thread_denorms(thread_id=message.thread_id)
+        return await self._to_saved_out(message)
+
+    async def restore_message(
+        self, message_id: uuid.UUID, *, owner_user_id: uuid.UUID
+    ) -> MailMessageOut:
+        """Clears ``deleted_at`` -> the message returns to its original
+        ``folder`` with ``is_read`` untouched (STORY-082). 404 when the id
+        is unknown, not owned by the caller, not currently binned, or
+        already purged (gone for good, D4)."""
+        message = await self._repo.restore_message(
+            message_id=message_id, owner_user_id=owner_user_id
+        )
+        if message is None:
+            raise AppError("E_NOT_FOUND", "Message not found", status_code=404)
+        await self._repo.recompute_thread_denorms(thread_id=message.thread_id)
+        return await self._to_saved_out(message)
+
+    async def empty_bin(self, *, owner_user_id: uuid.UUID) -> MailBinEmptyOut:
+        """Sets ``purged_at`` on every one of the caller's binned messages —
+        rows remain in the database forever (D4, STORY-082)."""
+        rows = await self._repo.empty_bin(owner_user_id=owner_user_id)
+        for thread_id in {row.thread_id for row in rows}:
+            await self._repo.recompute_thread_denorms(thread_id=thread_id)
+        return MailBinEmptyOut(purged=len(rows))
 
     # ------------------------------------------------------------------
     # POST /mail/messages — compose/send/draft/schedule — STORY-079
@@ -713,6 +770,9 @@ class MailboxService:
         in sync; on the send path their bytes are fetched and handed to
         ``EmailSetupService.send_email``.
         """
+        if not draft and scheduled_at is not None:
+            _require_future_schedule(scheduled_at)
+
         recipients = _recipient_rows(to=to, cc=cc, bcc=bcc)
         snippet = _plain_snippet(body_text, body_html)
         email_setup_id = setup.id if setup is not None else None
@@ -873,6 +933,105 @@ class MailboxService:
             message_ids=[message.id], owner_user_id=message.owner_user_id
         )
         return await self._to_message_out(message, recipients_by_message.get(message.id, []))
+
+    # ------------------------------------------------------------------
+    # Scheduled send — fire ONE due message (STORY-082; worker-invoked)
+    # ------------------------------------------------------------------
+
+    async def fire_scheduled_send(
+        self, message_id: uuid.UUID, *, owner_user_id: uuid.UUID
+    ) -> MailMessageOut | None:
+        """Fire ONE due ``folder='scheduled'`` message: send it via the
+        owner's SMTP through the SAME ``_finalize_outbound`` path
+        compose/reply/forward use (threading headers, attachment re-link,
+        Sent persistence) — reused rather than duplicated (STORY-082).
+
+        Called by ``mail.scheduled_send_sweep`` (``app/workers/tasks/
+        mail_scheduled_send.py``) AFTER it has already row-locked
+        *message_id* within the same DB transaction (``FOR UPDATE SKIP
+        LOCKED``) — that lock, not anything in this method, is what makes
+        concurrent sweeps never double-send.
+
+        An SMTP failure at send time is handled by ``_finalize_outbound``'s
+        own existing failure path (persists to Drafts with ``send_error``,
+        never raises). The owner's SMTP having been removed/disabled since
+        the message was scheduled is handled explicitly below instead — the
+        interactive compose path correctly raises a 422 for that, but a
+        background sweep must never raise; the message is moved to Drafts
+        with ``send_error`` set exactly the same way. Either way the
+        message is never silently lost.
+
+        Returns ``None`` when *message_id* is no longer a live scheduled row
+        for *owner_user_id* (already fired/binned/purged by a concurrent
+        actor) — a defensive re-check, not the primary concurrency guard.
+        """
+        message = await self._repo.get_message_for_owner(
+            message_id=message_id, owner_user_id=owner_user_id
+        )
+        if message is None or message.folder != "scheduled" or message.deleted_at is not None:
+            return None
+
+        recipients_by_message = await self._repo.list_recipients_for_messages(
+            message_ids=[message.id], owner_user_id=owner_user_id
+        )
+        recipients = recipients_by_message.get(message.id, [])
+        to = [r.email for r in recipients if r.kind == "to"]
+        cc = [r.email for r in recipients if r.kind == "cc"]
+        bcc = [r.email for r in recipients if r.kind == "bcc"]
+        attachment_ids = [a.id for a in await self._attachment_descriptors(message)]
+
+        from app.modules.email_setup.service import EmailSetupService
+
+        setup = await EmailSetupService(self._session).get(user_id=owner_user_id)
+        if setup is None or not setup.is_enabled or not setup.smtp_host:
+            saved = await self._repo.save_outbound_message(
+                message_id=message.id,
+                thread_id=message.thread_id,
+                organization_id=message.organization_id,
+                workspace_id=message.workspace_id,
+                owner_user_id=owner_user_id,
+                folder="drafts",
+                from_email=message.from_email,
+                from_name=message.from_name,
+                subject=message.subject,
+                body_html=message.body_html,
+                body_text=message.body_text,
+                snippet=message.snippet,
+                rfc_message_id=None,
+                in_reply_to=message.in_reply_to,
+                references_header=message.references_header,
+                email_setup_id=message.email_setup_id,
+                sent_at=None,
+                scheduled_at=None,
+                send_error="Outgoing mail is not configured or is disabled.",
+                recipients=_recipient_rows(to=to, cc=cc, bcc=bcc),
+            )
+            await self._link_attachments(
+                saved, attachment_ids, workspace_id=message.workspace_id
+            )
+            return await self._to_saved_out(saved)
+
+        return await self._finalize_outbound(
+            message_id=message.id,
+            thread_id=message.thread_id,
+            organization_id=message.organization_id,
+            workspace_id=message.workspace_id,
+            owner_user_id=owner_user_id,
+            subject=message.subject,
+            body_html=message.body_html,
+            body_text=message.body_text,
+            to=to,
+            cc=cc,
+            bcc=bcc,
+            draft=False,
+            scheduled_at=None,
+            in_reply_to=message.in_reply_to,
+            references_header=message.references_header,
+            setup=setup,
+            from_email=setup.email_address,
+            from_name=setup.display_name,
+            attachment_ids=attachment_ids,
+        )
 
     # ------------------------------------------------------------------
     # Inbound ingestion — STORY-081 (protocol-free; caller supplies raw bytes)

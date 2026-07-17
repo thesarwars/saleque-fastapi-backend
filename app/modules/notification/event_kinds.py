@@ -73,6 +73,11 @@ EVENT_KINDS: dict[str, dict] = {
         "produces_notifications": True,
         "category": "system",
     },
+    "mail.scheduled_send_failed": {
+        "label": "Scheduled email failed to send",
+        "produces_notifications": True,
+        "category": "system",
+    },
 }
 
 # ---------------------------------------------------------------------------

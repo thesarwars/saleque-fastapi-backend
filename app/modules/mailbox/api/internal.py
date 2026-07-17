@@ -3,13 +3,16 @@
 
 Routes
 ------
-GET   /api/internal/mail/folders                  folder totals + unread counts   (JWT)
-GET   /api/internal/mail/threads                   numbered-page thread listing    (JWT)
-GET   /api/internal/mail/threads/{id}              thread detail (messages)        (JWT)
-PATCH /api/internal/mail/messages/{id}             toggle is_read / is_important   (JWT)
-POST  /api/internal/mail/messages                  compose/send/draft/schedule     (JWT)
-POST  /api/internal/mail/messages/{id}/reply       reply / reply-all               (JWT)
-POST  /api/internal/mail/messages/{id}/forward     forward                         (JWT)
+GET    /api/internal/mail/folders                  folder totals + unread counts   (JWT)
+GET    /api/internal/mail/threads                   numbered-page thread listing    (JWT)
+GET    /api/internal/mail/threads/{id}              thread detail (messages)        (JWT)
+PATCH  /api/internal/mail/messages/{id}             toggle is_read / is_important   (JWT)
+POST   /api/internal/mail/messages                  compose/send/draft/schedule     (JWT)
+POST   /api/internal/mail/messages/{id}/reply       reply / reply-all               (JWT)
+POST   /api/internal/mail/messages/{id}/forward     forward                         (JWT)
+DELETE /api/internal/mail/messages/{id}             bin, then delete-forever        (JWT)
+POST   /api/internal/mail/messages/{id}/restore     restore from Bin                (JWT)
+POST   /api/internal/mail/bin/empty                 Empty Bin (purge all binned)    (JWT)
 
 Every route is guarded by ``get_current_user`` ONLY — the mailbox is a
 per-user, spans-all-workspaces resource (mirrors ``email-setup`` /
@@ -45,6 +48,7 @@ from app.core.security import AccessClaims
 from app.modules.auth.models import User
 from app.modules.mailbox.schemas import (
     FolderName,
+    MailBinEmptyOut,
     MailComposeIn,
     MailFolderCountsOut,
     MailForwardIn,
@@ -114,6 +118,44 @@ async def update_message_flags(
         is_read=payload.is_read,
         is_important=payload.is_important,
     )
+    await session.commit()
+    return result
+
+
+@router.delete("/messages/{message_id}", response_model=MailMessageOut)
+async def delete_message(
+    message_id: uuid.UUID,
+    user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_db)],
+) -> MailMessageOut:
+    """Bin lifecycle (STORY-082): not yet binned -> moves to Bin; already
+    binned -> delete-forever (``purged_at``), idempotent — a repeat call on
+    an already-purged row is a 200 no-op, never a 404."""
+    svc = MailboxService(session)
+    result = await svc.delete_message(message_id, owner_user_id=user.id)
+    await session.commit()
+    return result
+
+
+@router.post("/messages/{message_id}/restore", response_model=MailMessageOut)
+async def restore_message(
+    message_id: uuid.UUID,
+    user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_db)],
+) -> MailMessageOut:
+    svc = MailboxService(session)
+    result = await svc.restore_message(message_id, owner_user_id=user.id)
+    await session.commit()
+    return result
+
+
+@router.post("/bin/empty", response_model=MailBinEmptyOut)
+async def empty_bin(
+    user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_db)],
+) -> MailBinEmptyOut:
+    svc = MailboxService(session)
+    result = await svc.empty_bin(owner_user_id=user.id)
     await session.commit()
     return result
 

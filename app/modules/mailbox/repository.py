@@ -742,6 +742,147 @@ class MailboxRepository:
         return message
 
     # ------------------------------------------------------------------
+    # Thread denorm recompute — Bin lifecycle (STORY-082)
+    # ------------------------------------------------------------------
+
+    async def recompute_thread_denorms(self, *, thread_id: uuid.UUID) -> None:
+        """Recompute *thread_id*'s ``message_count``/``unread_count``/
+        ``last_message_at``/``snippet`` from its CURRENTLY-VISIBLE
+        (``deleted_at IS NULL AND purged_at IS NULL``) messages — called
+        transactionally after every bin/restore/purge transition (STORY-082)
+        so sidebar folder counts stay correct (binned/purged messages drop
+        out; restored ones re-enter). Uses the same ``effective_at``
+        (``received_at`` or ``sent_at`` or ``created_at``) rule
+        :meth:`insert_message` sets ``last_message_at`` from, so a restored
+        thread's sort position matches what it would have been had the
+        message never been binned. Also sets/clears ``mail_threads.
+        deleted_at`` per ``mail_threads.md`` ("set when every message in the
+        thread is binned"). A no-op when *thread_id* is unknown (defensive
+        only — every caller resolves it from a live message row first).
+        """
+        thread = await self._session.get(MailThread, thread_id)
+        if thread is None:
+            return
+
+        visible = and_(
+            MailMessage.thread_id == thread_id,
+            MailMessage.deleted_at.is_(None),
+            MailMessage.purged_at.is_(None),
+        )
+        effective_at = func.coalesce(
+            MailMessage.received_at, MailMessage.sent_at, MailMessage.created_at
+        )
+
+        message_count, unread_count = (
+            await self._session.execute(
+                select(
+                    func.count(MailMessage.id),
+                    func.count(MailMessage.id).filter(MailMessage.is_read.is_(False)),
+                ).where(visible)
+            )
+        ).one()
+
+        latest = (
+            await self._session.execute(
+                select(MailMessage.snippet, effective_at.label("effective_at"))
+                .where(visible)
+                .order_by(effective_at.desc())
+                .limit(1)
+            )
+        ).one_or_none()
+
+        now = datetime.datetime.now(datetime.UTC)
+        thread.message_count = message_count
+        thread.unread_count = unread_count
+        thread.snippet = latest.snippet if latest is not None else None
+        if latest is not None:
+            thread.last_message_at = latest.effective_at
+        thread.deleted_at = None if message_count > 0 else (thread.deleted_at or now)
+        thread.updated_at = now
+        await self._session.flush()
+
+    # ------------------------------------------------------------------
+    # Bin lifecycle — delete / restore / empty (STORY-082)
+    # ------------------------------------------------------------------
+
+    async def get_message_row(
+        self, *, message_id: uuid.UUID, owner_user_id: uuid.UUID
+    ) -> MailMessage | None:
+        """Return *message_id* if owned by *owner_user_id*, in ANY state —
+        live, binned, or purged — unlike :meth:`get_message_for_owner`,
+        which excludes purged rows. The Bin lifecycle needs to see purged
+        rows too (a repeat DELETE on an already-purged row must be an
+        idempotent 200, not a 404)."""
+        result = await self._session.execute(
+            select(MailMessage).where(
+                MailMessage.id == message_id,
+                MailMessage.owner_user_id == owner_user_id,
+            )
+        )
+        return result.scalar_one_or_none()
+
+    async def bin_or_purge_message(
+        self, *, message_id: uuid.UUID, owner_user_id: uuid.UUID
+    ) -> MailMessage | None:
+        """``DELETE /mail/messages/{id}`` (STORY-082): not yet binned ->
+        sets ``deleted_at`` (moves to Bin, ``folder`` value preserved so
+        restore knows where it came from); already binned -> "delete
+        forever" (sets ``purged_at``), idempotent — a repeat call on an
+        already-purged row changes nothing. Returns ``None`` only when
+        *message_id* isn't owned by *owner_user_id* (caller raises 404)."""
+        message = await self.get_message_row(message_id=message_id, owner_user_id=owner_user_id)
+        if message is None:
+            return None
+        now = datetime.datetime.now(datetime.UTC)
+        if message.deleted_at is None:
+            message.deleted_at = now
+            message.updated_at = now
+        elif message.purged_at is None:
+            message.purged_at = now
+            message.updated_at = now
+        # else: already purged — idempotent no-op, nothing to change.
+        await self._session.flush()
+        return message
+
+    async def restore_message(
+        self, *, message_id: uuid.UUID, owner_user_id: uuid.UUID
+    ) -> MailMessage | None:
+        """``POST /mail/messages/{id}/restore`` (STORY-082): clears
+        ``deleted_at`` so the message returns to its original ``folder``
+        (preserved through the Bin transition) with ``is_read`` untouched.
+        Returns ``None`` when *message_id* isn't owned by *owner_user_id*,
+        isn't currently binned, or has already been purged (caller raises
+        404 — a purged row is gone for good, D4)."""
+        message = await self.get_message_row(message_id=message_id, owner_user_id=owner_user_id)
+        if message is None or message.deleted_at is None or message.purged_at is not None:
+            return None
+        message.deleted_at = None
+        message.updated_at = datetime.datetime.now(datetime.UTC)
+        await self._session.flush()
+        return message
+
+    async def empty_bin(self, *, owner_user_id: uuid.UUID) -> list[MailMessage]:
+        """``POST /mail/bin/empty`` (STORY-082): sets ``purged_at`` on every
+        one of *owner_user_id*'s binned (``deleted_at IS NOT NULL AND
+        purged_at IS NULL``) messages. Rows are never hard-deleted (D4) —
+        returns the purged rows so the caller can recompute every affected
+        thread's denorms."""
+        now = datetime.datetime.now(datetime.UTC)
+        result = await self._session.execute(
+            select(MailMessage).where(
+                MailMessage.owner_user_id == owner_user_id,
+                MailMessage.deleted_at.isnot(None),
+                MailMessage.purged_at.is_(None),
+            )
+        )
+        rows = list(result.scalars().all())
+        for row in rows:
+            row.purged_at = now
+            row.updated_at = now
+        await self._session.flush()
+        return rows
+
+    # ------------------------------------------------------------------
     # Sync state — read/update
     # ------------------------------------------------------------------
 

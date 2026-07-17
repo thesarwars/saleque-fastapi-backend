@@ -90,6 +90,11 @@ class MailMessageOut(BaseModel):
     sent_at: datetime.datetime | None = None
     received_at: datetime.datetime | None = None
     created_at: datetime.datetime
+    # Bin lifecycle (STORY-082) — deleted_at set on the first DELETE (Bin);
+    # purged_at set on the second (delete-forever) or by the 30-day sweep /
+    # Empty Bin. Both None for a live message.
+    deleted_at: datetime.datetime | None = None
+    purged_at: datetime.datetime | None = None
     # Populated by the service, not `from_attributes` (recipients/attachments
     # live in separate tables) — see MailboxService.get_thread.
     to: list[MailRecipientOut] = []
@@ -174,3 +179,15 @@ class MailForwardIn(BaseModel):
     body_text: str | None = None
     draft: bool = False
     scheduled_at: datetime.datetime | None = None
+
+
+# ---------------------------------------------------------------------------
+# Bin lifecycle — EPIC-28, STORY-082
+# ---------------------------------------------------------------------------
+
+
+class MailBinEmptyOut(BaseModel):
+    """Response for ``POST /mail/bin/empty`` — the number of messages that
+    had ``purged_at`` set (rows remain in the database, D4)."""
+
+    purged: int

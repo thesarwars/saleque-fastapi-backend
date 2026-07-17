@@ -26,6 +26,7 @@ EXPECTED_ORDER = [
     "csv.import_completed",
     "csv.import_failed",
     "mail.message_received",
+    "mail.scheduled_send_failed",
 ]
 
 EXPECTED_DEFAULTS = {
@@ -72,6 +73,7 @@ _PRODUCES_NOTIFICATIONS_KINDS = {
     "csv.import_completed",
     "csv.import_failed",
     "mail.message_received",
+    "mail.scheduled_send_failed",
 }
 
 
@@ -149,6 +151,7 @@ def test_system_kinds() -> None:
         "ai.credits_low",
         "calendar.disconnected",
         "mail.message_received",
+        "mail.scheduled_send_failed",
     ):
         assert EVENT_KINDS[kind]["category"] == "system"
 
@@ -173,6 +176,7 @@ def test_event_kinds_for_category_system() -> None:
         "csv.import_completed",
         "csv.import_failed",
         "mail.message_received",
+        "mail.scheduled_send_failed",
     }
 
 
@@ -205,6 +209,7 @@ def test_filter_to_event_kinds_system() -> None:
         "csv.import_completed",
         "csv.import_failed",
         "mail.message_received",
+        "mail.scheduled_send_failed",
     }
 
 
