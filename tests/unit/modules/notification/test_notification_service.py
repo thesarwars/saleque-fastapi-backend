@@ -358,6 +358,7 @@ class TestNotificationServiceFeed:
             "csv.import_completed",
             "csv.import_failed",
             "mail.message_received",
+            "mail.scheduled_send_failed",
         }
 
     @pytest.mark.asyncio
