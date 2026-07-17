@@ -18,7 +18,7 @@ import uuid
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from sqlalchemy import and_, exists, func, or_, select, text
+from sqlalchemy import and_, delete, exists, func, or_, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql import ColumnElement
@@ -220,6 +220,7 @@ class MailboxRepository:
         sent_at: datetime.datetime | None = None,
         received_at: datetime.datetime | None = None,
         scheduled_at: datetime.datetime | None = None,
+        send_error: str | None = None,
         recipients: Sequence[Mapping[str, Any]] = (),
     ) -> MailMessage | None:
         """Insert one message; no-ops (returns ``None``) on duplicate ``rfc_message_id``.
@@ -263,6 +264,7 @@ class MailboxRepository:
             "sent_at": sent_at,
             "received_at": received_at,
             "scheduled_at": scheduled_at,
+            "send_error": send_error,
             "created_at": now,
             "updated_at": now,
         }
@@ -339,6 +341,153 @@ class MailboxRepository:
         self._session.add_all(rows)
         await self._session.flush()
         return rows
+
+    async def replace_recipients(
+        self,
+        *,
+        message_id: uuid.UUID,
+        owner_user_id: uuid.UUID,
+        recipients: Sequence[Mapping[str, Any]],
+    ) -> list[MailRecipient]:
+        """Delete-then-bulk-insert *message_id*'s recipient rows (STORY-079 draft
+        re-save / retry-send — the request always carries the FULL to/cc/bcc
+        list, so recipients are replaced wholesale rather than diffed).
+        Recipient rows carry no identity of their own and aren't covered by
+        the no-hard-delete rule (that governs the message/thread rows
+        themselves, which this never touches) — mirrors the CASCADE
+        semantics already documented on ``mail_recipients``.
+        """
+        await self._session.execute(
+            delete(MailRecipient).where(MailRecipient.message_id == message_id)
+        )
+        return await self.bulk_insert_recipients(
+            message_id=message_id, owner_user_id=owner_user_id, recipients=recipients
+        )
+
+    # ------------------------------------------------------------------
+    # Message lookup — single row, owner-scoped
+    # ------------------------------------------------------------------
+
+    async def get_message_for_owner(
+        self, *, message_id: uuid.UUID, owner_user_id: uuid.UUID
+    ) -> MailMessage | None:
+        """Return *message_id* if owned by *owner_user_id* and not purged, else ``None``.
+
+        Shared by STORY-079 compose (draft edit target) and reply/forward
+        (source message lookup) — same live-row shape as
+        :meth:`update_message_flags`'s lookup.
+        """
+        result = await self._session.execute(
+            select(MailMessage).where(
+                MailMessage.id == message_id,
+                MailMessage.owner_user_id == owner_user_id,
+                MailMessage.purged_at.is_(None),
+            )
+        )
+        return result.scalar_one_or_none()
+
+    # ------------------------------------------------------------------
+    # Outbound compose — insert-or-update-in-place (STORY-079)
+    # ------------------------------------------------------------------
+
+    async def save_outbound_message(
+        self,
+        *,
+        message_id: uuid.UUID | None,
+        thread_id: uuid.UUID,
+        organization_id: uuid.UUID,
+        workspace_id: uuid.UUID,
+        owner_user_id: uuid.UUID,
+        folder: str,
+        from_email: str,
+        from_name: str | None,
+        subject: str,
+        body_html: str | None,
+        body_text: str | None,
+        snippet: str,
+        rfc_message_id: str | None,
+        in_reply_to: str | None,
+        references_header: str | None,
+        email_setup_id: uuid.UUID | None,
+        sent_at: datetime.datetime | None,
+        scheduled_at: datetime.datetime | None,
+        send_error: str | None,
+        recipients: Sequence[Mapping[str, Any]],
+    ) -> MailMessage | None:
+        """Insert a new outbound (drafts/scheduled/sent) message, or update
+        *message_id* in place when given — STORY-079 draft re-save / retry-send
+        never creates a duplicate row. Always ``direction='outbound'``,
+        ``is_read=True`` (``mail_messages.md``: outbound rows default true,
+        set by the service). Recipients are always replaced wholesale (the
+        request always carries the full to/cc/bcc list). Returns ``None``
+        when *message_id* is given but doesn't resolve to a live row owned by
+        *owner_user_id* (caller raises 404) — or, on the insert path, on the
+        same ``rfc_message_id`` dedupe no-op :meth:`insert_message` already
+        defines.
+        """
+        now = datetime.datetime.now(datetime.UTC)
+
+        if message_id is None:
+            return await self.insert_message(
+                thread_id=thread_id,
+                organization_id=organization_id,
+                workspace_id=workspace_id,
+                owner_user_id=owner_user_id,
+                direction="outbound",
+                folder=folder,
+                from_email=from_email,
+                email_setup_id=email_setup_id,
+                from_name=from_name,
+                subject=subject,
+                body_html=body_html,
+                body_text=body_text,
+                snippet=snippet,
+                rfc_message_id=rfc_message_id,
+                in_reply_to=in_reply_to,
+                references_header=references_header,
+                is_read=True,
+                sent_at=sent_at,
+                scheduled_at=scheduled_at,
+                send_error=send_error,
+                recipients=recipients,
+            )
+
+        message = await self.get_message_for_owner(
+            message_id=message_id, owner_user_id=owner_user_id
+        )
+        if message is None:
+            return None
+
+        message.thread_id = thread_id
+        message.folder = folder
+        message.from_email = from_email
+        message.from_name = from_name
+        message.email_setup_id = email_setup_id
+        message.subject = subject
+        message.body_html = body_html
+        message.body_text = body_text
+        message.snippet = snippet
+        message.rfc_message_id = rfc_message_id
+        message.in_reply_to = in_reply_to
+        message.references_header = references_header
+        message.is_read = True
+        message.sent_at = sent_at
+        message.scheduled_at = scheduled_at
+        message.send_error = send_error
+        message.updated_at = now
+
+        await self.replace_recipients(
+            message_id=message.id, owner_user_id=owner_user_id, recipients=recipients
+        )
+
+        thread = await self._session.get(MailThread, thread_id)
+        if thread is not None:
+            thread.snippet = snippet
+            thread.last_message_at = sent_at or now
+            thread.updated_at = now
+
+        await self._session.flush()
+        return message
 
     # ------------------------------------------------------------------
     # Folder counts — ONE grouped query

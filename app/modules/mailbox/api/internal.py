@@ -1,11 +1,15 @@
-"""Internal API for the mailbox read surface — EPIC-28, STORY-078.
+"""Internal API for the mailbox surface — EPIC-28, STORY-078 (read) + STORY-079
+(compose/reply/forward/drafts).
 
 Routes
 ------
-GET   /api/internal/mail/folders            folder totals + unread counts   (JWT)
-GET   /api/internal/mail/threads             numbered-page thread listing    (JWT)
-GET   /api/internal/mail/threads/{id}         thread detail (messages)        (JWT)
-PATCH /api/internal/mail/messages/{id}        toggle is_read / is_important   (JWT)
+GET   /api/internal/mail/folders                  folder totals + unread counts   (JWT)
+GET   /api/internal/mail/threads                   numbered-page thread listing    (JWT)
+GET   /api/internal/mail/threads/{id}              thread detail (messages)        (JWT)
+PATCH /api/internal/mail/messages/{id}             toggle is_read / is_important   (JWT)
+POST  /api/internal/mail/messages                  compose/send/draft/schedule     (JWT)
+POST  /api/internal/mail/messages/{id}/reply       reply / reply-all               (JWT)
+POST  /api/internal/mail/messages/{id}/forward     forward                         (JWT)
 
 Every route is guarded by ``get_current_user`` ONLY — the mailbox is a
 per-user, spans-all-workspaces resource (mirrors ``email-setup`` /
@@ -13,6 +17,13 @@ per-user, spans-all-workspaces resource (mirrors ``email-setup`` /
 (user-keyed) plus the repository's explicit ``owner_user_id`` scoping
 enforce isolation. Any id not visible to the caller — wrong owner or
 unknown — raises 404 (never 403), so cross-user probing learns nothing.
+
+Compose/reply/forward additionally depend on ``get_access_claims`` to
+attach the caller's ACTING organization/workspace to newly-created
+``mail_threads``/``mail_messages`` rows (the mailbox is user-global, but
+those two columns exist for quota/billing attribution — see
+``app.modules.mailbox.models`` and the EPIC-28 risk note: "compose attaches
+in the acting workspace").
 
 Router registration note: this router is included from
 ``app/api/internal.py`` (the module-router aggregation seam), NOT from
@@ -26,16 +37,20 @@ from __future__ import annotations
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.dependencies import get_current_user, get_db
+from app.core.dependencies import get_access_claims, get_current_user, get_db
+from app.core.security import AccessClaims
 from app.modules.auth.models import User
 from app.modules.mailbox.schemas import (
     FolderName,
+    MailComposeIn,
     MailFolderCountsOut,
+    MailForwardIn,
     MailMessageOut,
     MailMessagePatchIn,
+    MailReplyIn,
     MailThreadDetailOut,
     MailThreadListOut,
     ReadFilter,
@@ -98,6 +113,78 @@ async def update_message_flags(
         owner_user_id=user.id,
         is_read=payload.is_read,
         is_important=payload.is_important,
+    )
+    await session.commit()
+    return result
+
+
+@router.post("/messages", response_model=MailMessageOut, status_code=status.HTTP_201_CREATED)
+async def compose_message(
+    payload: MailComposeIn,
+    user: Annotated[User, Depends(get_current_user)],
+    claims: Annotated[AccessClaims, Depends(get_access_claims)],
+    session: Annotated[AsyncSession, Depends(get_db)],
+) -> MailMessageOut:
+    svc = MailboxService(session)
+    result = await svc.compose(
+        payload,
+        owner_user_id=user.id,
+        organization_id=uuid.UUID(claims.org_id),
+        workspace_id=uuid.UUID(claims.workspace_id),
+        fallback_email=user.email,
+        fallback_name=user.full_name,
+    )
+    await session.commit()
+    return result
+
+
+@router.post(
+    "/messages/{message_id}/reply",
+    response_model=MailMessageOut,
+    status_code=status.HTTP_201_CREATED,
+)
+async def reply_message(
+    message_id: uuid.UUID,
+    payload: MailReplyIn,
+    user: Annotated[User, Depends(get_current_user)],
+    claims: Annotated[AccessClaims, Depends(get_access_claims)],
+    session: Annotated[AsyncSession, Depends(get_db)],
+) -> MailMessageOut:
+    svc = MailboxService(session)
+    result = await svc.reply(
+        message_id,
+        payload,
+        owner_user_id=user.id,
+        organization_id=uuid.UUID(claims.org_id),
+        workspace_id=uuid.UUID(claims.workspace_id),
+        fallback_email=user.email,
+        fallback_name=user.full_name,
+    )
+    await session.commit()
+    return result
+
+
+@router.post(
+    "/messages/{message_id}/forward",
+    response_model=MailMessageOut,
+    status_code=status.HTTP_201_CREATED,
+)
+async def forward_message(
+    message_id: uuid.UUID,
+    payload: MailForwardIn,
+    user: Annotated[User, Depends(get_current_user)],
+    claims: Annotated[AccessClaims, Depends(get_access_claims)],
+    session: Annotated[AsyncSession, Depends(get_db)],
+) -> MailMessageOut:
+    svc = MailboxService(session)
+    result = await svc.forward(
+        message_id,
+        payload,
+        owner_user_id=user.id,
+        organization_id=uuid.UUID(claims.org_id),
+        workspace_id=uuid.UUID(claims.workspace_id),
+        fallback_email=user.email,
+        fallback_name=user.full_name,
     )
     await session.commit()
     return result

@@ -1,16 +1,29 @@
-"""Service layer for the mailbox read API — EPIC-28, STORY-078.
+"""Service layer for the mailbox module — EPIC-28, STORY-078 (read) + STORY-079
+(compose/reply/forward/drafts).
 
 Every method is scoped by ``owner_user_id`` (defence-in-depth under RLS,
 matching ``MailboxRepository``'s convention). Any id not visible to the
 caller (wrong owner, or unknown) raises ``E_NOT_FOUND`` (404) — never a 403,
 so cross-user probing can't distinguish "exists, not yours" from "doesn't
 exist" (STORY-078 acceptance criteria).
+
+Compose/reply/forward (STORY-079) call ``EmailSetupService`` for the
+owner's outbound identity and the actual SMTP send — always via a
+lazy in-function import (module-boundary rule: consume another module only
+through its ``service.py``, imported lazily to avoid an import cycle at
+package-load time). An SMTP send failure never loses the message: it is
+persisted to Drafts with ``send_error`` set and returned normally (never
+raised as an HTTP error) so the caller always gets back a saved row.
 """
 
 from __future__ import annotations
 
+import datetime
+import html as _html
+import re
 import uuid
 from collections.abc import Sequence
+from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -21,15 +34,104 @@ from app.modules.mailbox.models import MailMessage, MailRecipient
 from app.modules.mailbox.repository import ALL_FOLDERS, MailboxRepository
 from app.modules.mailbox.schemas import (
     FolderCountOut,
+    MailComposeIn,
     MailFolderCountsOut,
+    MailForwardIn,
     MailMessageOut,
     MailRecipientOut,
+    MailReplyIn,
     MailThreadDetailOut,
     MailThreadListItemOut,
     MailThreadListOut,
 )
 
 _EMPTY_COUNT = {"total": 0, "unread": 0}
+
+# Basic RFC-ish address shape — good enough to catch typos server-side
+# without pulling in a full RFC 5322 parser (STORY-079 acceptance criteria).
+_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+_TAG_RE = re.compile(r"<[^>]+>")
+
+
+def _validate_addresses(field: str, addresses: list[str]) -> None:
+    """Raise ``E_VALIDATION`` (422) naming *field* on the first malformed address."""
+    for address in addresses:
+        if not _EMAIL_RE.match((address or "").strip()):
+            raise AppError(
+                "E_VALIDATION",
+                f"Invalid email address in {field!r}: {address!r}",
+                status_code=422,
+            )
+
+
+def _dedup_preserve_order(addresses: list[str]) -> list[str]:
+    seen: set[str] = set()
+    result: list[str] = []
+    for address in addresses:
+        key = address.lower()
+        if key not in seen:
+            seen.add(key)
+            result.append(address)
+    return result
+
+
+def _recipient_rows(*, to: list[str], cc: list[str], bcc: list[str]) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    for kind, addresses in (("to", to), ("cc", cc), ("bcc", bcc)):
+        for position, address in enumerate(addresses):
+            rows.append({"kind": kind, "email": address, "position": position})
+    return rows
+
+
+def _plain_snippet(
+    body_text: str | None, body_html: str | None, *, max_len: int = 200
+) -> str:
+    source = body_text if body_text else _TAG_RE.sub(" ", body_html or "")
+    return " ".join(source.split())[:max_len]
+
+
+def _ensure_prefix(subject: str, prefix: str) -> str:
+    """Prefix *subject* with ``"{prefix}: "`` unless it already carries it."""
+    if re.match(rf"^\s*{re.escape(prefix)}\s*:", subject or "", re.IGNORECASE):
+        return subject
+    return f"{prefix}: {subject}".strip()
+
+
+def _msgid_chain(*headers: str | None) -> list[str]:
+    """Whitespace-split + de-duplicate RFC ``Message-ID`` tokens, order preserved.
+
+    A local copy of the same rule ``MailboxRepository._extract_message_ids``
+    applies for thread resolution — kept independent since that helper is
+    module-private to ``repository.py``.
+    """
+    ids: list[str] = []
+    seen: set[str] = set()
+    for header in headers:
+        if not header:
+            continue
+        for token in header.split():
+            if token not in seen:
+                seen.add(token)
+                ids.append(token)
+    return ids
+
+
+def _forward_quote(source: MailMessage) -> tuple[str, str]:
+    """Build the ``---------- Forwarded message ----------`` HTML + text blocks."""
+    sender = f"{source.from_name} <{source.from_email}>" if source.from_name else source.from_email
+    header_lines = [
+        f"From: {sender}",
+        f"Date: {source.created_at.isoformat()}",
+        f"Subject: {source.subject}",
+    ]
+    text_block = "\n".join(
+        ["---------- Forwarded message ----------", *header_lines, "", source.body_text or ""]
+    )
+    html_header = "<br/>".join(_html.escape(line) for line in header_lines)
+    html_body = source.body_html or f"<p>{_html.escape(source.body_text or '')}</p>"
+    html_block = f"<p>---------- Forwarded message ----------</p><p>{html_header}</p>{html_body}"
+    return html_block, text_block
 
 
 class MailboxService:
@@ -165,5 +267,405 @@ class MailboxService:
 
         recipients_by_message = await self._repo.list_recipients_for_messages(
             message_ids=[message.id], owner_user_id=owner_user_id
+        )
+        return await self._to_message_out(message, recipients_by_message.get(message.id, []))
+
+    # ------------------------------------------------------------------
+    # POST /mail/messages — compose/send/draft/schedule — STORY-079
+    # ------------------------------------------------------------------
+
+    async def compose(
+        self,
+        payload: MailComposeIn,
+        *,
+        owner_user_id: uuid.UUID,
+        organization_id: uuid.UUID,
+        workspace_id: uuid.UUID,
+        fallback_email: str,
+        fallback_name: str | None,
+    ) -> MailMessageOut:
+        """Compose a new message, or re-save/send an existing draft in place.
+
+        ``draft=true`` always wins over ``scheduled_at`` (a draft is never
+        sent). Re-saving the same ``payload.id`` updates that row rather than
+        inserting a duplicate; the id must belong to a live drafts/scheduled
+        row owned by the caller (404 otherwise, 422 if it's already sent).
+        """
+        _validate_addresses("to", payload.to)
+        _validate_addresses("cc", payload.cc)
+        _validate_addresses("bcc", payload.bcc)
+
+        existing: MailMessage | None = None
+        if payload.id is not None:
+            existing = await self._repo.get_message_for_owner(
+                message_id=payload.id, owner_user_id=owner_user_id
+            )
+            if existing is None:
+                raise AppError("E_NOT_FOUND", "Draft not found", status_code=404)
+            if existing.folder not in ("drafts", "scheduled"):
+                raise AppError(
+                    "E_VALIDATION", "Only drafts can be edited", status_code=422
+                )
+
+        if not payload.draft and not payload.to:
+            raise AppError(
+                "E_VALIDATION", "to must include at least one recipient", status_code=422
+            )
+
+        setup, from_email, from_name = await self._resolve_identity(
+            owner_user_id=owner_user_id,
+            fallback_email=fallback_email,
+            fallback_name=fallback_name,
+        )
+
+        thread = await self._repo.resolve_or_create_thread(
+            organization_id=organization_id,
+            workspace_id=workspace_id,
+            owner_user_id=owner_user_id,
+            subject=payload.subject,
+            counterpart_email=payload.to[0] if payload.to else None,
+            thread_id=existing.thread_id if existing is not None else payload.thread_id,
+        )
+
+        return await self._finalize_outbound(
+            message_id=existing.id if existing is not None else None,
+            thread_id=thread.id,
+            organization_id=organization_id,
+            workspace_id=workspace_id,
+            owner_user_id=owner_user_id,
+            subject=payload.subject,
+            body_html=payload.body_html,
+            body_text=payload.body_text,
+            to=payload.to,
+            cc=payload.cc,
+            bcc=payload.bcc,
+            draft=payload.draft,
+            scheduled_at=payload.scheduled_at if not payload.draft else None,
+            in_reply_to=None,
+            references_header=None,
+            setup=setup,
+            from_email=from_email,
+            from_name=from_name,
+        )
+
+    # ------------------------------------------------------------------
+    # POST /mail/messages/{id}/reply — STORY-079
+    # ------------------------------------------------------------------
+
+    async def reply(
+        self,
+        message_id: uuid.UUID,
+        payload: MailReplyIn,
+        *,
+        owner_user_id: uuid.UUID,
+        organization_id: uuid.UUID,
+        workspace_id: uuid.UUID,
+        fallback_email: str,
+        fallback_name: str | None,
+    ) -> MailMessageOut:
+        """Reply (or reply-all) to *message_id*, joining its thread.
+
+        Single reply targets the source's sender only; ``reply_all`` adds the
+        source's original To (minus the caller's own resolved identity) and
+        preserves its Cc verbatim. ``In-Reply-To``/``References`` are derived
+        from the source message — never client-supplied.
+        """
+        source = await self._repo.get_message_for_owner(
+            message_id=message_id, owner_user_id=owner_user_id
+        )
+        if source is None:
+            raise AppError("E_NOT_FOUND", "Message not found", status_code=404)
+
+        setup, from_email, from_name = await self._resolve_identity(
+            owner_user_id=owner_user_id,
+            fallback_email=fallback_email,
+            fallback_name=fallback_name,
+        )
+
+        recipients_by_message = await self._repo.list_recipients_for_messages(
+            message_ids=[source.id], owner_user_id=owner_user_id
+        )
+        source_recipients = recipients_by_message.get(source.id, [])
+
+        to_list = [source.from_email]
+        cc_list: list[str] = []
+        if payload.reply_all:
+            original_to = [
+                r.email
+                for r in source_recipients
+                if r.kind == "to" and r.email.lower() != from_email.lower()
+            ]
+            to_list = _dedup_preserve_order([source.from_email, *original_to])
+            cc_list = [r.email for r in source_recipients if r.kind == "cc"]
+
+        subject = _ensure_prefix(source.subject, "Re")
+        references_chain = _msgid_chain(source.references_header, source.rfc_message_id)
+        references_header = " ".join(references_chain) if references_chain else None
+
+        thread = await self._repo.resolve_or_create_thread(
+            organization_id=organization_id,
+            workspace_id=workspace_id,
+            owner_user_id=owner_user_id,
+            subject=subject,
+            counterpart_email=None,
+            thread_id=source.thread_id,
+        )
+
+        return await self._finalize_outbound(
+            message_id=None,
+            thread_id=thread.id,
+            organization_id=organization_id,
+            workspace_id=workspace_id,
+            owner_user_id=owner_user_id,
+            subject=subject,
+            body_html=payload.body_html,
+            body_text=payload.body_text,
+            to=to_list,
+            cc=cc_list,
+            bcc=[],
+            draft=payload.draft,
+            scheduled_at=payload.scheduled_at if not payload.draft else None,
+            in_reply_to=source.rfc_message_id,
+            references_header=references_header,
+            setup=setup,
+            from_email=from_email,
+            from_name=from_name,
+        )
+
+    # ------------------------------------------------------------------
+    # POST /mail/messages/{id}/forward — STORY-079
+    # ------------------------------------------------------------------
+
+    async def forward(
+        self,
+        message_id: uuid.UUID,
+        payload: MailForwardIn,
+        *,
+        owner_user_id: uuid.UUID,
+        organization_id: uuid.UUID,
+        workspace_id: uuid.UUID,
+        fallback_email: str,
+        fallback_name: str | None,
+    ) -> MailMessageOut:
+        """Forward *message_id* to caller-supplied recipients in a brand-new thread.
+
+        ``counterpart_email=None`` on the thread resolution call skips both
+        the header-match and subject+counterpart fallback steps, so a
+        forward is guaranteed to land in a NEW thread, never the source's.
+        Attachment re-linking is explicitly out of scope here (T7b).
+        """
+        source = await self._repo.get_message_for_owner(
+            message_id=message_id, owner_user_id=owner_user_id
+        )
+        if source is None:
+            raise AppError("E_NOT_FOUND", "Message not found", status_code=404)
+
+        _validate_addresses("to", payload.to)
+        _validate_addresses("cc", payload.cc)
+        _validate_addresses("bcc", payload.bcc)
+        if not payload.draft and not payload.to:
+            raise AppError(
+                "E_VALIDATION", "to must include at least one recipient", status_code=422
+            )
+
+        setup, from_email, from_name = await self._resolve_identity(
+            owner_user_id=owner_user_id,
+            fallback_email=fallback_email,
+            fallback_name=fallback_name,
+        )
+
+        subject = _ensure_prefix(source.subject, "Fwd")
+        quoted_html, quoted_text = _forward_quote(source)
+        body_html = f"{payload.body_html}<br/>{quoted_html}" if payload.body_html else quoted_html
+        body_text = (
+            f"{payload.body_text}\n\n{quoted_text}" if payload.body_text else quoted_text
+        )
+
+        thread = await self._repo.resolve_or_create_thread(
+            organization_id=organization_id,
+            workspace_id=workspace_id,
+            owner_user_id=owner_user_id,
+            subject=subject,
+            counterpart_email=None,
+            thread_id=None,
+        )
+
+        return await self._finalize_outbound(
+            message_id=None,
+            thread_id=thread.id,
+            organization_id=organization_id,
+            workspace_id=workspace_id,
+            owner_user_id=owner_user_id,
+            subject=subject,
+            body_html=body_html,
+            body_text=body_text,
+            to=payload.to,
+            cc=payload.cc,
+            bcc=payload.bcc,
+            draft=payload.draft,
+            scheduled_at=payload.scheduled_at if not payload.draft else None,
+            in_reply_to=None,
+            references_header=None,
+            setup=setup,
+            from_email=from_email,
+            from_name=from_name,
+        )
+
+    # ------------------------------------------------------------------
+    # Shared compose/reply/forward internals
+    # ------------------------------------------------------------------
+
+    async def _resolve_identity(
+        self,
+        *,
+        owner_user_id: uuid.UUID,
+        fallback_email: str,
+        fallback_name: str | None,
+    ) -> tuple[Any | None, str, str | None]:
+        """Resolve the "from" identity: the owner's saved email setup when one
+        exists (any state — drafting doesn't require SMTP to be enabled),
+        else *fallback_email*/*fallback_name* (the caller's account email —
+        supplied by the API layer from ``get_current_user``). This is also
+        "self" for reply-all's To-minus-self computation — module boundary:
+        ``EmailSetupService``, lazy import.
+        """
+        from app.modules.email_setup.service import EmailSetupService
+
+        setup = await EmailSetupService(self._session).get(user_id=owner_user_id)
+        if setup is not None:
+            return setup, setup.email_address, setup.display_name
+        return None, fallback_email, fallback_name
+
+    async def _finalize_outbound(
+        self,
+        *,
+        message_id: uuid.UUID | None,
+        thread_id: uuid.UUID,
+        organization_id: uuid.UUID,
+        workspace_id: uuid.UUID,
+        owner_user_id: uuid.UUID,
+        subject: str,
+        body_html: str | None,
+        body_text: str | None,
+        to: list[str],
+        cc: list[str],
+        bcc: list[str],
+        draft: bool,
+        scheduled_at: datetime.datetime | None,
+        in_reply_to: str | None,
+        references_header: str | None,
+        setup: Any | None,
+        from_email: str,
+        from_name: str | None,
+    ) -> MailMessageOut:
+        """Persist as Drafts/Scheduled, or send now via ``EmailSetupService`` and
+        persist as Sent. An SMTP send failure persists the row to Drafts with
+        ``send_error`` set and returns it normally — the message is never
+        lost and the caller always gets a saved row back (STORY-079).
+        """
+        recipients = _recipient_rows(to=to, cc=cc, bcc=bcc)
+        snippet = _plain_snippet(body_text, body_html)
+        email_setup_id = setup.id if setup is not None else None
+
+        if draft or scheduled_at is not None:
+            message = await self._repo.save_outbound_message(
+                message_id=message_id,
+                thread_id=thread_id,
+                organization_id=organization_id,
+                workspace_id=workspace_id,
+                owner_user_id=owner_user_id,
+                folder="drafts" if draft else "scheduled",
+                from_email=from_email,
+                from_name=from_name,
+                subject=subject,
+                body_html=body_html,
+                body_text=body_text,
+                snippet=snippet,
+                rfc_message_id=None,
+                in_reply_to=in_reply_to,
+                references_header=references_header,
+                email_setup_id=email_setup_id,
+                sent_at=None,
+                scheduled_at=None if draft else scheduled_at,
+                send_error=None,
+                recipients=recipients,
+            )
+            return await self._to_saved_out(message)
+
+        if setup is None or not setup.is_enabled or not setup.smtp_host:
+            raise AppError(
+                "E_VALIDATION",
+                "Configure outgoing mail in Settings → Email Account",
+                status_code=422,
+            )
+
+        from app.modules.email_setup.service import EmailSetupService
+
+        try:
+            rfc_message_id = await EmailSetupService(self._session).send_email(
+                user_id=owner_user_id,
+                to=to,
+                cc=cc or None,
+                bcc=bcc or None,
+                subject=subject,
+                html_body=body_html or "",
+                text_body=body_text,
+                in_reply_to=in_reply_to,
+                references=_msgid_chain(references_header) or None,
+            )
+        except Exception as exc:  # noqa: BLE001 — persisted as send_error, message never lost
+            message = await self._repo.save_outbound_message(
+                message_id=message_id,
+                thread_id=thread_id,
+                organization_id=organization_id,
+                workspace_id=workspace_id,
+                owner_user_id=owner_user_id,
+                folder="drafts",
+                from_email=from_email,
+                from_name=from_name,
+                subject=subject,
+                body_html=body_html,
+                body_text=body_text,
+                snippet=snippet,
+                rfc_message_id=None,
+                in_reply_to=in_reply_to,
+                references_header=references_header,
+                email_setup_id=email_setup_id,
+                sent_at=None,
+                scheduled_at=None,
+                send_error=str(exc),
+                recipients=recipients,
+            )
+            return await self._to_saved_out(message)
+
+        message = await self._repo.save_outbound_message(
+            message_id=message_id,
+            thread_id=thread_id,
+            organization_id=organization_id,
+            workspace_id=workspace_id,
+            owner_user_id=owner_user_id,
+            folder="sent",
+            from_email=from_email,
+            from_name=from_name,
+            subject=subject,
+            body_html=body_html,
+            body_text=body_text,
+            snippet=snippet,
+            rfc_message_id=rfc_message_id,
+            in_reply_to=in_reply_to,
+            references_header=references_header,
+            email_setup_id=email_setup_id,
+            sent_at=datetime.datetime.now(datetime.UTC),
+            scheduled_at=None,
+            send_error=None,
+            recipients=recipients,
+        )
+        return await self._to_saved_out(message)
+
+    async def _to_saved_out(self, message: MailMessage | None) -> MailMessageOut:
+        if message is None:
+            raise AppError("E_NOT_FOUND", "Draft not found", status_code=404)
+        recipients_by_message = await self._repo.list_recipients_for_messages(
+            message_ids=[message.id], owner_user_id=message.owner_user_id
         )
         return await self._to_message_out(message, recipients_by_message.get(message.id, []))

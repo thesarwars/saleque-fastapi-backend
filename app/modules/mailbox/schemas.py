@@ -76,6 +76,7 @@ class MailMessageOut(BaseModel):
     is_important: bool
     has_attachments: bool
     importance: str | None = None
+    send_error: str | None = None
     scheduled_at: datetime.datetime | None = None
     sent_at: datetime.datetime | None = None
     received_at: datetime.datetime | None = None
@@ -103,3 +104,64 @@ class MailThreadDetailOut(BaseModel):
 class MailMessagePatchIn(BaseModel):
     is_read: bool | None = None
     is_important: bool | None = None
+
+
+# ---------------------------------------------------------------------------
+# Compose / reply / forward — EPIC-28, STORY-079
+# ---------------------------------------------------------------------------
+
+
+class MailComposeIn(BaseModel):
+    """Body for ``POST /mail/messages``.
+
+    ``id``, when set, must reference one of the caller's own live
+    ``drafts``/``scheduled`` messages — the row is updated in place (no
+    duplicate) rather than inserted fresh; omit it for a brand-new compose.
+    ``draft=true`` always wins over ``scheduled_at`` (a draft is never sent
+    or scheduled). Recipients are plain address strings, validated
+    server-side (``MailboxService``) — display names aren't accepted here.
+    """
+
+    id: uuid.UUID | None = None
+    to: list[str] = []
+    cc: list[str] = []
+    bcc: list[str] = []
+    subject: str = ""
+    body_html: str = ""
+    body_text: str | None = None
+    thread_id: uuid.UUID | None = None
+    draft: bool = False
+    scheduled_at: datetime.datetime | None = None
+
+
+class MailReplyIn(BaseModel):
+    """Body for ``POST /mail/messages/{id}/reply``.
+
+    Recipients are computed server-side from the source message
+    (``MailboxService.reply``) — single reply targets the sender only;
+    ``reply_all`` adds the source's original To (minus the caller) and
+    preserves its Cc. There is no client-supplied recipient list here.
+    """
+
+    reply_all: bool = False
+    body_html: str = ""
+    body_text: str | None = None
+    draft: bool = False
+    scheduled_at: datetime.datetime | None = None
+
+
+class MailForwardIn(BaseModel):
+    """Body for ``POST /mail/messages/{id}/forward``.
+
+    Unlike reply, forward recipients are always caller-supplied (forwarding
+    to someone new is the whole point) — validated the same way
+    ``MailComposeIn.to/cc/bcc`` are.
+    """
+
+    to: list[str] = []
+    cc: list[str] = []
+    bcc: list[str] = []
+    body_html: str = ""
+    body_text: str | None = None
+    draft: bool = False
+    scheduled_at: datetime.datetime | None = None

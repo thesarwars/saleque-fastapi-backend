@@ -64,6 +64,27 @@ test_connection (smtplib/imaplib fully mocked — no real network)
 fetch_recent
 21. Falls back to POP3 (newest-first via poplib) when only POP3 is
     configured; still 422 when NO inbound section is configured.
+
+fetch_since (STORY-081 T9 — raw RFC822 + UID/UIDL primitives, not display
+dicts; fetch_recent above is untouched)
+21b. IMAP: only UIDs greater than the watermark's last_uid are fetched (UID
+    SEARCH/UID FETCH, not sequence numbers); the mailbox's current
+    UIDVALIDITY is always surfaced on the result.
+21c. IMAP: a UIDVALIDITY change relative to the watermark is signalled via
+    uid_validity_changed=True and re-fetches from UID 1 (never silently
+    dropped).
+21d. POP3: UIDL set-diff returns only messages whose uidl is NOT already in
+    the watermark's seen_uidls; DELE is never called on the mock.
+21e. A watermark of the wrong type for the configured protocol -> 422.
+
+send_email (smtplib fully mocked — no real network)
+22. cc is on the message headers, bcc is NOT, and the SMTP envelope
+    (to_addrs) includes to+cc+bcc; a Message-ID is generated and returned,
+    matching the header on the sent message.
+23. in_reply_to/references are set as In-Reply-To/References headers when
+    provided.
+24. attachments produce a multipart message with an attachment part
+    carrying the given filename/mime type/bytes.
 """
 
 from __future__ import annotations
@@ -71,6 +92,7 @@ from __future__ import annotations
 import datetime
 import uuid
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -78,7 +100,11 @@ from app.core.config import Settings
 from app.core.exceptions import AppError
 from app.integrations.token_crypto import TokenCrypto
 from app.modules.email_setup.schemas import EmailSetupUpsert
-from app.modules.email_setup.service import EmailSetupService
+from app.modules.email_setup.service import (
+    EmailSetupService,
+    ImapWatermark,
+    Pop3Watermark,
+)
 from cryptography.fernet import Fernet
 
 pytestmark = pytest.mark.asyncio
@@ -916,7 +942,7 @@ class TestSendEmailGuard:
 
         with pytest.raises(AppError) as exc_info:
             await svc.send_email(
-                user_id=uuid.uuid7(), to="a@b.com", subject="s", html_body="<p>hi</p>"
+                user_id=uuid.uuid7(), to=["a@b.com"], subject="s", html_body="<p>hi</p>"
             )
         assert exc_info.value.status_code == 422
         assert "SMTP" in exc_info.value.message
@@ -931,9 +957,110 @@ class TestSendEmailGuard:
 
         with pytest.raises(AppError) as exc_info:
             await svc.send_email(
-                user_id=uuid.uuid7(), to="a@b.com", subject="s", html_body="<p>hi</p>"
+                user_id=uuid.uuid7(), to=["a@b.com"], subject="s", html_body="<p>hi</p>"
             )
         assert exc_info.value.status_code == 422
+
+
+class TestSendEmail:
+    async def test_send_includes_cc_excludes_bcc_header_envelope_has_bcc(
+        self, mock_session: AsyncMock, settings: Settings
+    ) -> None:
+        svc = _make_service(mock_session, settings)
+        row = _row_with_real_ciphertext(settings, is_enabled=True)
+        svc._repo.get_active = AsyncMock(return_value=row)
+
+        mock_smtp = _mock_smtp_context()
+        sent_msg: dict[str, Any] = {}
+
+        def _capture_send_message(msg, **kwargs) -> None:
+            sent_msg["msg"] = msg
+            sent_msg["to_addrs"] = kwargs.get("to_addrs")
+
+        mock_smtp.send_message = MagicMock(side_effect=_capture_send_message)
+
+        with patch(f"{_SERVICE_MODULE}.smtplib.SMTP", return_value=mock_smtp):
+            message_id = await svc.send_email(
+                user_id=row.user_id,
+                to=["to1@example.com", "to2@example.com"],
+                cc=["cc@example.com"],
+                bcc=["bcc@example.com"],
+                subject="Hello",
+                html_body="<p>hi</p>",
+            )
+
+        sent = sent_msg["msg"]
+        assert sent["Cc"] == "cc@example.com"
+        assert sent["Bcc"] is None
+        assert sent_msg["to_addrs"] == [
+            "to1@example.com",
+            "to2@example.com",
+            "cc@example.com",
+            "bcc@example.com",
+        ]
+        assert message_id
+        assert sent["Message-ID"] == message_id
+
+    async def test_send_sets_threading_headers_when_provided(
+        self, mock_session: AsyncMock, settings: Settings
+    ) -> None:
+        svc = _make_service(mock_session, settings)
+        row = _row_with_real_ciphertext(settings, is_enabled=True)
+        svc._repo.get_active = AsyncMock(return_value=row)
+
+        mock_smtp = _mock_smtp_context()
+        sent_msg: dict[str, Any] = {}
+        mock_smtp.send_message = MagicMock(
+            side_effect=lambda msg, **kwargs: sent_msg.update(msg=msg)
+        )
+
+        with patch(f"{_SERVICE_MODULE}.smtplib.SMTP", return_value=mock_smtp):
+            await svc.send_email(
+                user_id=row.user_id,
+                to=["to@example.com"],
+                subject="Re: Hello",
+                html_body="<p>hi</p>",
+                in_reply_to="<original@example.com>",
+                references=["<a@example.com>", "<original@example.com>"],
+            )
+
+        sent = sent_msg["msg"]
+        assert sent["In-Reply-To"] == "<original@example.com>"
+        assert sent["References"] == "<a@example.com> <original@example.com>"
+
+    async def test_send_attaches_files(
+        self, mock_session: AsyncMock, settings: Settings
+    ) -> None:
+        svc = _make_service(mock_session, settings)
+        row = _row_with_real_ciphertext(settings, is_enabled=True)
+        svc._repo.get_active = AsyncMock(return_value=row)
+
+        mock_smtp = _mock_smtp_context()
+        sent_msg: dict[str, Any] = {}
+        mock_smtp.send_message = MagicMock(
+            side_effect=lambda msg, **kwargs: sent_msg.update(msg=msg)
+        )
+
+        with patch(f"{_SERVICE_MODULE}.smtplib.SMTP", return_value=mock_smtp):
+            message_id = await svc.send_email(
+                user_id=row.user_id,
+                to=["to@example.com"],
+                subject="With attachment",
+                html_body="<p>hi</p>",
+                attachments=[("report.pdf", "application/pdf", b"%PDF-fake-bytes")],
+            )
+
+        sent = sent_msg["msg"]
+        assert sent.is_multipart()
+        attachment_parts = [
+            part for part in sent.walk() if part.get_content_disposition() == "attachment"
+        ]
+        assert len(attachment_parts) == 1
+        attachment = attachment_parts[0]
+        assert attachment.get_filename() == "report.pdf"
+        assert attachment.get_content_type() == "application/pdf"
+        assert attachment.get_payload(decode=True) == b"%PDF-fake-bytes"
+        assert message_id
 
 
 class TestFetchRecentGuard:
@@ -1007,3 +1134,187 @@ class TestFetchRecentGuard:
         mock_pop3.dele.assert_not_called()  # never delete-on-download
         imap_ssl_cls.assert_not_called()
         imap_plain_cls.assert_not_called()
+
+
+# ===========================================================================
+# fetch_since (STORY-081 T9 — raw RFC822 + UID/UIDL primitives)
+# ===========================================================================
+
+
+def _imap_uid_side_effect(command: str, *args: Any):
+    """Mimics ``imaplib.IMAP4.uid('search'|'fetch', ...)`` for a mailbox
+    with UIDs 5, 6, 7 present. Server "UID start:*" range quirk included:
+    the search always echoes back UID 5 alongside anything >= start, so
+    fetch_since's client-side ``uid >= start`` filter is actually exercised.
+    """
+    if command == "search":
+        return "OK", [b"5 6 7"]
+    if command == "fetch":
+        uid = args[0]
+        return "OK", [(f"{uid} (RFC822 {{10}}".encode(), f"raw-bytes-{uid}".encode())]
+    raise AssertionError(f"unexpected uid command {command!r}")
+
+
+class TestFetchSince:
+    async def test_imap_only_fetches_uids_greater_than_watermark(
+        self, mock_session: AsyncMock, settings: Settings
+    ) -> None:
+        svc = _make_service(mock_session, settings)
+        crypto = TokenCrypto(settings.token_encryption_key)
+        row = _row(imap_password_encrypted=crypto.encrypt("SAVED-IMAP-PASSWORD"))
+        svc._repo.get_active = AsyncMock(return_value=row)
+
+        mock_imap = MagicMock()
+        mock_imap.response.return_value = ("UIDVALIDITY", [b"1000"])
+        mock_imap.uid = MagicMock(side_effect=_imap_uid_side_effect)
+
+        with patch(f"{_SERVICE_MODULE}.imaplib.IMAP4_SSL", return_value=mock_imap):
+            result = await svc.fetch_since(
+                user_id=row.user_id, watermark=ImapWatermark(uid_validity=1000, last_uid=5)
+            )
+
+        assert result.uid_validity == 1000
+        assert result.uid_validity_changed is False
+        assert [uid for uid, _raw in result.messages] == [6, 7]
+        assert dict(result.messages)[6] == b"raw-bytes-6"
+        mock_imap.login.assert_called_once_with("user@example.com", "SAVED-IMAP-PASSWORD")
+        # UID SEARCH starts strictly after the watermark, never sequence numbers.
+        mock_imap.uid.assert_any_call("search", None, "UID 6:*")
+
+    async def test_imap_uidvalidity_change_is_signalled_and_rescans_from_uid_1(
+        self, mock_session: AsyncMock, settings: Settings
+    ) -> None:
+        svc = _make_service(mock_session, settings)
+        crypto = TokenCrypto(settings.token_encryption_key)
+        row = _row(imap_password_encrypted=crypto.encrypt("SAVED-IMAP-PASSWORD"))
+        svc._repo.get_active = AsyncMock(return_value=row)
+
+        mock_imap = MagicMock()
+        mock_imap.response.return_value = ("UIDVALIDITY", [b"2000"])  # server reset -> new value
+        mock_imap.uid = MagicMock(side_effect=_imap_uid_side_effect)
+
+        with patch(f"{_SERVICE_MODULE}.imaplib.IMAP4_SSL", return_value=mock_imap):
+            result = await svc.fetch_since(
+                user_id=row.user_id, watermark=ImapWatermark(uid_validity=1000, last_uid=5)
+            )
+
+        assert result.uid_validity == 2000
+        assert result.uid_validity_changed is True
+        # Re-scans the whole mailbox rather than silently dropping anything.
+        assert [uid for uid, _raw in result.messages] == [5, 6, 7]
+        mock_imap.uid.assert_any_call("search", None, "UID 1:*")
+
+    async def test_imap_first_sync_no_prior_watermark_is_not_flagged_as_a_change(
+        self, mock_session: AsyncMock, settings: Settings
+    ) -> None:
+        svc = _make_service(mock_session, settings)
+        crypto = TokenCrypto(settings.token_encryption_key)
+        row = _row(imap_password_encrypted=crypto.encrypt("SAVED-IMAP-PASSWORD"))
+        svc._repo.get_active = AsyncMock(return_value=row)
+
+        mock_imap = MagicMock()
+        mock_imap.response.return_value = ("UIDVALIDITY", [b"1000"])
+        mock_imap.uid = MagicMock(side_effect=_imap_uid_side_effect)
+
+        with patch(f"{_SERVICE_MODULE}.imaplib.IMAP4_SSL", return_value=mock_imap):
+            result = await svc.fetch_since(user_id=row.user_id, watermark=ImapWatermark())
+
+        assert result.uid_validity == 1000
+        assert result.uid_validity_changed is False
+        assert [uid for uid, _raw in result.messages] == [5, 6, 7]
+        mock_imap.uid.assert_any_call("search", None, "UID 1:*")
+
+    async def test_pop3_only_fetches_uidls_not_in_watermark_and_never_deletes(
+        self, mock_session: AsyncMock, settings: Settings
+    ) -> None:
+        svc = _make_service(mock_session, settings)
+        crypto = TokenCrypto(settings.token_encryption_key)
+        row = _row(
+            imap_host=None,
+            imap_port=None,
+            imap_username=None,
+            imap_password_encrypted=None,
+            imap_security=None,
+            pop3_host="pop.example.com",
+            pop3_port=995,
+            pop3_username="user@example.com",
+            pop3_password_encrypted=crypto.encrypt("SAVED-POP3-PASSWORD"),
+            pop3_security="ssl",
+        )
+        svc._repo.get_active = AsyncMock(return_value=row)
+
+        mock_pop3 = MagicMock()
+        mock_pop3.uidl.return_value = (
+            "+OK",
+            [b"1 uidl-A", b"2 uidl-B", b"3 uidl-C"],
+            100,
+        )
+        mock_pop3.retr.side_effect = lambda num: (
+            "+OK",
+            [f"Subject: msg {num}".encode(), b"", f"Body {num}".encode()],
+            50,
+        )
+
+        with patch(f"{_SERVICE_MODULE}.poplib.POP3_SSL", return_value=mock_pop3):
+            result = await svc.fetch_since(
+                user_id=row.user_id, watermark=Pop3Watermark(seen_uidls=frozenset({"uidl-A"}))
+            )
+
+        assert [uidl for uidl, _raw in result.messages] == ["uidl-B", "uidl-C"]
+        assert b"Body 2" in dict(result.messages)["uidl-B"]
+        mock_pop3.pass_.assert_called_once_with("SAVED-POP3-PASSWORD")
+        mock_pop3.dele.assert_not_called()  # leave-on-server, never delete
+
+    async def test_pop3_watermark_covering_everything_returns_no_messages(
+        self, mock_session: AsyncMock, settings: Settings
+    ) -> None:
+        svc = _make_service(mock_session, settings)
+        crypto = TokenCrypto(settings.token_encryption_key)
+        row = _row(
+            imap_host=None,
+            imap_port=None,
+            imap_username=None,
+            imap_password_encrypted=None,
+            imap_security=None,
+            pop3_host="pop.example.com",
+            pop3_port=995,
+            pop3_username="user@example.com",
+            pop3_password_encrypted=crypto.encrypt("SAVED-POP3-PASSWORD"),
+            pop3_security="ssl",
+        )
+        svc._repo.get_active = AsyncMock(return_value=row)
+
+        mock_pop3 = MagicMock()
+        mock_pop3.uidl.return_value = ("+OK", [b"1 uidl-A"], 20)
+
+        with patch(f"{_SERVICE_MODULE}.poplib.POP3_SSL", return_value=mock_pop3):
+            result = await svc.fetch_since(
+                user_id=row.user_id, watermark=Pop3Watermark(seen_uidls=frozenset({"uidl-A"}))
+            )
+
+        assert result.messages == []
+        mock_pop3.retr.assert_not_called()
+        mock_pop3.dele.assert_not_called()
+
+    async def test_mismatched_watermark_type_raises_422(
+        self, mock_session: AsyncMock, settings: Settings
+    ) -> None:
+        """An IMAP-configured setup with a Pop3Watermark (wrong type) -> 422."""
+        svc = _make_service(mock_session, settings)
+        row = _row()  # both IMAP and SMTP configured -> fetch_since prefers IMAP
+        svc._repo.get_active = AsyncMock(return_value=row)
+
+        with pytest.raises(AppError) as exc_info:
+            await svc.fetch_since(user_id=row.user_id, watermark=Pop3Watermark())
+        assert exc_info.value.status_code == 422
+
+    async def test_raises_when_no_inbound_section_configured(
+        self, mock_session: AsyncMock, settings: Settings
+    ) -> None:
+        svc = _make_service(mock_session, settings)
+        row = _row(imap_host=None, is_enabled=True)  # pop3 is None by default
+        svc._repo.get_active = AsyncMock(return_value=row)
+
+        with pytest.raises(AppError) as exc_info:
+            await svc.fetch_since(user_id=row.user_id, watermark=ImapWatermark())
+        assert exc_info.value.status_code == 422
