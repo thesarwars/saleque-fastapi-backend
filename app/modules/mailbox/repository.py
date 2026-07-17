@@ -18,11 +18,19 @@ import uuid
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from sqlalchemy import exists, func, or_, select, text
+from sqlalchemy import and_, exists, func, or_, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.sql import ColumnElement
 
 from app.modules.mailbox.models import MailMessage, MailRecipient, MailSyncState, MailThread
+
+# The six mailbox "folders" the read API (STORY-078) exposes. Four are real
+# ``mail_messages.folder`` values; ``important``/``bin`` are cross-cutting
+# predicates (is_important / deleted_at), never a ``folder`` column value —
+# see ``mail_messages.md``.
+BASE_FOLDERS = ("inbox", "sent", "drafts", "scheduled")
+ALL_FOLDERS = (*BASE_FOLDERS, "important", "bin")
 
 # Where-clause text shared with migration 039's partial unique index. Must
 # match EXACTLY (Postgres matches ON CONFLICT ... WHERE against the index's
@@ -47,6 +55,21 @@ def normalize_subject(subject: str) -> str:
             break
         current = stripped
     return current.strip().casefold()
+
+
+def _folder_message_condition(folder: str) -> ColumnElement[bool]:
+    """The ``mail_messages`` predicate a live row must satisfy to belong to *folder*.
+
+    Shared by folder listing/counts and thread listing (STORY-078) so the
+    "what belongs in this folder" rule is defined exactly once.
+    """
+    if folder in BASE_FOLDERS:
+        return and_(MailMessage.folder == folder, MailMessage.deleted_at.is_(None))
+    if folder == "important":
+        return and_(MailMessage.is_important.is_(True), MailMessage.deleted_at.is_(None))
+    if folder == "bin":
+        return and_(MailMessage.deleted_at.isnot(None), MailMessage.purged_at.is_(None))
+    raise ValueError(f"Unknown mailbox folder: {folder!r}")
 
 
 def _extract_message_ids(*headers: str | None) -> list[str]:
@@ -343,6 +366,194 @@ class MailboxRepository:
         )
         result = await self._session.execute(stmt)
         return {row.folder: {"total": row.total, "unread": row.unread} for row in result.all()}
+
+    async def important_and_bin_counts(
+        self, *, owner_user_id: uuid.UUID
+    ) -> dict[str, dict[str, int]]:
+        """Message-based ``{total, unread}`` counts for Important/Bin (STORY-078).
+
+        Kept separate from :meth:`folder_counts` — Important/Bin are
+        cross-cutting predicates over ``is_important``/``deleted_at``, not
+        ``folder`` column values, so they can't share that method's GROUP BY.
+        Still a single query (one round trip), per the "no N+1" rule.
+        """
+        important_cond = _folder_message_condition("important")
+        bin_cond = _folder_message_condition("bin")
+        stmt = select(
+            func.count(MailMessage.id).filter(important_cond).label("important_total"),
+            func.count(MailMessage.id)
+            .filter(and_(important_cond, MailMessage.is_read.is_(False)))
+            .label("important_unread"),
+            func.count(MailMessage.id).filter(bin_cond).label("bin_total"),
+            func.count(MailMessage.id)
+            .filter(and_(bin_cond, MailMessage.is_read.is_(False)))
+            .label("bin_unread"),
+        ).where(MailMessage.owner_user_id == owner_user_id)
+        row = (await self._session.execute(stmt)).one()
+        return {
+            "important": {"total": row.important_total, "unread": row.important_unread},
+            "bin": {"total": row.bin_total, "unread": row.bin_unread},
+        }
+
+    # ------------------------------------------------------------------
+    # Thread listing — numbered pagination, folder + q + read filters
+    # ------------------------------------------------------------------
+
+    async def list_threads(
+        self,
+        *,
+        owner_user_id: uuid.UUID,
+        folder: str,
+        q: str | None = None,
+        read: str | None = None,
+        offset: int = 0,
+        limit: int = 20,
+    ) -> tuple[list[MailThread], int]:
+        """Threads with >=1 live message matching *folder*, newest first.
+
+        Folder membership derives from ``mail_messages`` (not a thread-level
+        column) — a thread is "in" a folder when it has at least one live
+        message satisfying :func:`_folder_message_condition`. ``q`` matches
+        the thread subject OR (within that same folder's messages) the
+        sender name/address/snippet, all case-insensitive (ILIKE). ``read``
+        filters on the thread's denormalized ``unread_count``.
+        """
+        folder_cond = _folder_message_condition(folder)
+        membership = select(MailMessage.id).where(
+            MailMessage.thread_id == MailThread.id,
+            MailMessage.owner_user_id == owner_user_id,
+            folder_cond,
+        )
+        conditions = [MailThread.owner_user_id == owner_user_id, exists(membership)]
+
+        if read == "unread":
+            conditions.append(MailThread.unread_count > 0)
+        elif read == "read":
+            conditions.append(MailThread.unread_count == 0)
+
+        if q:
+            pattern = f"%{q}%"
+            message_hit = select(MailMessage.id).where(
+                MailMessage.thread_id == MailThread.id,
+                MailMessage.owner_user_id == owner_user_id,
+                folder_cond,
+                or_(
+                    MailMessage.from_name.ilike(pattern),
+                    MailMessage.from_email.ilike(pattern),
+                    MailMessage.snippet.ilike(pattern),
+                ),
+            )
+            conditions.append(or_(MailThread.subject.ilike(pattern), exists(message_hit)))
+
+        total = (
+            await self._session.execute(
+                select(func.count()).select_from(select(MailThread.id).where(*conditions).subquery())
+            )
+        ).scalar_one()
+
+        rows = (
+            (
+                await self._session.execute(
+                    select(MailThread)
+                    .where(*conditions)
+                    .order_by(MailThread.last_message_at.desc())
+                    .offset(offset)
+                    .limit(limit)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        return list(rows), total
+
+    # ------------------------------------------------------------------
+    # Thread detail — messages + recipients
+    # ------------------------------------------------------------------
+
+    async def get_thread(
+        self, *, thread_id: uuid.UUID, owner_user_id: uuid.UUID
+    ) -> MailThread | None:
+        """Return *thread_id* if owned by *owner_user_id*, else ``None`` (-> 404)."""
+        result = await self._session.execute(
+            select(MailThread).where(
+                MailThread.id == thread_id, MailThread.owner_user_id == owner_user_id
+            )
+        )
+        return result.scalar_one_or_none()
+
+    async def list_messages_for_thread(
+        self, *, thread_id: uuid.UUID, owner_user_id: uuid.UUID
+    ) -> list[MailMessage]:
+        """Oldest -> newest, excluding purged (never-shown) rows."""
+        result = await self._session.execute(
+            select(MailMessage)
+            .where(
+                MailMessage.thread_id == thread_id,
+                MailMessage.owner_user_id == owner_user_id,
+                MailMessage.purged_at.is_(None),
+            )
+            .order_by(MailMessage.created_at.asc())
+        )
+        return list(result.scalars().all())
+
+    async def list_recipients_for_messages(
+        self, *, message_ids: Sequence[uuid.UUID], owner_user_id: uuid.UUID
+    ) -> dict[uuid.UUID, list[MailRecipient]]:
+        """One query for every *message_ids* row's recipients, grouped by message_id."""
+        if not message_ids:
+            return {}
+        result = await self._session.execute(
+            select(MailRecipient)
+            .where(
+                MailRecipient.message_id.in_(message_ids),
+                MailRecipient.owner_user_id == owner_user_id,
+            )
+            .order_by(MailRecipient.message_id, MailRecipient.kind, MailRecipient.position)
+        )
+        grouped: dict[uuid.UUID, list[MailRecipient]] = {}
+        for recipient in result.scalars().all():
+            grouped.setdefault(recipient.message_id, []).append(recipient)
+        return grouped
+
+    # ------------------------------------------------------------------
+    # Message flags — is_read / is_important, thread unread_count in sync
+    # ------------------------------------------------------------------
+
+    async def update_message_flags(
+        self,
+        *,
+        message_id: uuid.UUID,
+        owner_user_id: uuid.UUID,
+        is_read: bool | None = None,
+        is_important: bool | None = None,
+    ) -> MailMessage | None:
+        """Patch flags on *message_id*; keeps the parent thread's ``unread_count``
+        denorm consistent in the SAME transaction (no separate commit here —
+        mirrors :meth:`insert_message`)."""
+        result = await self._session.execute(
+            select(MailMessage).where(
+                MailMessage.id == message_id,
+                MailMessage.owner_user_id == owner_user_id,
+                MailMessage.purged_at.is_(None),
+            )
+        )
+        message = result.scalar_one_or_none()
+        if message is None:
+            return None
+
+        now = datetime.datetime.now(datetime.UTC)
+        if is_read is not None and is_read != message.is_read:
+            message.is_read = is_read
+            thread = await self._session.get(MailThread, message.thread_id)
+            if thread is not None:
+                thread.unread_count = max(0, thread.unread_count + (-1 if is_read else 1))
+                thread.updated_at = now
+        if is_important is not None:
+            message.is_important = is_important
+        message.updated_at = now
+
+        await self._session.flush()
+        return message
 
     # ------------------------------------------------------------------
     # Sync state — read/update

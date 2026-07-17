@@ -16,6 +16,7 @@ from app.modules.get_started.api.internal import router as get_started_router
 from app.modules.integration.api.internal import router as integration_router
 from app.modules.invite.api.internal import router as invite_router
 from app.modules.lead.api.internal import router as lead_router
+from app.modules.mailbox.api.internal import router as mailbox_router
 from app.modules.notification.api.internal import (
     preferences_router as notification_pref_router,
 )
@@ -65,3 +66,4 @@ router.include_router(csvio_record_router)
 router.include_router(calendar_router)
 router.include_router(billing_router)
 router.include_router(email_setup_router)
+router.include_router(mailbox_router)

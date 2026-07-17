@@ -1,0 +1,103 @@
+"""Internal API for the mailbox read surface — EPIC-28, STORY-078.
+
+Routes
+------
+GET   /api/internal/mail/folders            folder totals + unread counts   (JWT)
+GET   /api/internal/mail/threads             numbered-page thread listing    (JWT)
+GET   /api/internal/mail/threads/{id}         thread detail (messages)        (JWT)
+PATCH /api/internal/mail/messages/{id}        toggle is_read / is_important   (JWT)
+
+Every route is guarded by ``get_current_user`` ONLY — the mailbox is a
+per-user, spans-all-workspaces resource (mirrors ``email-setup`` /
+``calendar``), so no ``require(...)`` permission dependency is used; RLS
+(user-keyed) plus the repository's explicit ``owner_user_id`` scoping
+enforce isolation. Any id not visible to the caller — wrong owner or
+unknown — raises 404 (never 403), so cross-user probing learns nothing.
+
+Router registration note: this router is included from
+``app/api/internal.py`` (the module-router aggregation seam), NOT from
+``app/core/routers.py``. Final paths: ``/api/internal`` (mounted in
+``app/core/routers.py``) + ``/mail`` (this router's prefix) + the
+per-route path.
+"""
+
+from __future__ import annotations
+
+import uuid
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, Query
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.dependencies import get_current_user, get_db
+from app.modules.auth.models import User
+from app.modules.mailbox.schemas import (
+    FolderName,
+    MailFolderCountsOut,
+    MailMessageOut,
+    MailMessagePatchIn,
+    MailThreadDetailOut,
+    MailThreadListOut,
+    ReadFilter,
+)
+from app.modules.mailbox.service import MailboxService
+
+router = APIRouter(prefix="/mail", tags=["mailbox"])
+
+
+@router.get("/folders", response_model=MailFolderCountsOut)
+async def get_folder_counts(
+    user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_db)],
+) -> MailFolderCountsOut:
+    svc = MailboxService(session)
+    return await svc.get_folder_counts(owner_user_id=user.id)
+
+
+@router.get("/threads", response_model=MailThreadListOut)
+async def list_threads(
+    user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_db)],
+    folder: Annotated[FolderName, Query()],
+    q: Annotated[str | None, Query()] = None,
+    read: Annotated[ReadFilter | None, Query()] = None,
+    page: Annotated[int, Query(ge=1)] = 1,
+    page_size: Annotated[int, Query(ge=1, le=100)] = 20,
+) -> MailThreadListOut:
+    svc = MailboxService(session)
+    return await svc.list_threads(
+        owner_user_id=user.id,
+        folder=folder,
+        q=q,
+        read=read,
+        page=page,
+        page_size=page_size,
+    )
+
+
+@router.get("/threads/{thread_id}", response_model=MailThreadDetailOut)
+async def get_thread(
+    thread_id: uuid.UUID,
+    user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_db)],
+) -> MailThreadDetailOut:
+    svc = MailboxService(session)
+    return await svc.get_thread(thread_id, owner_user_id=user.id)
+
+
+@router.patch("/messages/{message_id}", response_model=MailMessageOut)
+async def update_message_flags(
+    message_id: uuid.UUID,
+    payload: MailMessagePatchIn,
+    user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_db)],
+) -> MailMessageOut:
+    svc = MailboxService(session)
+    result = await svc.update_message_flags(
+        message_id,
+        owner_user_id=user.id,
+        is_read=payload.is_read,
+        is_important=payload.is_important,
+    )
+    await session.commit()
+    return result
