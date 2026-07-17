@@ -6,6 +6,7 @@ from app.workers.tasks import calendar_sync as calendar_sync  # noqa: F401
 from app.workers.tasks import csvio as csvio  # noqa: F401
 from app.workers.tasks import email as email  # noqa: F401
 from app.workers.tasks import integrations as integrations  # noqa: F401
+from app.workers.tasks import mail_sync as mail_sync  # noqa: F401
 from app.workers.tasks import notifications as notifications  # noqa: F401
 from app.workers.tasks import recurring_tasks as recurring_tasks  # noqa: F401
 from app.workers.tasks import search as search  # noqa: F401

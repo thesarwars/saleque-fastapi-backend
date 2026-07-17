@@ -211,3 +211,29 @@ class OrganizationService:
 
     async def set_plan_id(self, org_id: uuid.UUID, plan_id: str) -> None:
         await self._repo.set_plan_id(org_id, plan_id)
+
+    # ── inbound mail attribution (mailbox module boundary) ───────────────
+    # The ONLY path mailbox-module code may use to resolve a user's default
+    # org/workspace — see app/modules/mailbox/service.py (STORY-081).
+
+    async def resolve_default_context(self, user_id: uuid.UUID) -> tuple[uuid.UUID, uuid.UUID]:
+        """Resolve the (organization_id, workspace_id) a user-global record with
+        no org/workspace of its own (e.g. an inbound mail sync) should attribute
+        to: the user's first ACTIVE membership ordered by ``joined_at``, then
+        that organization's ``is_default`` workspace, else its first workspace.
+
+        Mirrors ``resolve_active_context``'s/``InviteService._resolve_default_workspace``'s
+        "is_default, else first" rule but is intentionally independent of both
+        (neither takes a bare ``user_id`` with no request context) — see
+        STORY-081 technical notes.
+        """
+        membership = await self._repo.get_first_membership(user_id)
+        if membership is None:
+            raise AppError(
+                "E_NO_MEMBERSHIP", "User has no workspace membership", status_code=500
+            )
+        workspaces = await self._repo.list_workspaces_for_org(membership.organization_id)
+        if not workspaces:
+            raise AppError("E_NO_MEMBERSHIP", "No workspace available", status_code=500)
+        default = next((w for w in workspaces if w.is_default), workspaces[0])
+        return membership.organization_id, default.id

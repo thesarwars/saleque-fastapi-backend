@@ -14,11 +14,22 @@ through its ``service.py``, imported lazily to avoid an import cycle at
 package-load time). An SMTP send failure never loses the message: it is
 persisted to Drafts with ``send_error`` set and returned normally (never
 raised as an HTTP error) so the caller always gets back a saved row.
+
+``ingest_inbound`` (STORY-081) is the protocol-free inbound ingestion
+primitive: it takes already-fetched raw RFC822 bytes (never touches
+IMAP/POP3 itself, so unit tests run against fixture ``.eml`` files) and an
+``inoutbound_email_setup`` row, and persists an Inbox message — full RFC
+parse, STORY-077 threading, and STORY-080 attachment linking. The actual
+poll loop (fetch + watermarking + notification fan-out) is a later story
+(the beat worker calling this method per account).
 """
 
 from __future__ import annotations
 
+import dataclasses
 import datetime
+import email
+import email.policy
 import html as _html
 import re
 import uuid
@@ -132,6 +143,111 @@ def _forward_quote(source: MailMessage) -> tuple[str, str]:
     html_body = source.body_html or f"<p>{_html.escape(source.body_text or '')}</p>"
     html_block = f"<p>---------- Forwarded message ----------</p><p>{html_header}</p>{html_body}"
     return html_block, text_block
+
+
+# ---------------------------------------------------------------------------
+# Inbound RFC822 parsing — STORY-081 ``ingest_inbound`` (protocol-free)
+# ---------------------------------------------------------------------------
+
+
+@dataclasses.dataclass(frozen=True)
+class _ParsedAttachment:
+    filename: str
+    mime_type: str
+    content: bytes
+
+
+@dataclasses.dataclass(frozen=True)
+class _ParsedInboundMessage:
+    message_id: str | None
+    in_reply_to: str | None
+    references_header: str | None
+    subject: str
+    from_email: str
+    from_name: str | None
+    body_html: str | None
+    body_text: str | None
+    received_at: datetime.datetime | None
+    recipients: list[dict[str, Any]]
+    attachments: list[_ParsedAttachment]
+
+
+def _address_list(msg: Any, header: str) -> list[tuple[str, str | None]]:
+    """(email, display_name) pairs from an address-type header.
+
+    Empty when the header is absent or carries no parseable address (a
+    malformed inbound message must never crash ingestion).
+    """
+    value = msg.get(header)
+    addresses = getattr(value, "addresses", None) if value is not None else None
+    if not addresses:
+        return []
+    return [(a.addr_spec, a.display_name or None) for a in addresses if a.addr_spec]
+
+
+def _ensure_aware(dt: datetime.datetime | None) -> datetime.datetime | None:
+    if dt is None:
+        return None
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=datetime.UTC)
+
+
+def _parse_inbound(raw_bytes: bytes) -> _ParsedInboundMessage:
+    """Full RFC822 parse of one inbound message (STORY-081 technical notes):
+    ``Message-ID``/``In-Reply-To``/``References``, From (name+address),
+    To/Cc recipients, MIME-decoded Subject, HTML + text bodies, ``Date``, and
+    attachment parts. Uses the stdlib ``email`` package's modern API
+    (``policy.default``), which MIME-decodes headers automatically and
+    exposes ``get_body``/``iter_attachments`` for the multipart walk.
+    """
+    msg = email.message_from_bytes(raw_bytes, policy=email.policy.default)
+
+    message_id = str(msg.get("Message-ID")) if msg.get("Message-ID") else None
+    in_reply_to = str(msg.get("In-Reply-To")) if msg.get("In-Reply-To") else None
+    references_header = str(msg.get("References")) if msg.get("References") else None
+    subject = str(msg.get("Subject", ""))
+
+    senders = _address_list(msg, "From")
+    from_email, from_name = senders[0] if senders else ("", None)
+
+    recipients: list[dict[str, Any]] = []
+    for kind, header in (("to", "To"), ("cc", "Cc")):
+        for position, (addr, name) in enumerate(_address_list(msg, header)):
+            recipients.append({"kind": kind, "email": addr, "name": name, "position": position})
+
+    html_part = msg.get_body(preferencelist=("html",))
+    body_html = html_part.get_content() if html_part is not None else None
+    text_part = msg.get_body(preferencelist=("plain",))
+    body_text = text_part.get_content() if text_part is not None else None
+
+    date_header = msg.get("Date")
+    received_at = _ensure_aware(getattr(date_header, "datetime", None))
+
+    attachments: list[_ParsedAttachment] = []
+    for index, part in enumerate(msg.iter_attachments()):
+        content = part.get_content()
+        if isinstance(content, str):
+            content = content.encode("utf-8")
+        attachments.append(
+            _ParsedAttachment(
+                filename=part.get_filename() or f"attachment-{index + 1}",
+                mime_type=part.get_content_type(),
+                content=content,
+            )
+        )
+
+    return _ParsedInboundMessage(
+        message_id=message_id,
+        in_reply_to=in_reply_to,
+        references_header=references_header,
+        subject=subject,
+        from_email=from_email,
+        from_name=from_name,
+        body_html=body_html,
+        body_text=body_text,
+        received_at=received_at,
+        recipients=recipients,
+        attachments=attachments,
+    )
 
 
 class MailboxService:
@@ -747,3 +863,125 @@ class MailboxService:
             message_ids=[message.id], owner_user_id=message.owner_user_id
         )
         return await self._to_message_out(message, recipients_by_message.get(message.id, []))
+
+    # ------------------------------------------------------------------
+    # Inbound ingestion — STORY-081 (protocol-free; caller supplies raw bytes)
+    # ------------------------------------------------------------------
+
+    async def ingest_inbound(self, raw_bytes: bytes, account: Any) -> MailMessage | None:
+        """Ingest one raw RFC822 inbound message fetched for *account* (an
+        ``inoutbound_email_setup`` row) into *account.user_id*'s Inbox.
+
+        Protocol-free by design (STORY-081): the caller (a future IMAP/POP3
+        poll worker, or a test) already fetched the raw bytes — this method
+        never opens a mail connection itself, so tests run entirely against
+        fixture ``.eml`` files.
+
+        Returns the persisted ``mail_messages`` row, or ``None`` when
+        ``(owner_user_id, rfc_message_id)`` is already present — a silent,
+        idempotent no-op (no insert, no thread denorm change), matching
+        ``MailboxRepository.insert_message``'s ON CONFLICT DO NOTHING.
+        """
+        owner_user_id = account.user_id
+        parsed = _parse_inbound(raw_bytes)
+        organization_id, workspace_id = await self._resolve_inbound_workspace(owner_user_id)
+
+        thread = await self._repo.resolve_or_create_thread(
+            organization_id=organization_id,
+            workspace_id=workspace_id,
+            owner_user_id=owner_user_id,
+            subject=parsed.subject,
+            counterpart_email=parsed.from_email or None,
+            in_reply_to=parsed.in_reply_to,
+            references_header=parsed.references_header,
+        )
+
+        message = await self._repo.insert_message(
+            thread_id=thread.id,
+            organization_id=organization_id,
+            workspace_id=workspace_id,
+            owner_user_id=owner_user_id,
+            direction="inbound",
+            folder="inbox",
+            from_email=parsed.from_email,
+            from_name=parsed.from_name,
+            email_setup_id=account.id,
+            subject=parsed.subject,
+            body_html=parsed.body_html,
+            body_text=parsed.body_text,
+            snippet=_plain_snippet(parsed.body_text, parsed.body_html),
+            rfc_message_id=parsed.message_id,
+            in_reply_to=parsed.in_reply_to,
+            references_header=parsed.references_header,
+            is_read=False,
+            is_important=False,
+            received_at=parsed.received_at,
+            recipients=parsed.recipients,
+        )
+        if message is None:
+            return None  # duplicate (owner_user_id, rfc_message_id) — idempotent no-op
+
+        if parsed.attachments:
+            message.attachments_truncated = await self._store_inbound_attachments(
+                message,
+                parsed.attachments,
+                organization_id=organization_id,
+                workspace_id=workspace_id,
+                owner_user_id=owner_user_id,
+            )
+            await self._session.flush()
+
+        return message
+
+    async def _resolve_inbound_workspace(
+        self, owner_user_id: uuid.UUID
+    ) -> tuple[uuid.UUID, uuid.UUID]:
+        """The (organization_id, workspace_id) an inbound message attributes to:
+        the owner's default workspace (STORY-081 technical notes / epic Risks
+        decision) — module boundary: ``OrganizationService``, lazy import.
+        """
+        from app.modules.organization.service import OrganizationService
+
+        return await OrganizationService(self._session).resolve_default_context(owner_user_id)
+
+    async def _store_inbound_attachments(
+        self,
+        message: MailMessage,
+        attachments: Sequence[_ParsedAttachment],
+        *,
+        organization_id: uuid.UUID,
+        workspace_id: uuid.UUID,
+        owner_user_id: uuid.UUID,
+    ) -> bool:
+        """Upload+link *attachments* to *message* via ``AttachmentService`` — the
+        same upload-then-``attach`` path :meth:`_link_attachments` uses for
+        outbound mail (STORY-080), so inbound files show up the same way.
+
+        If persisting a file would exceed the workspace's storage quota, the
+        message itself is still kept (already inserted by the caller) and
+        every remaining file is skipped rather than raised — one over-quota
+        mailbox must never lose an otherwise-valid message. Returns whether
+        any file was skipped (``mail_messages.attachments_truncated``).
+        """
+        attachment_ids: list[uuid.UUID] = []
+        truncated = False
+        for part in attachments:
+            try:
+                uploaded = await self._attachments.upload(
+                    fileobj=part.content,
+                    filename=part.filename,
+                    mime_type=part.mime_type,
+                    size_bytes=len(part.content),
+                    organization_id=organization_id,
+                    workspace_id=workspace_id,
+                    uploaded_by=owner_user_id,
+                )
+            except AppError as exc:
+                if exc.code == "E_STORAGE_QUOTA_EXCEEDED":
+                    truncated = True
+                    break
+                raise
+            attachment_ids.append(uploaded.id)
+
+        await self._link_attachments(message, attachment_ids, workspace_id=workspace_id)
+        return truncated

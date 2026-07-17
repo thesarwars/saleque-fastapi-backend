@@ -357,6 +357,7 @@ class TestNotificationServiceFeed:
             "calendar.disconnected",
             "csv.import_completed",
             "csv.import_failed",
+            "mail.message_received",
         }
 
     @pytest.mark.asyncio

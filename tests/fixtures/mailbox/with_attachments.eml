@@ -1,0 +1,45 @@
+Message-ID: <with-attachments-003@example.com>
+From: Prospect Person <prospect@example.com>
+To: me@ingest-test.example.com
+Cc: colleague@example.com
+Subject: Signed documents attached
+Date: Fri, 10 Jul 2026 11:15:00 +0000
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="===============3516855485661141060=="
+
+--===============3516855485661141060==
+Content-Type: multipart/alternative;
+ boundary="===============4035521344734859078=="
+
+--===============4035521344734859078==
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+
+Please see the two attached files.
+
+--===============4035521344734859078==
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+MIME-Version: 1.0
+
+<p>Please see the two attached files.</p>
+
+--===============4035521344734859078==--
+
+--===============3516855485661141060==
+Content-Type: text/plain
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename="report.txt"
+MIME-Version: 1.0
+
+SEVMTE8=
+
+--===============3516855485661141060==
+Content-Type: text/plain
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename="notes.txt"
+MIME-Version: 1.0
+
+V09STEQ=
+
+--===============3516855485661141060==--

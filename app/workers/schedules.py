@@ -59,4 +59,15 @@ celery_app.conf.beat_schedule = {
         "task": "billing.reconcile",
         "schedule": crontab(hour=2, minute=30),
     },
+    # EPIC-28 / STORY-081 (T11) — inbound mail sync: sweep every enabled
+    # inoutbound_email_setup row with an IMAP or POP3 section configured and
+    # dispatch one per-account sync sub-task each (jittered — see
+    # app/workers/tasks/mail_sync.py). Every 3 minutes — distinct cadence from
+    # the existing entries above (:00, :30, 03:00, 04:15, */15, */10, 02:30).
+    # Settings.mail_sync_interval_minutes documents this cadence; the crontab
+    # itself is fixed and a beat restart is required to change it.
+    "mail-sync-inbound-every-3-minutes": {
+        "task": "mail.sync_sweep",
+        "schedule": crontab(minute="*/3"),
+    },
 }

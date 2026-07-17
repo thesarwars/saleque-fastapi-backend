@@ -68,6 +68,11 @@ EVENT_KINDS: dict[str, dict] = {
         "produces_notifications": True,
         "category": "system",
     },
+    "mail.message_received": {
+        "label": "New mail received",
+        "produces_notifications": True,
+        "category": "system",
+    },
 }
 
 # ---------------------------------------------------------------------------

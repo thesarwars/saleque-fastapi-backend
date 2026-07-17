@@ -227,6 +227,13 @@ class Settings(BaseSettings):
     # Task timer watchdog — auto-stop timers running longer than this threshold.
     timer_watchdog_max_hours: int = Field(default=12, alias="TIMER_WATCHDOG_MAX_HOURS")
 
+    # EPIC-28 / STORY-081 (T11) — inbound mail sync poll cadence. Documents the
+    # intended per-account sweep interval; the actual Celery beat schedule
+    # (app/workers/schedules.py's "mail-sync-inbound-every-3-minutes" entry)
+    # uses a FIXED crontab read once at beat startup — changing this value
+    # requires a Celery beat restart to take effect.
+    mail_sync_interval_minutes: int = Field(default=3, alias="MAIL_SYNC_INTERVAL_MINUTES")
+
     # Inbound email rate-limiting and spam protection (T19).
     # Per-from-address burst window: max N messages per W seconds.
     inbound_rate_limit_max: int = Field(default=20, alias="INBOUND_RATE_LIMIT_MAX")
