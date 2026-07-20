@@ -381,6 +381,7 @@ class MailboxService:
         URL, or the ``/attachments/{id}/download`` route as a fallback)."""
         result = await self._attachments.list(
             workspace_id=message.workspace_id,
+            caller_user_id=message.owner_user_id,
             parent_kind="mail_message",
             parent_id=message.id,
             limit=100,
@@ -848,7 +849,7 @@ class MailboxService:
 
         try:
             send_attachments = await self._fetch_send_attachments(
-                attachment_ids, workspace_id=workspace_id
+                attachment_ids, workspace_id=workspace_id, caller_user_id=owner_user_id
             )
             rfc_message_id = await EmailSetupService(self._session).send_email(
                 user_id=owner_user_id,
@@ -916,7 +917,11 @@ class MailboxService:
         return await self._to_saved_out(message)
 
     async def _fetch_send_attachments(
-        self, attachment_ids: Sequence[uuid.UUID], *, workspace_id: uuid.UUID
+        self,
+        attachment_ids: Sequence[uuid.UUID],
+        *,
+        workspace_id: uuid.UUID,
+        caller_user_id: uuid.UUID,
     ) -> list[tuple[str, str, bytes]]:
         """Resolve *attachment_ids* to ``(filename, mime_type, bytes)`` tuples
         for ``EmailSetupService.send_email`` (STORY-080). Consumes
@@ -924,7 +929,7 @@ class MailboxService:
         tuples: list[tuple[str, str, bytes]] = []
         for attachment_id in attachment_ids:
             att, data = await self._attachments.get_bytes(
-                attachment_id, workspace_id=workspace_id
+                attachment_id, workspace_id=workspace_id, caller_user_id=caller_user_id
             )
             tuples.append((att.name, att.mime_type, data))
         return tuples

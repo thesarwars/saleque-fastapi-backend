@@ -69,7 +69,7 @@ class AttachmentRepository:
         return result.scalar_one_or_none()
 
     async def get_for_download(
-        self, attachment_id: uuid.UUID, *, workspace_id: uuid.UUID
+        self, attachment_id: uuid.UUID, *, workspace_id: uuid.UUID, caller_user_id: uuid.UUID
     ) -> Attachment | None:
         """Same as :meth:`get`, but a mail-message attachment is only returned
         to the mail message's owner (EPIC-28 privacy fix — see
@@ -81,25 +81,31 @@ class AttachmentRepository:
                 Attachment.deleted_at.is_(None),
             ),
             workspace_id=workspace_id,
+            caller_user_id=caller_user_id,
         )
         result = await self._session.execute(stmt)
         return result.scalar_one_or_none()
 
     @staticmethod
-    def _hide_foreign_mail_links(stmt: Select, *, workspace_id: uuid.UUID) -> Select:
+    def _hide_foreign_mail_links(
+        stmt: Select, *, workspace_id: uuid.UUID, caller_user_id: uuid.UUID
+    ) -> Select:
         """Exclude attachments only reachable through another user's private mail.
 
         EPIC-28 privacy fix: an ``attachment_links`` row with
         ``parent_kind = 'mail_message'`` must be invisible to everyone except
-        that message's owner. ``mail_messages`` already carries owner-scoped
-        RLS (migration 039_mailbox: ``owner_user_id = current_setting(
-        'app.user_id')``), so a plain existence probe against it — the same
-        technique ``AttachmentService._assert_mail_message_visible`` already
-        uses for the attach-time check — resolves visibility correctly with
-        no cross-module ORM import and no explicit caller-id parameter: a
-        foreign owner's message row is simply absent from the probe, same as
-        an unknown id. Attachments with no mail_message link (or none at all)
-        are untouched by this clause.
+        that message's owner. ``mail_messages`` carries owner-scoped RLS
+        (migration 039_mailbox: ``owner_user_id = current_setting(
+        'app.user_id')``), but the app DB role (``saleque``) is a superuser
+        with BYPASSRLS, so that policy alone never actually filters rows for
+        API traffic. The explicit ``mm.owner_user_id = :caller_user_id``
+        predicate below is the real boundary — it holds regardless of DB
+        role, mirroring the explicit ``owner_user_id ==`` predicate every
+        mailbox-repository read already carries (e.g.
+        ``MailboxRepository.get_message_for_owner``). The RLS-shaped
+        ``NOT EXISTS`` wrapper is kept as defence in depth for any session
+        that *does* run under real RLS enforcement. Attachments with no
+        mail_message link (or none at all) are untouched by this clause.
         """
         return stmt.where(
             text(
@@ -110,11 +116,16 @@ class AttachmentRepository:
                       AND al.workspace_id = :hide_foreign_mail_ws
                       AND al.parent_kind = 'mail_message'
                       AND NOT EXISTS (
-                          SELECT 1 FROM mail_messages mm WHERE mm.id = al.parent_id
+                          SELECT 1 FROM mail_messages mm
+                          WHERE mm.id = al.parent_id
+                            AND mm.owner_user_id = :hide_foreign_mail_caller
                       )
                 )
                 """
-            ).bindparams(hide_foreign_mail_ws=workspace_id)
+            ).bindparams(
+                hide_foreign_mail_ws=workspace_id,
+                hide_foreign_mail_caller=caller_user_id,
+            )
         )
 
     async def get_by_storage_key(
@@ -135,6 +146,7 @@ class AttachmentRepository:
         stmt: Select,
         *,
         workspace_id: uuid.UUID,
+        caller_user_id: uuid.UUID,
         parent_kind: str | None = None,
         parent_id: uuid.UUID | None = None,
         usage: str | None = None,
@@ -146,7 +158,9 @@ class AttachmentRepository:
             Attachment.workspace_id == workspace_id,
             Attachment.deleted_at.is_(None),
         )
-        stmt = AttachmentRepository._hide_foreign_mail_links(stmt, workspace_id=workspace_id)
+        stmt = AttachmentRepository._hide_foreign_mail_links(
+            stmt, workspace_id=workspace_id, caller_user_id=caller_user_id
+        )
         if mime_type:
             stmt = stmt.where(Attachment.mime_type == mime_type)
         if uploaded_by:
@@ -172,6 +186,7 @@ class AttachmentRepository:
         self,
         *,
         workspace_id: uuid.UUID,
+        caller_user_id: uuid.UUID,
         parent_kind: str | None = None,
         parent_id: uuid.UUID | None = None,
         usage: str | None = None,
@@ -188,6 +203,7 @@ class AttachmentRepository:
         stmt = self._apply_filters(
             select(Attachment),
             workspace_id=workspace_id,
+            caller_user_id=caller_user_id,
             parent_kind=parent_kind,
             parent_id=parent_id,
             usage=usage,
@@ -227,6 +243,7 @@ class AttachmentRepository:
         self,
         *,
         workspace_id: uuid.UUID,
+        caller_user_id: uuid.UUID,
         parent_kind: str | None = None,
         parent_id: uuid.UUID | None = None,
         usage: str | None = None,
@@ -237,6 +254,7 @@ class AttachmentRepository:
         stmt = self._apply_filters(
             select(func.count()).select_from(Attachment),
             workspace_id=workspace_id,
+            caller_user_id=caller_user_id,
             parent_kind=parent_kind,
             parent_id=parent_id,
             usage=usage,

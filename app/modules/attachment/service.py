@@ -103,12 +103,14 @@ class AttachmentService:
         attachment_id: uuid.UUID,
         workspace_id: uuid.UUID,
         *,
-        mail_owner_only: bool = False,
+        caller_user_id: uuid.UUID | None = None,
     ) -> Attachment:
-        # mail_owner_only is set only by get_bytes() (the download route) —
+        # caller_user_id is set only by get_bytes() (the download route) —
         # EPIC-28 privacy fix, keeps attach/delete/detach behavior unchanged.
-        if mail_owner_only:
-            att = await self._repo.get_for_download(attachment_id, workspace_id=workspace_id)
+        if caller_user_id is not None:
+            att = await self._repo.get_for_download(
+                attachment_id, workspace_id=workspace_id, caller_user_id=caller_user_id
+            )
         else:
             att = await self._repo.get(attachment_id, workspace_id=workspace_id)
         if att is None:
@@ -363,6 +365,7 @@ class AttachmentService:
         self,
         *,
         workspace_id: uuid.UUID,
+        caller_user_id: uuid.UUID,
         parent_kind: str | None = None,
         parent_id: uuid.UUID | None = None,
         usage: str | None = None,
@@ -375,6 +378,7 @@ class AttachmentService:
     ) -> AttachListOut:
         filters = dict(
             workspace_id=workspace_id,
+            caller_user_id=caller_user_id,
             parent_kind=parent_kind,
             parent_id=parent_id,
             usage=usage,
@@ -398,8 +402,9 @@ class AttachmentService:
         attachment_id: uuid.UUID,
         *,
         workspace_id: uuid.UUID,
+        caller_user_id: uuid.UUID,
     ) -> tuple[Attachment, bytes]:
-        att = await self._get_or_404(attachment_id, workspace_id, mail_owner_only=True)
+        att = await self._get_or_404(attachment_id, workspace_id, caller_user_id=caller_user_id)
         data = self._storage_for(att).open(att.storage_key)
         return att, data
 

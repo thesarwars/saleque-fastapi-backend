@@ -113,6 +113,7 @@ async def list_attachments(
     svc = AttachmentService(session)
     return await svc.list(
         workspace_id=uuid.UUID(claims.workspace_id),
+        caller_user_id=user.id,
         parent_kind=parent_kind,
         parent_id=parent_id,
         usage=usage,
@@ -165,7 +166,7 @@ async def download_attachment(
 ) -> Response:
     svc = AttachmentService(session)
     att, data = await svc.get_bytes(
-        attachment_id, workspace_id=uuid.UUID(claims.workspace_id)
+        attachment_id, workspace_id=uuid.UUID(claims.workspace_id), caller_user_id=user.id
     )
     return Response(
         content=data,

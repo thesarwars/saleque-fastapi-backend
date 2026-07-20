@@ -239,7 +239,7 @@ class _FakeAttachmentService:
         return SimpleNamespace(items=items, next_cursor=None, total=len(items))
 
     async def get_bytes(
-        self, attachment_id: uuid.UUID, *, workspace_id: uuid.UUID
+        self, attachment_id: uuid.UUID, *, workspace_id: uuid.UUID, caller_user_id: uuid.UUID
     ) -> tuple[SimpleNamespace, bytes]:
         self.get_bytes_calls.append(attachment_id)
         info = self._files[attachment_id]

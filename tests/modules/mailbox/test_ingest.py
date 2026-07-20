@@ -368,7 +368,10 @@ async def test_multipart_html_text_two_attachments_are_linked() -> None:
         assert {r.email for r in recipients if r.kind == "cc"} == {"colleague@example.com"}
 
         linked = await svc._attachments.list(
-            workspace_id=ws_id, parent_kind="mail_message", parent_id=message.id
+            workspace_id=ws_id,
+            caller_user_id=account.user_id,
+            parent_kind="mail_message",
+            parent_id=message.id,
         )
         assert {a.name for a in linked.items} == {"report.txt", "notes.txt"}
         assert linked.total == 2
@@ -400,7 +403,10 @@ async def test_quota_exceeded_stores_message_and_truncates_attachments() -> None
         assert message.attachments_truncated is True
 
         linked = await svc._attachments.list(
-            workspace_id=ws_id, parent_kind="mail_message", parent_id=message.id
+            workspace_id=ws_id,
+            caller_user_id=account.user_id,
+            parent_kind="mail_message",
+            parent_id=message.id,
         )
         assert linked.items == []
 
@@ -429,7 +435,10 @@ async def test_disallowed_mime_attachment_skipped_message_still_stored() -> None
         assert message.attachments_truncated is True
 
         linked = await svc._attachments.list(
-            workspace_id=ws_id, parent_kind="mail_message", parent_id=message.id
+            workspace_id=ws_id,
+            caller_user_id=account.user_id,
+            parent_kind="mail_message",
+            parent_id=message.id,
         )
         assert {a.name for a in linked.items} == {"notes.txt"}, (
             "the valid attachment must still be linked; the disallowed-MIME "

@@ -1,18 +1,33 @@
 """Integration test — EPIC-28 privacy regression fix: mail attachments are
 owner-only, even though they live in the shared ``attachments`` module.
 
-Why a non-superuser role is required
+Why a non-superuser role is required for the RLS-strict scenario
 -------------------------------------------------------------------------
-The ``saleque`` DB user is the table owner, which PostgreSQL treats as
-exempt from FORCE ROW LEVEL SECURITY. This mirrors
-``tests/modules/mailbox/test_migration_039_mailbox.py`` /
-``tests/modules/calendar/test_migration_030_calendar.py`` exactly: seed rows
-under RLS bypass, then create a transient NOSUPERUSER role
-(``saleque_rls_verify_attach``), ``SET LOCAL ROLE`` to it, and prove
-visibility from there — the same DB-enforced path the API's non-superuser
-production role (and this test) actually run under.
+The ``saleque`` DB user is a **superuser** (``rolsuper = true``), and
+PostgreSQL superusers implicitly **BYPASSRLS** — every row-level-security
+policy is skipped for them, ``FORCE ROW LEVEL SECURITY`` included.
+(``FORCE ROW LEVEL SECURITY`` exists precisely to subject a table's
+*owner* to its own RLS policies — it is not an exemption. BYPASSRLS is
+the separate, stronger attribute that actually exempts a role, and
+superusers always have it.) So to prove ``mail_messages``' owner-scoped
+RLS policy (migration 039_mailbox) filters rows on its own, the
+``rls_strict`` scenario below seeds rows under RLS bypass, then creates a
+transient NOSUPERUSER role (``saleque_rls_verify_attach``), ``SET LOCAL
+ROLE`` to it, and proves visibility from there.
 
-What's proven (single ``rls_strict`` test, all four ownership scenarios)
+That RLS policy is NOT what actually protects production traffic, though:
+``backend-api-1`` connects as ``saleque`` — the superuser — so the policy
+alone is provably inert there (QA reproduced the leak against the live
+stack: a colleague's session could read another user's mail attachment).
+The real boundary is ``AttachmentRepository._hide_foreign_mail_links``'s
+explicit ``mm.owner_user_id = :caller_user_id`` predicate, which holds
+regardless of DB role — the RLS ``NOT EXISTS`` wrapper around it is
+defence in depth only. ``test_mail_attachment_owner_only_against_superuser_role``
+below proves that boundary directly: every check runs as the literal
+``saleque`` superuser role (no synthetic role, no ``SET LOCAL ROLE``) and
+fails immediately if the explicit predicate is removed.
+
+What's proven (all four ownership scenarios, in both tests)
 -------------------------------------------------------------------------
 1. A workspace colleague (not the mail message's owner) sees neither the
    mail attachment in ``AttachmentService.list()`` nor via
@@ -100,6 +115,32 @@ async def _set_viewer(
         text("SELECT set_config('app.workspace_id', :v, true)").bindparams(v=str(ws_id))
     )
     await session.execute(text(f"SET LOCAL ROLE {_RLS_TEST_ROLE}"))
+
+
+async def _set_viewer_as_superuser(
+    session: AsyncSession,
+    *,
+    user_id: uuid.UUID,
+    org_id: uuid.UUID,
+    ws_id: uuid.UUID,
+) -> None:
+    """Same GUCs as :func:`_set_viewer`, but with **no role switch** — the
+    session stays on the connection's real role, ``saleque``, exactly as
+    ``backend-api-1`` connects in every environment. ``saleque`` is a
+    superuser with BYPASSRLS, so ``mail_messages``' RLS policy is skipped
+    entirely here; only the explicit ``mm.owner_user_id = :caller_user_id``
+    predicate in ``AttachmentRepository._hide_foreign_mail_links`` can
+    close the privacy boundary in this context.
+    """
+    await session.execute(
+        text("SELECT set_config('app.user_id', :v, true)").bindparams(v=str(user_id))
+    )
+    await session.execute(
+        text("SELECT set_config('app.organization_id', :v, true)").bindparams(v=str(org_id))
+    )
+    await session.execute(
+        text("SELECT set_config('app.workspace_id', :v, true)").bindparams(v=str(ws_id))
+    )
 
 
 class _MockStorage:
@@ -357,18 +398,26 @@ async def test_mail_attachment_owner_only_under_rls() -> None:
             )
             svc = AttachmentService(session, storage=storage)
 
-            listed = await svc.list(workspace_id=seeded["ws_id"])
+            listed = await svc.list(
+                workspace_id=seeded["ws_id"], caller_user_id=seeded["colleague_id"]
+            )
             listed_ids = {item.id for item in listed.items}
             assert seeded["mail_attachment_id"] not in listed_ids
             assert seeded["deal_attachment_id"] in listed_ids
 
             with pytest.raises(AppError) as ei:
-                await svc.get_bytes(seeded["mail_attachment_id"], workspace_id=seeded["ws_id"])
+                await svc.get_bytes(
+                    seeded["mail_attachment_id"],
+                    workspace_id=seeded["ws_id"],
+                    caller_user_id=seeded["colleague_id"],
+                )
             assert ei.value.status_code == 404
             assert ei.value.code == "E_NOT_FOUND"
 
             deal_att, deal_data = await svc.get_bytes(
-                seeded["deal_attachment_id"], workspace_id=seeded["ws_id"]
+                seeded["deal_attachment_id"],
+                workspace_id=seeded["ws_id"],
+                caller_user_id=seeded["colleague_id"],
             )
             assert deal_att.id == seeded["deal_attachment_id"]
             assert deal_data == b"deal proposal"
@@ -389,13 +438,17 @@ async def test_mail_attachment_owner_only_under_rls() -> None:
             )
             svc = AttachmentService(session, storage=storage)
 
-            listed = await svc.list(workspace_id=seeded["ws_id"])
+            listed = await svc.list(
+                workspace_id=seeded["ws_id"], caller_user_id=seeded["owner_id"]
+            )
             listed_ids = {item.id for item in listed.items}
             assert seeded["mail_attachment_id"] in listed_ids
             assert seeded["deal_attachment_id"] in listed_ids
 
             mail_att, mail_data = await svc.get_bytes(
-                seeded["mail_attachment_id"], workspace_id=seeded["ws_id"]
+                seeded["mail_attachment_id"],
+                workspace_id=seeded["ws_id"],
+                caller_user_id=seeded["owner_id"],
             )
             assert mail_att.id == seeded["mail_attachment_id"]
             assert mail_data == b"CONFIDENTIAL-NUMBERS"
@@ -419,3 +472,118 @@ async def test_mail_attachment_owner_only_under_rls() -> None:
                 await _drop_rls_role(session)
         except Exception:  # noqa: BLE001
             pass
+
+
+@pytest.mark.asyncio
+@pytest.mark.integration
+async def test_mail_attachment_owner_only_against_superuser_role() -> None:
+    """Proves the boundary holds against the DB role the app actually uses —
+    no synthetic role, no ``SET LOCAL ROLE``, no dependency on RLS being
+    enforced at all. If ``AttachmentRepository._hide_foreign_mail_links``'s
+    explicit ``mm.owner_user_id = :caller_user_id`` predicate is removed
+    (leaving only the RLS-shaped ``NOT EXISTS`` wrapper), this test fails
+    exactly the way QA's manual repro against ``backend-api-1`` did: the
+    colleague's session sees the owner's mail attachment.
+    """
+    async with _new_session() as session, session.begin():
+        seeded = await _seed(session, label="su-mail-att")
+    storage = seeded["storage"]
+
+    try:
+        # -------------------------------------------------------------
+        # 0. Sanity: confirm this session really is the unprivileged-RLS
+        #    superuser role QA reproduced the leak against — otherwise this
+        #    test would prove nothing.
+        # -------------------------------------------------------------
+        async with _new_session() as session, session.begin():
+            result = await session.execute(
+                text(
+                    "SELECT rolsuper, rolbypassrls FROM pg_roles "
+                    "WHERE rolname = current_user"
+                )
+            )
+            rolsuper, rolbypassrls = result.one()
+            assert rolsuper is True, "expected current_user to be a superuser"
+            assert rolbypassrls is True, "expected current_user to have BYPASSRLS"
+
+        # -------------------------------------------------------------
+        # 1 & 3. Colleague: mail attachment invisible, deal attachment visible
+        # -------------------------------------------------------------
+        async with _new_session() as session, session.begin():
+            await _set_viewer_as_superuser(
+                session,
+                user_id=seeded["colleague_id"],
+                org_id=seeded["org_id"],
+                ws_id=seeded["ws_id"],
+            )
+            svc = AttachmentService(session, storage=storage)
+
+            listed = await svc.list(
+                workspace_id=seeded["ws_id"], caller_user_id=seeded["colleague_id"]
+            )
+            listed_ids = {item.id for item in listed.items}
+            assert seeded["mail_attachment_id"] not in listed_ids
+            assert seeded["deal_attachment_id"] in listed_ids
+
+            with pytest.raises(AppError) as ei:
+                await svc.get_bytes(
+                    seeded["mail_attachment_id"],
+                    workspace_id=seeded["ws_id"],
+                    caller_user_id=seeded["colleague_id"],
+                )
+            assert ei.value.status_code == 404
+            assert ei.value.code == "E_NOT_FOUND"
+
+            deal_att, deal_data = await svc.get_bytes(
+                seeded["deal_attachment_id"],
+                workspace_id=seeded["ws_id"],
+                caller_user_id=seeded["colleague_id"],
+            )
+            assert deal_att.id == seeded["deal_attachment_id"]
+            assert deal_data == b"deal proposal"
+
+            colleague_usage = await svc.storage_usage(
+                workspace_id=seeded["ws_id"], organization_id=seeded["org_id"]
+            )
+
+        # -------------------------------------------------------------
+        # 2. Owner: mail attachment visible and downloadable
+        # -------------------------------------------------------------
+        async with _new_session() as session, session.begin():
+            await _set_viewer_as_superuser(
+                session,
+                user_id=seeded["owner_id"],
+                org_id=seeded["org_id"],
+                ws_id=seeded["ws_id"],
+            )
+            svc = AttachmentService(session, storage=storage)
+
+            listed = await svc.list(
+                workspace_id=seeded["ws_id"], caller_user_id=seeded["owner_id"]
+            )
+            listed_ids = {item.id for item in listed.items}
+            assert seeded["mail_attachment_id"] in listed_ids
+            assert seeded["deal_attachment_id"] in listed_ids
+
+            mail_att, mail_data = await svc.get_bytes(
+                seeded["mail_attachment_id"],
+                workspace_id=seeded["ws_id"],
+                caller_user_id=seeded["owner_id"],
+            )
+            assert mail_att.id == seeded["mail_attachment_id"]
+            assert mail_data == b"CONFIDENTIAL-NUMBERS"
+
+            owner_usage = await svc.storage_usage(
+                workspace_id=seeded["ws_id"], organization_id=seeded["org_id"]
+            )
+
+        # -------------------------------------------------------------
+        # 4. Quota accounting must not depend on the viewer's identity
+        # -------------------------------------------------------------
+        assert colleague_usage.used_bytes == owner_usage.used_bytes
+        assert colleague_usage.used_bytes >= len(b"CONFIDENTIAL-NUMBERS") + len(
+            b"deal proposal"
+        )
+    finally:
+        async with _new_session() as session, session.begin():
+            await _cleanup(session, seeded)
