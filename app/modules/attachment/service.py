@@ -99,9 +99,18 @@ class AttachmentService:
             )
 
     async def _get_or_404(
-        self, attachment_id: uuid.UUID, workspace_id: uuid.UUID
+        self,
+        attachment_id: uuid.UUID,
+        workspace_id: uuid.UUID,
+        *,
+        mail_owner_only: bool = False,
     ) -> Attachment:
-        att = await self._repo.get(attachment_id, workspace_id=workspace_id)
+        # mail_owner_only is set only by get_bytes() (the download route) —
+        # EPIC-28 privacy fix, keeps attach/delete/detach behavior unchanged.
+        if mail_owner_only:
+            att = await self._repo.get_for_download(attachment_id, workspace_id=workspace_id)
+        else:
+            att = await self._repo.get(attachment_id, workspace_id=workspace_id)
         if att is None:
             raise AppError("E_NOT_FOUND", "Attachment not found", status_code=404)
         return att
@@ -390,7 +399,7 @@ class AttachmentService:
         *,
         workspace_id: uuid.UUID,
     ) -> tuple[Attachment, bytes]:
-        att = await self._get_or_404(attachment_id, workspace_id)
+        att = await self._get_or_404(attachment_id, workspace_id, mail_owner_only=True)
         data = self._storage_for(att).open(att.storage_key)
         return att, data
 
