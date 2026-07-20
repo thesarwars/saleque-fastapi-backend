@@ -44,6 +44,21 @@ Test inventory
     get_sync_state() / upsert_sync_state() round-trip; a second upsert call
     updates the same row instead of inserting a duplicate.
 
+11. test_list_threads_scheduled_row_exposes_real_scheduled_at
+    A Scheduled-folder thread's list row carries the message's real future
+    ``scheduled_at`` (not the compose-time ``last_message_at``) — STORY-082
+    QA Finding 2.
+
+12. test_list_threads_bin_folder_exposes_sender_snippet_and_count
+    A fully-binned thread (every message ``deleted_at IS NOT NULL``) still
+    exposes sender/paperclip/snippet + a non-zero folder-scoped count under
+    ``folder=bin``, even though the stored ``snippet``/``message_count``
+    denorms are cleared/zeroed — STORY-082 QA Finding 4.
+
+13. test_list_threads_bin_folder_excludes_purged_message
+    A purged (``purged_at IS NOT NULL``) message's thread drops out of the
+    ``folder=bin`` listing entirely.
+
 All ids use uuid.uuid7() per project convention (uuid.uuid4() is used only
 for random string suffixes, never as an id).
 """
@@ -51,6 +66,7 @@ for random string suffixes, never as an id).
 from __future__ import annotations
 
 import contextlib
+import datetime
 import uuid
 from collections.abc import AsyncGenerator
 
@@ -62,6 +78,10 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from sqlalchemy.pool import NullPool
 
 _DB_URL = "postgresql+asyncpg://saleque:saleque@localhost:5432/saleque"
+
+
+def _now() -> datetime.datetime:
+    return datetime.datetime.now(datetime.UTC)
 
 
 @contextlib.asynccontextmanager
@@ -628,5 +648,195 @@ async def test_sync_state_read_and_upsert() -> None:
         assert fetched is not None
         assert fetched.id == first.id
         assert fetched.imap_last_uid == 42
+
+        await session.rollback()
+
+
+# ===========================================================================
+# Test 11: list_threads — Scheduled row exposes the real scheduled_at
+# ===========================================================================
+
+
+@pytest.mark.asyncio
+@pytest.mark.integration
+async def test_list_threads_scheduled_row_exposes_real_scheduled_at() -> None:
+    async with _new_session() as session, session.begin():
+        await _set_bypass(session)
+        org_id, ws_id, user_id = await _insert_org_ws_user(session, label="sched-list")
+        repo = MailboxRepository(session)
+
+        thread = await repo.resolve_or_create_thread(
+            organization_id=org_id,
+            workspace_id=ws_id,
+            owner_user_id=user_id,
+            subject="Quarterly Numbers",
+            counterpart_email="lead@example.com",
+        )
+        delivery_time = _now() + datetime.timedelta(days=5)
+        message = await repo.insert_message(
+            thread_id=thread.id,
+            organization_id=org_id,
+            workspace_id=ws_id,
+            owner_user_id=user_id,
+            direction="outbound",
+            folder="scheduled",
+            from_email="me@example.com",
+            subject="Quarterly Numbers",
+            snippet="Draft body",
+            is_read=True,
+            scheduled_at=delivery_time,
+        )
+        assert message is not None
+
+        threads, total = await repo.list_threads(owner_user_id=user_id, folder="scheduled")
+
+        assert total == 1
+        assert len(threads) == 1
+        row = threads[0]
+        assert row.id == thread.id
+        assert row.last_scheduled_at is not None
+        assert abs((row.last_scheduled_at - delivery_time).total_seconds()) < 1
+        # `last_message_at` is compose time (STORY-082 QA Finding 2) — it
+        # must not be mistaken for the real delivery time above.
+        assert abs((row.last_message_at - delivery_time).total_seconds()) > 1
+        assert row.last_snippet == "Draft body"
+
+        await session.rollback()
+
+
+# ===========================================================================
+# Test 12: list_threads — Bin row exposes sender/snippet/count even though
+# the stored thread denorms are cleared once every message is binned
+# ===========================================================================
+
+
+@pytest.mark.asyncio
+@pytest.mark.integration
+async def test_list_threads_bin_folder_exposes_sender_snippet_and_count() -> None:
+    async with _new_session() as session, session.begin():
+        await _set_bypass(session)
+        org_id, ws_id, user_id = await _insert_org_ws_user(session, label="bin-list")
+        repo = MailboxRepository(session)
+
+        thread = await repo.resolve_or_create_thread(
+            organization_id=org_id,
+            workspace_id=ws_id,
+            owner_user_id=user_id,
+            subject="Fully Binned Thread",
+            counterpart_email="first@example.com",
+        )
+        first = await repo.insert_message(
+            thread_id=thread.id,
+            organization_id=org_id,
+            workspace_id=ws_id,
+            owner_user_id=user_id,
+            direction="inbound",
+            folder="inbox",
+            from_email="first@example.com",
+            from_name="First Sender",
+            subject="Fully Binned Thread",
+            snippet="First message",
+            is_read=True,
+        )
+        second = await repo.insert_message(
+            thread_id=thread.id,
+            organization_id=org_id,
+            workspace_id=ws_id,
+            owner_user_id=user_id,
+            direction="inbound",
+            folder="inbox",
+            from_email="second@example.com",
+            from_name="Second Sender",
+            subject="Fully Binned Thread",
+            snippet="Second message",
+            is_read=True,
+        )
+        assert first is not None
+        assert second is not None
+        # Force a deterministic created_at order (Postgres `now()` is fixed
+        # for the whole transaction, so two inserts in the same test
+        # transaction could otherwise tie) — the lateral picks the newest.
+        first.created_at = _now() - datetime.timedelta(minutes=5)
+        second.created_at = _now()
+        second.has_attachments = True
+        await session.flush()
+
+        # Bin BOTH messages so no LIVE message remains for the thread —
+        # exactly the STORY-082 Finding-4 scenario: the old hardcoded
+        # `deleted_at IS NULL` lateral predicate matches nothing here.
+        await repo.bin_or_purge_message(message_id=first.id, owner_user_id=user_id)
+        await repo.bin_or_purge_message(message_id=second.id, owner_user_id=user_id)
+        await repo.recompute_thread_denorms(thread_id=thread.id)
+
+        refreshed_thread = await session.get(MailThread, thread.id)
+        assert refreshed_thread is not None
+        # Stored denorms are cleared/zeroed once a thread is fully binned
+        # (recompute_thread_denorms, unchanged by this fix) — the new
+        # transient fields must carry the real Bin-row data instead.
+        assert refreshed_thread.snippet is None
+        assert refreshed_thread.message_count == 0
+
+        threads, total = await repo.list_threads(owner_user_id=user_id, folder="bin")
+
+        assert total == 1
+        assert len(threads) == 1
+        row = threads[0]
+        assert row.id == thread.id
+        assert row.last_from_name == "Second Sender"
+        assert row.last_from_email == "second@example.com"
+        assert row.last_has_attachments is True
+        assert row.last_snippet == "Second message"
+        assert row.last_folder_message_count == 2
+
+        await session.rollback()
+
+
+# ===========================================================================
+# Test 13: list_threads — a purged message's thread drops out of Bin
+# ===========================================================================
+
+
+@pytest.mark.asyncio
+@pytest.mark.integration
+async def test_list_threads_bin_folder_excludes_purged_message() -> None:
+    async with _new_session() as session, session.begin():
+        await _set_bypass(session)
+        org_id, ws_id, user_id = await _insert_org_ws_user(session, label="bin-purge-list")
+        repo = MailboxRepository(session)
+
+        thread = await repo.resolve_or_create_thread(
+            organization_id=org_id,
+            workspace_id=ws_id,
+            owner_user_id=user_id,
+            subject="Purged Thread",
+            counterpart_email="only@example.com",
+        )
+        message = await repo.insert_message(
+            thread_id=thread.id,
+            organization_id=org_id,
+            workspace_id=ws_id,
+            owner_user_id=user_id,
+            direction="inbound",
+            folder="inbox",
+            from_email="only@example.com",
+            from_name="Only Sender",
+            subject="Purged Thread",
+            snippet="Only message",
+            is_read=True,
+        )
+        assert message is not None
+
+        # First DELETE bins it; second DELETE purges it (bin_or_purge_message
+        # is idempotently two-stage — see its docstring).
+        await repo.bin_or_purge_message(message_id=message.id, owner_user_id=user_id)
+        purged = await repo.bin_or_purge_message(message_id=message.id, owner_user_id=user_id)
+        assert purged is not None
+        assert purged.purged_at is not None
+        await repo.recompute_thread_denorms(thread_id=thread.id)
+
+        threads, total = await repo.list_threads(owner_user_id=user_id, folder="bin")
+
+        assert total == 0
+        assert threads == []
 
         await session.rollback()

@@ -43,14 +43,26 @@ class MailThreadListItemOut(BaseModel):
     unread_count: int
     created_at: datetime.datetime
     updated_at: datetime.datetime
-    # The thread's latest LIVE message's sender + paperclip flag (STORY-078
-    # T14 review) — populated by MailboxRepository.list_threads via a
-    # lateral join, never a stored column (no sender denorm on mail_threads
-    # — see mail_threads.md). None/False when the thread has no live
-    # message matching the visibility predicate.
+    # The thread's latest message WITHIN THE REQUESTED FOLDER — sender,
+    # paperclip flag, snippet, and (for Scheduled) the real future delivery
+    # time (STORY-078 T14 review; folder-awareness + snippet/scheduled_at
+    # are the STORY-082 QA fix) — populated by MailboxRepository.list_threads
+    # via a lateral join, never a stored column (no sender denorm on
+    # mail_threads — see mail_threads.md). None/False when the thread has
+    # no message matching the folder's visibility predicate. The frontend
+    # should fall back to these when the stored `snippet`/`last_message_at`
+    # are empty or wrong for the folder (e.g. a fully-binned thread's
+    # `snippet` is cleared by recompute_thread_denorms, and `last_message_at`
+    # for Scheduled is compose time, not delivery time).
     last_from_name: str | None = None
     last_from_email: str | None = None
     last_has_attachments: bool = False
+    last_snippet: str | None = None
+    last_scheduled_at: datetime.datetime | None = None
+    # COUNT of the thread's live messages IN THIS FOLDER — unlike
+    # `message_count` above (all-folder, zeroed once a thread is fully
+    # binned), this stays correct as a Bin-row count badge.
+    last_folder_message_count: int = 0
 
 
 class MailThreadListOut(BaseModel):

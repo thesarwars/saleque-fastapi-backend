@@ -567,15 +567,27 @@ class MailboxRepository:
         sender name/address/snippet, all case-insensitive (ILIKE). ``read``
         filters on the thread's denormalized ``unread_count``.
 
-        Each returned ``MailThread`` additionally carries three transient
-        (non-column) attributes — ``last_from_name``, ``last_from_email``,
-        ``last_has_attachments`` — describing its latest LIVE message
-        (``deleted_at IS NULL AND purged_at IS NULL``), so the list can
-        render a sender + paperclip without a sender denorm column on
-        ``mail_threads`` itself (STORY-078 T14 review). Resolved via a
-        single ``LEFT JOIN LATERAL`` (one query, no N+1), leveraging the
-        same ``(thread_id, created_at)`` shape as
-        ``ix_mail_messages_thread_created``.
+        Each returned ``MailThread`` additionally carries six transient
+        (non-column) attributes describing its latest message WITHIN
+        *folder* (per :func:`_folder_message_condition`, the same "what
+        belongs in this folder" rule folder membership above is checked
+        against — never a hardcoded "any live message" predicate, so e.g.
+        Bin rows resolve from the thread's latest binned-not-purged message
+        rather than matching nothing): ``last_from_name``,
+        ``last_from_email``, ``last_has_attachments``, ``last_snippet``,
+        ``last_scheduled_at`` (STORY-078 T14 review; folder-awareness +
+        snippet/scheduled_at/count are the STORY-082 QA fix). Also
+        ``last_folder_message_count`` — a COUNT of *folder*'s live messages
+        in the thread, since the stored ``mail_threads.message_count``
+        denorm counts ALL live messages across every folder (and is zeroed
+        by :meth:`recompute_thread_denorms` once a thread is fully binned),
+        so it cannot back a folder-scoped count badge. None of this ever
+        assigns the real mapped columns (``snippet``/``message_count``/
+        ``unread_count``) — only ever these transient attributes, so the
+        ORM instance is never marked dirty on this read path. Resolved via
+        a single ``LEFT JOIN LATERAL`` + a correlated scalar subquery (one
+        query, no N+1), leveraging the same ``(thread_id, created_at)``
+        shape as ``ix_mail_messages_thread_created``.
         """
         folder_cond = _folder_message_condition(folder)
         membership = select(MailMessage.id).where(
@@ -615,17 +627,21 @@ class MailboxRepository:
                 MailMessage.from_name.label("last_from_name"),
                 MailMessage.from_email.label("last_from_email"),
                 MailMessage.has_attachments.label("last_has_attachments"),
+                MailMessage.snippet.label("last_snippet"),
+                MailMessage.scheduled_at.label("last_scheduled_at"),
             )
-            .where(
-                MailMessage.thread_id == MailThread.id,
-                MailMessage.deleted_at.is_(None),
-                MailMessage.purged_at.is_(None),
-            )
+            .where(MailMessage.thread_id == MailThread.id, folder_cond)
             .order_by(MailMessage.created_at.desc())
             .limit(1)
             .correlate(MailThread)
             .subquery()
             .lateral("latest_message")
+        )
+        folder_message_count = (
+            select(func.count(MailMessage.id))
+            .where(MailMessage.thread_id == MailThread.id, folder_cond)
+            .correlate(MailThread)
+            .scalar_subquery()
         )
 
         rows = (
@@ -635,6 +651,9 @@ class MailboxRepository:
                     latest_message.c.last_from_name,
                     latest_message.c.last_from_email,
                     latest_message.c.last_has_attachments,
+                    latest_message.c.last_snippet,
+                    latest_message.c.last_scheduled_at,
+                    folder_message_count.label("last_folder_message_count"),
                 )
                 .join(latest_message, true(), isouter=True)
                 .where(*conditions)
@@ -645,10 +664,21 @@ class MailboxRepository:
         ).all()
 
         threads: list[MailThread] = []
-        for thread, last_from_name, last_from_email, last_has_attachments in rows:
+        for (
+            thread,
+            last_from_name,
+            last_from_email,
+            last_has_attachments,
+            last_snippet,
+            last_scheduled_at,
+            last_folder_message_count,
+        ) in rows:
             thread.last_from_name = last_from_name
             thread.last_from_email = last_from_email
             thread.last_has_attachments = bool(last_has_attachments)
+            thread.last_snippet = last_snippet
+            thread.last_scheduled_at = last_scheduled_at
+            thread.last_folder_message_count = last_folder_message_count
             threads.append(thread)
         return threads, total
 
