@@ -314,7 +314,9 @@ class MailboxService:
         rows, total = await self._repo.list_threads(
             owner_user_id=owner_user_id,
             folder=folder,
-            q=q,
+            # A whitespace-only box is no search at all — normalize here so the
+            # repository never builds a `%   %` pattern that matches everything.
+            q=(q or "").strip() or None,
             read=read,
             offset=offset,
             limit=page_size,

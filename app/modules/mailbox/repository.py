@@ -72,6 +72,17 @@ def _folder_message_condition(folder: str) -> ColumnElement[bool]:
     raise ValueError(f"Unknown mailbox folder: {folder!r}")
 
 
+def _ilike_pattern(q: str) -> str:
+    """``%q%`` with LIKE wildcards inside *q* escaped.
+
+    Without this a search for ``100%`` or ``user_name`` would treat the ``%``/
+    ``_`` as wildcards and match far too much. Callers must pass
+    ``escape="\\\\"`` to every ``ilike()`` built from this.
+    """
+    escaped = q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
+
+
 def _bin_or_purge(message: MailMessage, *, now: datetime.datetime) -> bool:
     """Advance *message* one step along the Bin lifecycle (STORY-082).
 
@@ -613,9 +624,14 @@ class MailboxRepository:
         Folder membership derives from ``mail_messages`` (not a thread-level
         column) — a thread is "in" a folder when it has at least one live
         message satisfying :func:`_folder_message_condition`. ``q`` matches
-        the thread subject OR (within that same folder's messages) the
-        sender name/address/snippet, all case-insensitive (ILIKE). ``read``
-        filters on the thread's denormalized ``unread_count``.
+        the thread subject OR — within that same folder's messages — the
+        sender name/address, message subject, snippet, full ``body_text``, or
+        any recipient address/name, all case-insensitive (ILIKE, with
+        wildcards in *q* escaped by :func:`_ilike_pattern`). Recipients and
+        body text matter for Sent/Drafts/Scheduled, where every message's
+        sender is the owner and the snippet covers only the first 200
+        characters. ``read`` filters on the thread's denormalized
+        ``unread_count``.
 
         Each returned ``MailThread`` additionally carries six transient
         (non-column) attributes describing its latest message WITHIN
@@ -653,18 +669,36 @@ class MailboxRepository:
             conditions.append(MailThread.unread_count == 0)
 
         if q:
-            pattern = f"%{q}%"
+            pattern = _ilike_pattern(q)
+            recipient_hit = select(MailRecipient.id).where(
+                MailRecipient.message_id == MailMessage.id,
+                or_(
+                    MailRecipient.email.ilike(pattern, escape="\\"),
+                    MailRecipient.name.ilike(pattern, escape="\\"),
+                ),
+            )
             message_hit = select(MailMessage.id).where(
                 MailMessage.thread_id == MailThread.id,
                 MailMessage.owner_user_id == owner_user_id,
                 folder_cond,
                 or_(
-                    MailMessage.from_name.ilike(pattern),
-                    MailMessage.from_email.ilike(pattern),
-                    MailMessage.snippet.ilike(pattern),
+                    MailMessage.from_name.ilike(pattern, escape="\\"),
+                    MailMessage.from_email.ilike(pattern, escape="\\"),
+                    MailMessage.subject.ilike(pattern, escape="\\"),
+                    MailMessage.snippet.ilike(pattern, escape="\\"),
+                    # Full body, not just the 200-char snippet — a word deep in
+                    # a long email is exactly what people search for. Only the
+                    # text part: body_html would match markup/CSS noise.
+                    MailMessage.body_text.ilike(pattern, escape="\\"),
+                    # Recipients — the ONLY way to find a message in Sent /
+                    # Drafts / Scheduled by who it went to (the sender there is
+                    # always the owner).
+                    exists(recipient_hit),
                 ),
             )
-            conditions.append(or_(MailThread.subject.ilike(pattern), exists(message_hit)))
+            conditions.append(
+                or_(MailThread.subject.ilike(pattern, escape="\\"), exists(message_hit))
+            )
 
         total = (
             await self._session.execute(
