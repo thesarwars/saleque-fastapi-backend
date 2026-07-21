@@ -5,6 +5,7 @@ Routes
 ------
 GET    /api/internal/mail/folders                  folder totals + unread counts   (JWT)
 GET    /api/internal/mail/threads                   numbered-page thread listing    (JWT)
+POST   /api/internal/mail/threads/bulk              bulk action on selected threads (JWT)
 GET    /api/internal/mail/threads/{id}              thread detail (messages)        (JWT)
 PATCH  /api/internal/mail/messages/{id}             toggle is_read / is_important   (JWT)
 POST   /api/internal/mail/messages                  compose/send/draft/schedule     (JWT)
@@ -55,6 +56,8 @@ from app.modules.mailbox.schemas import (
     MailMessageOut,
     MailMessagePatchIn,
     MailReplyIn,
+    MailThreadBulkIn,
+    MailThreadBulkOut,
     MailThreadDetailOut,
     MailThreadListOut,
     ReadFilter,
@@ -92,6 +95,27 @@ async def list_threads(
         page=page,
         page_size=page_size,
     )
+
+
+@router.post("/threads/bulk", response_model=MailThreadBulkOut)
+async def bulk_thread_action(
+    payload: MailThreadBulkIn,
+    user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_db)],
+) -> MailThreadBulkOut:
+    """Mark read/unread, flag/unflag Important, bin/delete-forever, or
+    restore every selected thread's messages within ``payload.folder``
+    (list-view multi-select). Ids that aren't the caller's match nothing —
+    the response reports what actually applied."""
+    svc = MailboxService(session)
+    result = await svc.bulk_thread_action(
+        thread_ids=payload.thread_ids,
+        owner_user_id=user.id,
+        folder=payload.folder,
+        action=payload.action,
+    )
+    await session.commit()
+    return result
 
 
 @router.get("/threads/{thread_id}", response_model=MailThreadDetailOut)

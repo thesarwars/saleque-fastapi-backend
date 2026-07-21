@@ -72,6 +72,56 @@ def _folder_message_condition(folder: str) -> ColumnElement[bool]:
     raise ValueError(f"Unknown mailbox folder: {folder!r}")
 
 
+def _bin_or_purge(message: MailMessage, *, now: datetime.datetime) -> bool:
+    """Advance *message* one step along the Bin lifecycle (STORY-082).
+
+    Not yet binned -> sets ``deleted_at`` (``folder`` preserved so restore
+    knows where it came from); already binned -> "delete forever" (sets
+    ``purged_at``); already purged -> no-op. Returns whether the row
+    changed. Defined once here so the single-message route
+    (:meth:`MailboxRepository.bin_or_purge_message`) and the list-view bulk
+    path (:func:`_apply_bulk_action`) can't drift apart.
+    """
+    if message.deleted_at is None:
+        message.deleted_at = now
+    elif message.purged_at is None:
+        message.purged_at = now
+    else:
+        return False
+    message.updated_at = now
+    return True
+
+
+def _apply_bulk_action(message: MailMessage, *, action: str, now: datetime.datetime) -> bool:
+    """Apply one bulk *action* to *message*, returning whether it changed.
+
+    Flag actions are no-ops when the message is already in the requested
+    state; ``delete`` defers to :func:`_bin_or_purge`; ``restore`` only
+    applies to a binned-not-purged row (a purged one is gone for good, D4).
+    Thread denorms are NOT touched — the caller recomputes them per thread.
+    """
+    if action in ("read", "unread"):
+        is_read = action == "read"
+        if message.is_read == is_read:
+            return False
+        message.is_read = is_read
+    elif action in ("important", "not_important"):
+        is_important = action == "important"
+        if message.is_important == is_important:
+            return False
+        message.is_important = is_important
+    elif action == "delete":
+        return _bin_or_purge(message, now=now)
+    elif action == "restore":
+        if message.deleted_at is None or message.purged_at is not None:
+            return False
+        message.deleted_at = None
+    else:
+        raise ValueError(f"Unknown bulk mailbox action: {action!r}")
+    message.updated_at = now
+    return True
+
+
 def _extract_message_ids(*headers: str | None) -> list[str]:
     """Whitespace-split RFC ``In-Reply-To``/``References`` header values.
 
@@ -863,14 +913,8 @@ class MailboxRepository:
         message = await self.get_message_row(message_id=message_id, owner_user_id=owner_user_id)
         if message is None:
             return None
-        now = datetime.datetime.now(datetime.UTC)
-        if message.deleted_at is None:
-            message.deleted_at = now
-            message.updated_at = now
-        elif message.purged_at is None:
-            message.purged_at = now
-            message.updated_at = now
-        # else: already purged — idempotent no-op, nothing to change.
+        # Already purged -> _bin_or_purge no-ops (idempotent repeat DELETE).
+        _bin_or_purge(message, now=datetime.datetime.now(datetime.UTC))
         await self._session.flush()
         return message
 
@@ -911,6 +955,52 @@ class MailboxRepository:
             row.updated_at = now
         await self._session.flush()
         return rows
+
+    # ------------------------------------------------------------------
+    # Bulk thread actions — list-view multi-select
+    # ------------------------------------------------------------------
+
+    async def list_folder_messages_for_threads(
+        self, *, thread_ids: Sequence[uuid.UUID], owner_user_id: uuid.UUID, folder: str
+    ) -> list[MailMessage]:
+        """Every message of *thread_ids* that belongs to *folder*, owner-scoped.
+
+        Folder membership uses the same :func:`_folder_message_condition`
+        rule the listing and counts use, so a bulk action touches exactly
+        the messages the folder's list rows were rendered from — a thread
+        with messages in two folders keeps the other folder's copies
+        untouched. One query, no N+1 per thread.
+        """
+        if not thread_ids:
+            return []
+        result = await self._session.execute(
+            select(MailMessage).where(
+                MailMessage.thread_id.in_(thread_ids),
+                MailMessage.owner_user_id == owner_user_id,
+                _folder_message_condition(folder),
+            )
+        )
+        return list(result.scalars().all())
+
+    async def bulk_apply_to_messages(
+        self, *, messages: Sequence[MailMessage], action: str
+    ) -> int:
+        """Apply *action* to already-resolved, owner-scoped *messages*,
+        returning how many rows actually changed (0 when every one was
+        already in the requested state).
+
+        Delete/restore reuse the SAME Bin-lifecycle rules as the
+        single-message routes (:func:`_apply_bulk_action`). Thread denorms
+        are left to the caller (``MailboxService.bulk_thread_action`` runs
+        :meth:`recompute_thread_denorms` once per affected thread), which is
+        exact for any number of messages.
+        """
+        now = datetime.datetime.now(datetime.UTC)
+        changed = sum(
+            1 for message in messages if _apply_bulk_action(message, action=action, now=now)
+        )
+        await self._session.flush()
+        return changed
 
     # ------------------------------------------------------------------
     # Sync state — read/update

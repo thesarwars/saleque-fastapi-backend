@@ -6,7 +6,7 @@ import datetime
 import uuid
 from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.modules.attachment.schemas import AttachmentOut
 
@@ -203,3 +203,40 @@ class MailBinEmptyOut(BaseModel):
     had ``purged_at`` set (rows remain in the database, D4)."""
 
     purged: int
+
+
+# ---------------------------------------------------------------------------
+# Bulk thread actions — list-view multi-select
+# ---------------------------------------------------------------------------
+
+# What a bulk action does to every one of the selected threads' messages
+# WITHIN the requested folder. ``delete`` follows the same Bin lifecycle as
+# ``DELETE /mail/messages/{id}``: a live message is binned, an already-binned
+# one (i.e. ``folder="bin"``) is purged.
+MailBulkAction = Literal[
+    "read", "unread", "important", "not_important", "delete", "restore"
+]
+
+
+class MailThreadBulkIn(BaseModel):
+    """Body for ``POST /mail/threads/bulk``.
+
+    *folder* is the folder the caller made the selection in — every action
+    applies ONLY to the selected threads' messages within it (a thread with
+    messages in both Inbox and Sent, deleted from the Inbox list, keeps its
+    Sent copy). Capped at 200 threads, comfortably above the largest page
+    size ``GET /mail/threads`` will hand back (100).
+    """
+
+    thread_ids: list[uuid.UUID] = Field(..., min_length=1, max_length=200)
+    folder: FolderName
+    action: MailBulkAction
+
+
+class MailThreadBulkOut(BaseModel):
+    """Response for ``POST /mail/threads/bulk`` — how many of the caller's
+    own threads matched, and how many of their messages the action changed
+    (0 when every selected message was already in the requested state)."""
+
+    threads: int
+    messages: int

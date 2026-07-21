@@ -53,6 +53,7 @@ from app.modules.mailbox.schemas import (
     MailMessageOut,
     MailRecipientOut,
     MailReplyIn,
+    MailThreadBulkOut,
     MailThreadDetailOut,
     MailThreadListItemOut,
     MailThreadListOut,
@@ -448,6 +449,43 @@ class MailboxService:
             raise AppError("E_NOT_FOUND", "Message not found", status_code=404)
         await self._repo.recompute_thread_denorms(thread_id=message.thread_id)
         return await self._to_saved_out(message)
+
+    async def bulk_thread_action(
+        self,
+        *,
+        thread_ids: Sequence[uuid.UUID],
+        owner_user_id: uuid.UUID,
+        folder: str,
+        action: str,
+    ) -> MailThreadBulkOut:
+        """Apply *action* to every message of *thread_ids* WITHIN *folder*
+        (list-view multi-select).
+
+        Folder-scoped on purpose: deleting a selection made in the Inbox
+        bins only the inbox-side messages, leaving the same thread's Sent
+        copies alone — the same rule the list rows were rendered with
+        (``MailboxRepository.list_folder_messages_for_threads``).
+
+        ``delete`` follows the single-message Bin lifecycle exactly: a live
+        message is binned, and a selection made in the Bin (already binned)
+        is purged. ``restore`` is Bin-only (422 elsewhere — nothing to
+        restore). Unknown/unowned thread ids simply match no messages rather
+        than 404-ing, so a stale list page can't fail a whole bulk action;
+        the response reports what actually matched.
+        """
+        if action == "restore" and folder != "bin":
+            raise AppError(
+                "E_VALIDATION", "restore is only available in the Bin", status_code=422
+            )
+
+        messages = await self._repo.list_folder_messages_for_threads(
+            thread_ids=thread_ids, owner_user_id=owner_user_id, folder=folder
+        )
+        changed = await self._repo.bulk_apply_to_messages(messages=messages, action=action)
+        affected_threads = {m.thread_id for m in messages}
+        for thread_id in affected_threads:
+            await self._repo.recompute_thread_denorms(thread_id=thread_id)
+        return MailThreadBulkOut(threads=len(affected_threads), messages=changed)
 
     async def empty_bin(self, *, owner_user_id: uuid.UUID) -> MailBinEmptyOut:
         """Sets ``purged_at`` on every one of the caller's binned messages —
